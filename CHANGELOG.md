@@ -2,7 +2,7 @@
 
 All notable changes to Owl. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## [1.2.0] - 2026-12-28
 
 ### Added
 - Owl records what every app uses: processor, graphics, memory, energy and disk, on average and at its peak. Processes shows it for now, today and the last 7 days, the most demanding apps first.
@@ -86,4 +86,5 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 
 First version.
 
+[1.2.0]: https://github.com/minhtrii31/owl/releases/tag/v1.2.0
 [1.1.3]: https://github.com/minhtrii31/owl/releases/tag/v1.1.3
