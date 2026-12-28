@@ -33,11 +33,16 @@ pub fn home_of(uid: u32) -> Option<PathBuf> {
     }
 }
 
-/// The folder that holds `.owl-root`, if this binary lives below one.
+/// The folder marked by `.owl-root` that this binary lives below, if any.
 pub fn project_root() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    exe.ancestors()
-        .find(|a| a.join(".owl-root").exists())
+    topmost(&exe, |a| a.join(".owl-root").exists())
+}
+
+fn topmost(path: &Path, marked: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    path.ancestors()
+        .filter(|a| marked(a))
+        .last()
         .map(Path::to_path_buf)
 }
 
@@ -290,6 +295,15 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
         }
+    }
+
+    #[test]
+    fn marked_folders_are_found_from_below() {
+        let exe = Path::new("/a/b/c/owl");
+        let of = |marked: &[&str]| topmost(exe, |a| marked.iter().any(|m| a == Path::new(m)));
+        assert_eq!(of(&["/a/b"]), Some("/a/b".into()));
+        assert_eq!(of(&["/a/b", "/a/b/c"]), Some("/a/b".into()));
+        assert_eq!(of(&["/x"]), None);
     }
 
     #[test]
