@@ -79,7 +79,11 @@ impl Health {
         let ctl = Ctl::default();
         self.screen.work("Checking this Mac", &ctl);
         let e = env();
-        spawn(move || health::gather(&e, &ctl), move |f| me.show(f, None));
+        spawn_named(
+            "optimize",
+            move || health::gather(&e, &ctl),
+            move |f| me.show(f, None),
+        );
     }
 
     fn optimize(&self) {
@@ -282,7 +286,7 @@ impl Health {
         }
         let all = row(&[&icon, &words, &spacer()], 12.0);
         all.setAlignment(NSLayoutAttribute::Top);
-        if let Some(g) = f.go {
+        if let Some(g) = f.go.clone() {
             let me = self.me.borrow().clone();
             // The user goes there to change something, so what is shown here is over.
             let old = move || {
@@ -301,6 +305,7 @@ impl Health {
                     old();
                     open_url(url);
                 }),
+                Go::Usage(name, key) => button(name, move || super::mac::show_usage(&key)),
             };
             b.setAccessibilityIdentifier(Some(&ns(&format!("go {}", f.key))));
             all.addArrangedSubview(&b);

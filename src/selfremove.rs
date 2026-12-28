@@ -48,9 +48,15 @@ pub fn traces_checked(env: &Env) -> (Vec<PathBuf>, Vec<PathBuf>) {
     );
     let app_support_owl = env.h("Library/Application Support/Owl");
     if app_support_owl == env.data
-        || ["settings.json", ".settings-initialized", "history", "trace"]
-            .iter()
-            .any(|m| app_support_owl.join(m).exists())
+        || [
+            "settings.json",
+            ".settings-initialized",
+            "history",
+            "trace",
+            "usage",
+        ]
+        .iter()
+        .any(|m| app_support_owl.join(m).exists())
     {
         v.push(app_support_owl);
     }

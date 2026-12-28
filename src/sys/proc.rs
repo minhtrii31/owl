@@ -325,39 +325,187 @@ fn flags(pid: i32) -> Option<u32> {
 /// CPU time and memory of every process. `top` may read those of other users, and
 /// reports the same memory figure as Activity Monitor.
 pub fn usage_all() -> HashMap<i32, Usage> {
-    parse_top(&crate::run::tool("/usr/bin/top", &["-l", "1", "-stats", "pid,mem,time"]).out)
+    parse_top(
+        &crate::run::tool(
+            "/usr/bin/top",
+            &["-l", "1", "-R", "-F", "-stats", "pid,mem,time"],
+        )
+        .out,
+    )
+}
+
+/// CPU time of all processes except kernel_task, much cheaper than `top`.
+/// Memory is intentionally absent because `ps` reports RSS rather than physical footprint.
+pub fn ps_times() -> HashMap<i32, u64> {
+    parse_ps_times(&crate::run::tool("/bin/ps", &["-axo", "pid=,time="]).out)
+}
+
+fn parse_ps_times(text: &str) -> HashMap<i32, u64> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let pid = f.next()?.parse().ok()?;
+            let secs = parse_cpu_time(f.next()?)?;
+            Some((pid, (secs * 1e9) as u64))
+        })
+        .collect()
+}
+
+fn parse_cpu_time(t: &str) -> Option<f64> {
+    let (days, rest) = match t.split_once('-') {
+        Some((d, r)) => (d.parse::<f64>().ok()?, r),
+        None => (0.0, t),
+    };
+    let secs = rest
+        .split(':')
+        .try_fold(0.0, |a, p| p.parse::<f64>().ok().map(|v| a * 60.0 + v))?;
+    (secs.is_finite() && days.is_finite()).then_some(days * 86_400.0 + secs)
+}
+
+type TopSample = (std::time::Instant, HashMap<i32, Usage>);
+
+/// Persistent `top` stream used only while a view displaying system process memory is visible.
+/// Subsequent samples reuse `top`'s internal state and cost a fraction of repeated `-l 1` calls.
+pub struct TopStream {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    child_pid: std::sync::Arc<std::sync::atomic::AtomicI32>,
+    latest: std::sync::Arc<std::sync::Mutex<Option<TopSample>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl TopStream {
+    pub fn start(interval_secs: u32) -> Self {
+        use std::io::{BufRead, BufReader};
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let child_pid = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
+        let latest = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let (s2, p2, l2) = (stop.clone(), child_pid.clone(), latest.clone());
+        let every = interval_secs.clamp(2, 60).to_string();
+        let worker = std::thread::Builder::new()
+            .name("top-stream".into())
+            .spawn(move || {
+                let Ok(mut child) = Command::new("/usr/bin/top")
+                    .args([
+                        "-l",
+                        "0",
+                        "-s",
+                        &every,
+                        "-R",
+                        "-F",
+                        "-stats",
+                        "pid,mem,time",
+                    ])
+                    .env("LC_ALL", "C")
+                    .process_group(0)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null())
+                    .spawn()
+                else {
+                    return;
+                };
+                p2.store(child.id() as i32, Relaxed);
+                if let Some(stdout) = child.stdout.take() {
+                    let mut in_frame = false;
+                    let mut frame_rows = HashMap::new();
+                    for line in BufReader::new(stdout).lines() {
+                        if s2.load(Relaxed) {
+                            break;
+                        }
+                        let Ok(line) = line else { break };
+                        let trimmed = line.trim_start();
+                        if trimmed.starts_with("Processes:") {
+                            if !frame_rows.is_empty()
+                                && let Ok(mut g) = l2.lock()
+                            {
+                                *g = Some((
+                                    std::time::Instant::now(),
+                                    std::mem::take(&mut frame_rows),
+                                ));
+                            }
+                            in_frame = false;
+                        } else if trimmed.starts_with("PID") {
+                            in_frame = true;
+                            frame_rows.clear();
+                        } else if in_frame && let Some((pid, u)) = parse_top_row(&line) {
+                            frame_rows.insert(pid, u);
+                        }
+                    }
+                    if !s2.load(Relaxed)
+                        && !frame_rows.is_empty()
+                        && let Ok(mut g) = l2.lock()
+                    {
+                        *g = Some((std::time::Instant::now(), frame_rows));
+                    }
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                p2.store(0, Relaxed);
+            })
+            .ok();
+        Self {
+            stop,
+            child_pid,
+            latest,
+            worker,
+        }
+    }
+
+    pub fn latest(&self) -> Option<(std::time::Instant, HashMap<i32, Usage>)> {
+        self.latest.lock().ok().and_then(|g| g.clone())
+    }
+}
+
+impl Drop for TopStream {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let pid = self.child_pid.load(std::sync::atomic::Ordering::Relaxed);
+        if pid > 1 {
+            // SAFETY: signaling the process group created by process_group(0) for our own `top` child.
+            unsafe {
+                let _ = libc::killpg(pid, libc::SIGKILL);
+            }
+        }
+        if let Some(w) = self.worker.take() {
+            let _ = w.join();
+        }
+    }
+}
+
+fn parse_top_row(l: &str) -> Option<(i32, Usage)> {
+    let mut f = l.split_whitespace();
+    let pid = f.next()?.trim_end_matches('*').parse().ok()?;
+    let m = f.next()?.trim_end_matches(['+', '-']);
+    let (n, unit) = m.split_at(m.len().checked_sub(1)?);
+    let shift = match unit {
+        "B" => 0,
+        "K" => 10,
+        "M" => 20,
+        "G" => 30,
+        "T" => 40,
+        _ => return None,
+    };
+    let mem = (n.parse::<f64>().ok()? * (1u64 << shift) as f64) as u64;
+    let secs = parse_cpu_time(f.next()?)?;
+    Some((
+        pid,
+        Usage {
+            cpu_ns: (secs * 1e9) as u64,
+            mem,
+            ..Default::default()
+        },
+    ))
 }
 
 fn parse_top(t: &str) -> HashMap<i32, Usage> {
     t.lines()
         .skip_while(|l| !l.trim_start().starts_with("PID"))
         .skip(1)
-        .filter_map(|l| {
-            let mut f = l.split_whitespace();
-            let pid = f.next()?.trim_end_matches('*').parse().ok()?;
-            let m = f.next()?.trim_end_matches(['+', '-']);
-            let (n, unit) = m.split_at(m.len().checked_sub(1)?);
-            let shift = match unit {
-                "B" => 0,
-                "K" => 10,
-                "M" => 20,
-                "G" => 30,
-                _ => return None,
-            };
-            let mem = (n.parse::<f64>().ok()? * f64::from(1u32 << shift)) as u64;
-            let secs = f
-                .next()?
-                .split(':')
-                .try_fold(0.0, |a, p| p.parse::<f64>().ok().map(|v| a * 60.0 + v))?;
-            Some((
-                pid,
-                Usage {
-                    cpu_ns: (secs * 1e9) as u64,
-                    mem,
-                    ..Default::default()
-                },
-            ))
-        })
+        .filter_map(parse_top_row)
         .collect()
 }
 
@@ -464,11 +612,20 @@ mod tests {
     #[test]
     fn reads_top() {
         let m = parse_top(
-            "Processes: 3\n\nPID    MEM   TIME\n1      19M+  01:02:03.50\n40979* 4928K 00:00.30\nx\n",
+            "Processes: 3\n\nPID    MEM   TIME\n1      19M+  01:02:03.50\n40979* 4928K 00:00.30\n5      1T    0:01.00\nx\n",
         );
         assert_eq!(m[&1].mem, 19 << 20);
         assert_eq!(m[&1].cpu_ns, 3_723_500_000_000);
         assert_eq!(m[&40979].mem, 4928 << 10);
+        assert_eq!(m[&5].mem, 1u64 << 40);
+        assert_eq!(m.len(), 3);
+    }
+
+    #[test]
+    fn reads_ps_times_with_days_and_long_minutes() {
+        let m = parse_ps_times("  403 107:08.81\n    1   1-02:03:04.50\n  bad\n");
+        assert_eq!(m[&403], 6_428_810_000_000);
+        assert_eq!(m[&1], 93_784_500_000_000);
         assert_eq!(m.len(), 2);
     }
 }

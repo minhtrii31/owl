@@ -49,6 +49,20 @@ impl Sensors {
         }
     }
 
+    /// Keeps only the sensors that `Temperatures::cpu` is made of, so that reading costs less.
+    pub fn only_cpu(mut self) -> Self {
+        let named = |s: &str| of_cpu(&s.to_lowercase());
+        let some = self.list.iter().any(|(n, _)| named(n));
+        self.list.retain(|(n, _)| {
+            if some {
+                named(n)
+            } else {
+                n.to_lowercase().contains("tdie")
+            }
+        });
+        self
+    }
+
     pub fn read(&self) -> Vec<(String, f64)> {
         self.list
             .iter()
@@ -84,6 +98,10 @@ fn asleep(name: &str, t: f64) -> bool {
     name.contains(" MTR ") && t == 30.0
 }
 
+fn of_cpu(name: &str) -> bool {
+    name.contains("acc mtr") || name.contains("cpu")
+}
+
 /// Which part of the Mac a sensor name stands for. Names differ between chip generations.
 pub fn group(mut all: Vec<(String, f64)>) -> Temperatures {
     all.sort_by(|a, b| a.0.cmp(&b.0));
@@ -96,8 +114,7 @@ pub fn group(mut all: Vec<(String, f64)>) -> Temperatures {
         (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
     };
     Temperatures {
-        cpu: mean(&|n| n.contains("acc mtr") || n.contains("cpu"))
-            .or_else(|| mean(&|n| n.contains("tdie"))),
+        cpu: mean(&of_cpu).or_else(|| mean(&|n| n.contains("tdie"))),
         gpu: mean(&|n| n.contains("gpu")),
         battery: mean(&|n| n.contains("battery")),
         storage: mean(&|n| n.contains("nand")),

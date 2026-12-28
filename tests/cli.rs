@@ -572,3 +572,208 @@ fn status_watch_exits_on_first_sigint() {
     };
     assert_eq!(status.code(), Some(130));
 }
+
+#[test]
+fn usage_cli_scopes_json_compares_marks_deletes_and_persists_settings() {
+    use owl::usage::{
+        AppDay, BuildKey, BuildKind, MacDay, Metrics, RunRecord, model::Observation, store,
+    };
+    let m = Mac::new();
+    let now = owl::fsutil::now();
+    let today = store::day_key(now);
+    let proj = m.env.h("Projects/SampleTool");
+    fs::create_dir_all(&proj).unwrap();
+    let proj = proj.canonicalize().unwrap();
+    let used = |cpu: u64| {
+        let mut m = Metrics::default();
+        for _ in 0..60 {
+            m.record(&Observation {
+                dt_secs: 1.0,
+                cpu_ns: Some(cpu * 10_000_000),
+                mem_bytes: Some(80_000_000),
+                mem_peak_bytes: Some(90_000_000),
+                energy_nj: Some(1_000_000),
+                ..Default::default()
+            });
+        }
+        m
+    };
+    let build = |id: &str| BuildKey {
+        version: "1.0".into(),
+        exe_id: id.into(),
+    };
+    let mut alpha = AppDay {
+        key: "app:/Applications/Alpha.app".into(),
+        name: "Alpha".into(),
+        app_path: Some("/Applications/Alpha.app".into()),
+        kind: BuildKind::Installed,
+        first_seen: now - 7200,
+        last_seen: now,
+        ..Default::default()
+    };
+    for (id, at, cpu) in [("aaaa1111", now - 7200, 10), ("cccc3333", now - 60, 30)] {
+        let i = alpha.build(&build(id), at);
+        alpha.builds[i].last_seen = at + 60;
+        alpha.builds[i].total = used(cpu);
+        *alpha.builds[i].states.at("app:front") = used(cpu);
+    }
+    let mut tool = AppDay {
+        key: format!("proj:{}:debug", proj.display()),
+        name: "SampleTool".into(),
+        exe_path: Some(proj.join("target/debug/sample").display().to_string()),
+        project_root: Some(proj.display().to_string()),
+        kind: BuildKind::Debug,
+        first_seen: now - 60,
+        last_seen: now,
+        ..Default::default()
+    };
+    let i = tool.build(&build("eeee5555"), now);
+    tool.builds[i].total = used(5);
+    let mac = MacDay {
+        secs: 120.0,
+        samples: 60,
+        cores: 8,
+        ..Default::default()
+    };
+    store::save_day(&m.env, &today, 1, &mac, &[&alpha, &tool]).unwrap();
+    let run = RunRecord {
+        app_key: alpha.key.clone(),
+        build: build("cccc3333"),
+        started_at: now - 60,
+        ended_at: now,
+        ongoing: false,
+        metrics: used(30),
+        states: Default::default(),
+    };
+    store::save_detail(&m.env, &today, &[], &[run]).unwrap();
+
+    // Default list omits whole-Mac totals without --all.
+    let list = m.command().args(["usage", "--json"]).output().unwrap();
+    assert_eq!(list.status.code(), Some(0));
+    let v: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert!(v.get("mac").is_none());
+    assert_eq!(v["apps"].as_array().unwrap().len(), 2);
+
+    // --all includes whole-Mac totals.
+    let all = m
+        .command()
+        .args(["usage", "--all", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(all.status.code(), Some(0));
+    let va: serde_json::Value = serde_json::from_slice(&all.stdout).unwrap();
+    assert!(va.get("mac").is_some());
+
+    // Single app returns only that app, with units in names, absent values as null, and --compare works.
+    let one = m
+        .command()
+        .args(["usage", "Alpha", "--compare", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(one.status.code(), Some(0), "{one:?}");
+    let vo: serde_json::Value = serde_json::from_slice(&one.stdout).unwrap();
+    assert_eq!(vo["name"], "Alpha");
+    assert!(vo.get("mac").is_none());
+    assert!(vo.get("apps").is_none());
+    assert!(vo["metrics"]["cpu_percent_of_core"].as_f64().is_some());
+    assert!(vo["metrics"]["gpu_percent"].is_null());
+    assert!(vo["comparison"].is_object());
+    let worse = &vo["comparison"]["states"][0]["diffs"][0];
+    assert_eq!(
+        (&worse["metric"], &worse["verdict"]),
+        (&"cpu".into(), &"worse".into())
+    );
+    assert!((vo["metrics"]["cpu_percent_of_core"].as_f64().unwrap() - 20.0).abs() < 0.1);
+
+    // One run, and a time that only that run is in, give its figures and no others.
+    for args in [["--run", "last"], ["--since", "30m"]] {
+        let out = m
+            .command()
+            .args(["usage", "alpha", "--json"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let cpu = v["metrics"]["cpu_percent_of_core"].as_f64().unwrap();
+        assert!((cpu - 30.0).abs() < 0.1, "{args:?} {cpu}");
+        assert_eq!(v["metrics"]["duration_secs"], 60.0);
+    }
+
+    // --path filters to that project folder.
+    let by_path = m
+        .command()
+        .args(["usage", "--path"])
+        .arg(&proj)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(by_path.status.code(), Some(0));
+    let vp: serde_json::Value = serde_json::from_slice(&by_path.stdout).unwrap();
+    assert_eq!(vp["apps"].as_array().unwrap().len(), 1);
+    assert_eq!(vp["apps"][0]["name"], "SampleTool");
+
+    // Unknown app returns exit code 5.
+    let miss = m
+        .command()
+        .args(["usage", "DoesNotExistApp", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(miss.status.code(), Some(5));
+
+    // Mark validation & end on our own PID.
+    let me = std::process::id().to_string();
+    let bad = m
+        .command()
+        .args(["usage", "mark", "--pid", &me, "bad state!!"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(2));
+    let ok = m
+        .command()
+        .args(["usage", "mark", "--pid", &me, "playing", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(ok.status.code(), Some(0));
+    let end = m
+        .command()
+        .args(["usage", "mark", "--pid", &me, "--end", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(end.status.code(), Some(0));
+
+    // Settings usage off persists across reads.
+    let off = m
+        .command()
+        .args(["settings", "usage", "off"])
+        .output()
+        .unwrap();
+    assert_eq!(off.status.code(), Some(0));
+    let days = m
+        .command()
+        .args(["settings", "usage.days", "14"])
+        .output()
+        .unwrap();
+    assert_eq!(days.status.code(), Some(0));
+    let get = m.command().args(["settings", "--json"]).output().unwrap();
+    let gs: serde_json::Value = serde_json::from_slice(&get.stdout).unwrap();
+    assert_eq!(gs["usage_tracking"], false);
+    assert_eq!(gs["usage_days"], 14);
+
+    // Delete preview keeps data; --yes wipes it.
+    let prev = m
+        .command()
+        .args(["usage", "delete", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(prev.status.code(), Some(0));
+    assert!(!store::load_days(&m.env, None).is_empty());
+    let del = m
+        .command()
+        .args(["usage", "delete", "--yes", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(del.status.code(), Some(0));
+    assert!(store::load_days(&m.env, None).is_empty());
+}

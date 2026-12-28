@@ -4,6 +4,13 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 
 ## Unreleased
 
+### Added
+- Owl records what every app uses: processor, graphics, memory, energy and disk, on average and at its peak. Processes shows it for now, today and the last 7 days, the most demanding apps first.
+- A page for each app says what it uses in front, in the background, with the display off, on battery or while the Mac is hot, and whether a new version uses more than the one before.
+- Optimize points out apps that keep working in the background or while the display is off.
+- `owl usage` gives the same in Terminal, also as JSON.
+- Settings > Usage switches recording off, sets how long it is kept, and deletes it. Nothing leaves the Mac.
+
 ### Fixed
 - Install Trace no longer keeps a processor core busy for a long time when many files change at once.
 - Files that were there long before an app arrived are no longer listed under it.

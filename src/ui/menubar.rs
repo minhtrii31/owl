@@ -104,7 +104,9 @@ impl Link {
         w.makeKeyAndOrderFront(None);
         // Nothing is chosen yet: the first arrow key starts at the top.
         w.makeFirstResponder(None);
+        crate::usage::self_state::set_panel_open(true);
         if let Some(a) = app() {
+            a.wake_usage();
             on_main(move || {
                 if let Some(a) = app() {
                     a.retune();
@@ -154,8 +156,10 @@ impl Link {
             }
             p.win.orderOut(None);
         }
+        crate::usage::self_state::set_panel_open(false);
         on_main(|| {
             if let Some(a) = app() {
+                a.wake_usage();
                 a.retune();
             }
         });

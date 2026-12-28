@@ -416,6 +416,60 @@ fn exclusions() -> View {
     pane(&[&intro, &l.scroll, &r])
 }
 
+fn usage_pane() -> View {
+    let s = app()
+        .map(|a| a.settings.borrow().clone())
+        .unwrap_or_default();
+    let track = switch("Record App Usage", s.usage_tracking, |on, _| {
+        change(|s| s.usage_tracking = on);
+    });
+    const DAYS: &[u32] = &[7, 14, 30, 90];
+    let keep = popup(
+        &["7 days", "14 days", "30 days", "90 days"],
+        DAYS.iter().position(|d| *d == s.usage_days).unwrap_or(2),
+        "Keep For",
+        |i| change(|s| s.usage_days = DAYS[i.min(3)]),
+    );
+    let space = label(&super::usage::space_used(), Style::Body);
+    let space_weak = objc2::rc::Weak::from_retained(&space);
+    let delete = button("Delete Recorded Data…", move || {
+        let sw = space_weak.clone();
+        ask(
+            "Delete everything Owl recorded about app usage?",
+            "This cannot be undone. Your apps and settings stay as they are.",
+            &["Delete Data", "Cancel"],
+            true,
+            move |i| {
+                if i == 0 {
+                    if let Err(e) = crate::usage::store::delete_all(&env()) {
+                        tell("Could not delete usage data", &e);
+                    }
+                    if let Some(l) = sw.load() {
+                        set_name(&l, &super::usage::space_used());
+                    }
+                }
+            },
+        );
+    });
+    pane(&[
+        &field(
+            "Record App Usage",
+            "Shows how much each app uses, and when. It is recorded on this Mac and never leaves it.",
+            &track,
+        ),
+        &line(),
+        &field(
+            "Keep For",
+            "The figures of each day. They never take more than 20 MB.",
+            &keep,
+        ),
+        &line(),
+        &field("Space Used", "", &space),
+        &line(),
+        &row(&[&spacer(), &delete], 8.0),
+    ])
+}
+
 fn owl() -> View {
     let text = para(
         "Removes Owl, its settings, its history, its login item, its protected copies and its privacy permissions, then tells you the result.",
@@ -594,6 +648,7 @@ impl Prefs {
         add("Menu Bar", "menubar.rectangle", bar());
         add("Alerts", "bell", alerts());
         add("Exclusions", "lock", exclusions());
+        add("Usage", "chart.bar", usage_pane());
         add("Owl", "info.circle", owl());
         let win = NSWindow::windowWithContentViewController(&tabs);
         win.setStyleMask(NSWindowStyleMask::Titled | NSWindowStyleMask::Closable);
@@ -608,6 +663,14 @@ impl Prefs {
         keep(&win, &d);
         win.center();
         Rc::new(Self { win, tabs })
+    }
+
+    pub fn select(&self, pane: &str) {
+        let name = tr(pane);
+        let items = self.tabs.tabViewItems();
+        if let Some(i) = items.iter().position(|i| i.label().to_string() == name) {
+            self.tabs.setSelectedTabViewItemIndex(i as isize);
+        }
     }
 
     pub fn window(&self) -> Retained<NSWindow> {

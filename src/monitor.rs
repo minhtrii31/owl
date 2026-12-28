@@ -167,6 +167,9 @@ pub struct Sampler {
     known: HashMap<i32, Known>,
     others: (Option<Instant>, HashMap<i32, proc::Usage>),
     other_cpu: HashMap<i32, f64>,
+    ps_prev: (Option<Instant>, HashMap<i32, u64>),
+    top_stream: Option<proc::TopStream>,
+    top_at: Option<Instant>,
 }
 
 fn stale(t: Option<Instant>, secs: u64) -> bool {
@@ -255,6 +258,9 @@ impl Sampler {
             known: HashMap::new(),
             others: (None, HashMap::new()),
             other_cpu: HashMap::new(),
+            ps_prev: (None, HashMap::new()),
+            top_stream: None,
+            top_at: None,
         }
     }
 
@@ -426,11 +432,14 @@ impl Sampler {
         }
         if want & PROCS != 0 {
             s.groups = self.processes();
-        } else if !self.known.is_empty() {
+        } else if !self.known.is_empty() || self.top_stream.is_some() {
             self.known = HashMap::new();
             self.seen = HashMap::new();
             self.others = (None, HashMap::new());
             self.other_cpu = HashMap::new();
+            self.ps_prev = (None, HashMap::new());
+            self.top_stream = None;
+            self.top_at = None;
         }
         s
     }
@@ -438,34 +447,61 @@ impl Sampler {
     fn processes(&mut self) -> Vec<Group> {
         // SAFETY: getuid never fails.
         let me = unsafe { libc::getuid() };
-        // The second reading comes sooner, so there is something to show.
-        if stale(self.others.0, if self.other_cpu.is_empty() { 2 } else { 6 }) {
-            let now = Instant::now();
-            let all = proc::usage_all();
-            if let Some(t) = self.others.0 {
-                let dt = now.duration_since(t).as_secs_f64();
-                self.other_cpu = all
-                    .iter()
-                    .filter_map(|(p, u)| {
-                        Some((*p, share(self.others.1.get(p)?.cpu_ns, u.cpu_ns, dt)))
-                    })
-                    .collect();
-            }
-            self.others = (Some(now), all);
+        // Keep one persistent `top` stream only while the process view is open so subsequent
+        // samples reuse `top`'s state instead of paying the full cold scan every 6 seconds.
+        if self.top_stream.is_none() {
+            self.top_stream = Some(proc::TopStream::start(6));
         }
-        let pids = proc::pids();
-        let mut alive = HashMap::with_capacity(pids.len());
+        if let Some((at, map)) = self.top_stream.as_ref().and_then(proc::TopStream::latest)
+            && self.top_at != Some(at)
+        {
+            if let Some(t) = self.others.0 {
+                let dt = at.duration_since(t).as_secs_f64();
+                for (p, u) in &map {
+                    if *p == 0
+                        && let Some(prev) = self.others.1.get(p)
+                    {
+                        self.other_cpu.insert(*p, share(prev.cpu_ns, u.cpu_ns, dt));
+                    }
+                }
+            }
+            self.others = (Some(at), map);
+            self.top_at = Some(at);
+        }
+        // `ps` gives sub-second CPU times for all non-kernel processes at minimal cost.
+        if stale(
+            self.ps_prev.0,
+            if self.other_cpu.len() <= 1 { 2 } else { 6 },
+        ) {
+            let now = Instant::now();
+            let times = proc::ps_times();
+            if let Some(t) = self.ps_prev.0 {
+                let dt = now.duration_since(t).as_secs_f64();
+                for (p, cpu_ns) in &times {
+                    if let Some(&prev_ns) = self.ps_prev.1.get(p) {
+                        self.other_cpu.insert(*p, share(prev_ns, *cpu_ns, dt));
+                    }
+                }
+            }
+            self.ps_prev = (Some(now), times);
+        }
+        let rows = crate::sys::usage::procs_all();
+        let mut alive = HashMap::with_capacity(rows.len() + 1);
         let mut groups: HashMap<String, Group> = HashMap::new();
-        for pid in pids.into_iter().chain([0]) {
-            let start = if pid == 0 {
-                0
-            } else {
-                proc::info(pid).map_or(0, |i| i.start)
-            };
-            // The start time of other users' processes is not readable; their path tells a new one.
+        let entries = rows
+            .into_iter()
+            .map(|r| (r.pid, r.start_sec, r.uid))
+            .chain([(0, 0, 0)]);
+        for (pid, start, row_uid) in entries {
             let known = match self.known.remove(&pid) {
                 Some(k) if k.start == start && (start > 0 || k.path == proc::path(pid)) => k,
-                _ => describe(pid, start),
+                _ => {
+                    let mut d = describe(pid, start);
+                    if pid != 0 && d.uid == 0 && row_uid != 0 {
+                        d.uid = row_uid;
+                    }
+                    d
+                }
             };
             let (mut cpu, mut mem, mut disk) = (0.0, 0, 0);
             if let Some(u) = (known.uid == me && pid != 0)
@@ -810,6 +846,8 @@ pub struct Alerts {
 }
 
 const CPU_HOLD: i64 = 60;
+/// Long enough to find out who uses it.
+const MEMORY_HOLD: i64 = 10;
 const MAX_SAMPLE_GAP: i64 = 120;
 
 impl Alerts {
@@ -823,22 +861,42 @@ impl Alerts {
                         self.since.remove(k);
                         continue;
                     }
-                    (
-                        s.cpu >= l,
-                        s.cpu < l - 5.0,
-                        format!("CPU use has been above {l:.0}% for a minute."),
-                    )
+                    let top = s
+                        .groups
+                        .iter()
+                        .filter(|g| g.name != "kernel_task")
+                        .max_by(|a, b| a.cpu.total_cmp(&b.cpu))
+                        .filter(|g| g.cpu >= 1.0);
+                    let msg = match top {
+                        Some(g) => format!(
+                            "CPU use has been above {l:.0}% for a minute. Most used by {} ({:.0}% of one core).",
+                            g.name, g.cpu
+                        ),
+                        None => format!("CPU use has been above {l:.0}% for a minute."),
+                    };
+                    (s.cpu >= l, s.cpu < l - 5.0, msg)
                 }
                 "memory" => {
                     if !s.memory_ok || s.memory.total == 0 {
                         self.since.remove(k);
                         continue;
                     }
-                    (
-                        s.mem_percent() >= l,
-                        s.mem_percent() < l - 3.0,
-                        format!("Memory use is {:.0}%.", s.mem_percent()),
-                    )
+                    let top = s
+                        .groups
+                        .iter()
+                        .filter(|g| g.name != "kernel_task")
+                        .max_by_key(|g| g.mem)
+                        .filter(|g| g.mem > 0);
+                    let msg = match top {
+                        Some(g) => format!(
+                            "Memory use is {:.0}%. Most used by {} ({}).",
+                            s.mem_percent(),
+                            g.name,
+                            fsutil::human_mem(g.mem)
+                        ),
+                        None => format!("Memory use is {:.0}%.", s.mem_percent()),
+                    };
+                    (s.mem_percent() >= l, s.mem_percent() < l - 3.0, msg)
                 }
                 "disk" => {
                     let Some(d) = s.disk() else { continue };
@@ -883,7 +941,11 @@ impl Alerts {
                 self.since.insert(k.clone(), s.at);
             }
             let since = *self.since.entry(k.clone()).or_insert(s.at);
-            let hold = if k == "cpu" { CPU_HOLD } else { 0 };
+            let hold = match k.as_str() {
+                "cpu" => CPU_HOLD,
+                "memory" => MEMORY_HOLD,
+                _ => 0,
+            };
             if s.at - since >= hold && self.told.insert(k.clone()) {
                 out.push((k.clone(), text));
             }
@@ -891,12 +953,17 @@ impl Alerts {
         out
     }
 
-    /// What has to be measured for the alerts that are on.
-    pub fn wants(set: &crate::settings::Settings) -> u32 {
+    /// What has to be measured for the alerts that are on. Processes are read as soon as one
+    /// that names an app may be due.
+    pub fn wants(&self, set: &crate::settings::Settings) -> u32 {
+        let near = ["cpu", "memory"]
+            .iter()
+            .any(|k| self.since.contains_key(*k) && !self.told.contains(*k));
+        let first = if near { PROCS } else { 0 };
         set.alerts
             .iter()
             .filter(|(_, a)| a.on)
-            .fold(0, |w, (k, _)| {
+            .fold(first, |w, (k, _)| {
                 w | match k.as_str() {
                     "disk" => DISKS,
                     "temperature" => SENSORS,
@@ -1061,7 +1128,10 @@ mod tests {
             },
             ..Default::default()
         };
-        assert_eq!(a.check(&set, &snap(0, 99.0, 95, true)).len(), 1); // memory at once, CPU not yet
+        assert_eq!(a.wants(&set), 0);
+        assert!(a.check(&set, &snap(0, 99.0, 95, true)).is_empty());
+        assert_eq!(a.wants(&set), PROCS);
+        assert_eq!(a.check(&set, &snap(10, 99.0, 95, true)).len(), 1); // memory, CPU not yet
         // Dropping to 86% breaks continuous duration above 90%.
         assert!(a.check(&set, &snap(30, 86.0, 95, true)).is_empty());
         assert!(a.check(&set, &snap(61, 91.0, 95, true)).is_empty());
@@ -1074,7 +1144,9 @@ mod tests {
         assert!(a.check(&set, &snap(1100, 95.0, 95, true)).is_empty());
         // Recovery below hysteresis clears the episode.
         assert!(a.check(&set, &snap(1120, 10.0, 10, true)).is_empty());
-        assert_eq!(a.check(&set, &snap(1130, 10.0, 95, true)).len(), 1);
+        assert!(a.check(&set, &snap(1130, 10.0, 95, true)).is_empty());
+        assert_eq!(a.check(&set, &snap(1140, 10.0, 95, true)).len(), 1);
+        assert_eq!(a.wants(&set), 0);
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub mod proc;
 pub mod sign;
 pub mod smc;
 pub mod sqlite;
+pub mod usage;
 
 pub(crate) const HOST_DISABLED: &str = "This action is unavailable in the sandbox";
 

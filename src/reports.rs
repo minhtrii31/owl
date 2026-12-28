@@ -1,10 +1,7 @@
 //! What macOS itself wrote down about trouble: crashes, apps that stopped responding, programs
-//! that used too much CPU, memory that ran out, and kernel panics.
+//! that used too much CPU or disk writes, memory that ran out, and kernel panics.
 //!
 //! Only the beginning of each report is read, and nothing leaves the Mac.
-//!
-//! Left out: "disk writes" reports. macOS writes one for every program that writes 2 GB in a day,
-//! which a browser, a download or a build does all the time.
 use crate::env::Env;
 use crate::fsutil;
 use serde::Serialize;
@@ -16,6 +13,7 @@ pub enum Kind {
     Crash,
     Hang,
     Cpu,
+    DiskWrites,
     /// macOS ended programs because the whole Mac ran out of memory.
     Memory,
     Panic,
@@ -31,6 +29,9 @@ pub struct Event {
     /// An app with a window, not a tool or a service.
     pub app: bool,
     pub at: i64,
+    /// Reported writes in MB, when present on a disk writes report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writes_mb: Option<f64>,
 }
 
 const DAY: i64 = 86_400;
@@ -91,17 +92,18 @@ fn head(p: &Path, most: u64) -> Option<String> {
 }
 
 fn read(p: &Path, at: i64) -> Option<Event> {
-    let event = |kind, name: &str, apple, app| {
+    let event = |kind, name: &str, apple, app, writes_mb| {
         Some(Event {
             kind,
             name: name.to_owned(),
             apple,
             app,
             at,
+            writes_mb,
         })
     };
     match fsutil::ext(p).as_str() {
-        "panic" => event(Kind::Panic, "", true, false),
+        "panic" => event(Kind::Panic, "", true, false, None),
         "ips" => {
             let t = head(p, HEAD)?;
             let first: serde_json::Value = serde_json::from_str(t.lines().next()?).ok()?;
@@ -123,10 +125,11 @@ fn read(p: &Path, at: i64) -> Option<Event> {
                             name,
                             first["is_first_party"] == 1,
                             !s("bundleID").is_empty(),
+                            None,
                         )
                     })?
                 }
-                "210" => event(Kind::Panic, "", true, false),
+                "210" => event(Kind::Panic, "", true, false, None),
                 "298" => {
                     let t = head(p, LIST)?;
                     let all: serde_json::Value =
@@ -136,7 +139,7 @@ fn read(p: &Path, at: i64) -> Option<Event> {
                         .iter()
                         .filter_map(|p| p["reason"].as_str())
                         .any(|r| SHORTAGE.contains(&r))
-                        .then(|| event(Kind::Memory, "", true, false))?
+                        .then(|| event(Kind::Memory, "", true, false, None))?
                 }
                 _ => None,
             }
@@ -151,8 +154,14 @@ fn read(p: &Path, at: i64) -> Option<Event> {
             };
             let kind = match s("Event:") {
                 "cpu usage" => Kind::Cpu,
+                "disk writes" => Kind::DiskWrites,
                 e if e.starts_with("hang") => Kind::Hang,
                 _ => return None,
+            };
+            let writes_mb = if kind == Kind::DiskWrites {
+                parse_writes_mb(s("Writes caused:")).or_else(|| parse_writes_mb(s("Writes:")))
+            } else {
+                None
             };
             let name = s("Command:");
             let apple = match s("Is First Party:") {
@@ -160,10 +169,24 @@ fn read(p: &Path, at: i64) -> Option<Event> {
                 "No" => false,
                 _ => is_apple(Path::new(s("Path:"))),
             };
-            (!name.is_empty()).then(|| event(kind, name, apple, s("Path:").contains(".app/")))?
+            (!name.is_empty())
+                .then(|| event(kind, name, apple, s("Path:").contains(".app/"), writes_mb))?
         }
         _ => None,
     }
+}
+
+fn parse_writes_mb(s: &str) -> Option<f64> {
+    let mut parts = s.split_whitespace();
+    let num: f64 = parts.next()?.parse().ok()?;
+    let unit = parts.next()?.to_ascii_lowercase();
+    let mb = match unit.as_str() {
+        "kb" => num / 1000.0,
+        "mb" => num,
+        "gb" => num * 1000.0,
+        _ => return None,
+    };
+    mb.is_finite().then_some(mb)
 }
 
 /// Does this program come with macOS?
@@ -193,6 +216,8 @@ pub struct Habit {
     /// On how many different days.
     pub days: usize,
     pub last: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_writes_mb: Option<f64>,
 }
 
 /// Brings the events together by program, the most frequent first.
@@ -208,6 +233,9 @@ pub fn habits(v: &[Event]) -> Vec<Habit> {
             Some((h, days)) => {
                 h.times += 1;
                 h.last = h.last.max(e.at);
+                if let Some(w) = e.writes_mb {
+                    h.max_writes_mb = Some(h.max_writes_mb.map_or(w, |c| c.max(w)));
+                }
                 days.insert(day);
                 h.days = days.len();
             }
@@ -220,6 +248,7 @@ pub fn habits(v: &[Event]) -> Vec<Habit> {
                     times: 1,
                     days: 1,
                     last: e.at,
+                    max_writes_mb: e.writes_mb,
                 },
                 [day].into(),
             )),
@@ -269,7 +298,11 @@ mod tests {
         );
         f.file(
             d("aned_1.diag"),
-            &diag("disk writes", "aned", "Path:             /usr/libexec/aned"),
+            &diag(
+                "disk writes",
+                "aned",
+                "Path:             /usr/libexec/aned\nWrites caused:    2147.49 MB",
+            ),
         );
         f.file(d("Bar_1.hang"), &diag("hang", "Bar", ""));
         f.file(d("Kernel-1.panic"), "panic(cpu 0)");
@@ -282,15 +315,18 @@ mod tests {
                 Kind::Crash,
                 Kind::Hang,
                 Kind::Cpu,
+                Kind::DiskWrites,
                 Kind::Memory,
                 Kind::Panic
             ]
             .map(n),
-            [2, 1, 1, 1, 1],
+            [2, 1, 1, 1, 1, 1],
             "{v:?}"
         );
         let of = |k: Kind| v.iter().find(|e| e.kind == k).unwrap();
         assert!(!of(Kind::Cpu).apple && of(Kind::Cpu).app);
+        assert!(of(Kind::DiskWrites).apple);
+        assert_eq!(of(Kind::DiskWrites).writes_mb, Some(2147.49));
         let habit = habits(&v);
         assert_eq!((habit[0].name.as_str(), habit[0].times), ("Foo", 2));
     }
@@ -337,6 +373,7 @@ mod tests {
             apple: false,
             app: false,
             at,
+            writes_mb: None,
         };
         let v: Vec<Event> = (0..24).map(|h| e(at(h))).collect();
         assert_eq!(habits(&v)[0].days, 1);
@@ -350,6 +387,7 @@ mod tests {
             apple: false,
             app: false,
             at,
+            writes_mb: None,
         };
         let h = habits(&[e(DAY * 9), e(DAY * 9 + 9), e(DAY * 3)]);
         assert_eq!((h[0].times, h[0].days, h[0].last), (3, 2, DAY * 9 + 9));

@@ -943,7 +943,7 @@ pub fn build(key: &str, kind: Option<Kind>, from: Option<&Pane>) -> Panel {
             let l = Line::new(&format!("app {n}"), "app.dashed", move || {
                 let g = o.borrow().clone();
                 then(move || match (&g, app()) {
-                    (Some(g), _) => mac::show_process(g),
+                    (Some(g), _) => mac::show_app_usage(g),
                     (None, Some(a)) => a.go("processes"),
                     _ => {}
                 });

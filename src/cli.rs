@@ -48,6 +48,10 @@ OPTIMIZE
 WATCH
   status                       CPU, GPU, memory, disk, network, sensors, battery
   processes                    running apps by CPU use  (--memory to sort by memory)
+  usage [app]                  recorded usage by impact, or one app by state
+  usage --path <folder>        usage for builds and compiling from a project folder
+  usage mark --pid <p> <state> report a custom app state (--end to clear)
+  usage delete --yes           delete recorded usage data
   quit <app>                   ask an app to quit  (--force to end it)
 
 SYSTEM
@@ -78,6 +82,13 @@ OPTIONS
   --exclude <path>  leave this listed item               (can be repeated)
   --keychain        uninstall: delete the app's keychain items too. That cannot be undone
   --force           force apps to quit
+  --path <folder>   usage: filter to programs and builds from this project folder
+  --since <time>    usage: look back (e.g. 30m, 6h, 2d, YYYY-MM-DD, unix time)
+  --days <n>        usage: number of days (default 1, or 7 with no data)
+  --run last        usage: show the latest recorded run
+  --compare         usage: compare the current build against the one before
+  --pid <pid>       usage mark: target process id (same user only)
+  --end             usage mark: end the active mark for --pid
   --json            machine-readable output
   -h, --help        this text
   --version
@@ -111,6 +122,13 @@ struct Args {
     exclude: Vec<String>,
     min: Option<u64>,
     older: Option<i64>,
+    path: Option<String>,
+    since: Option<String>,
+    days: Option<u32>,
+    run_sel: Option<String>,
+    compare: bool,
+    pid: Option<i32>,
+    end_mark: bool,
 }
 
 fn bytes(s: &str) -> Option<u64> {
@@ -152,6 +170,29 @@ fn parse(a: &[String]) -> Result<Args, String> {
                         .map_err(|_| "--older needs a number of days")?,
                 )
             }
+            "--path" => r.path = Some(value(x)?),
+            "--since" => r.since = Some(value(x)?),
+            "--days" => {
+                r.days = Some(
+                    value(x)?
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| (1..=365).contains(n))
+                        .ok_or("--days needs a number between 1 and 365")?,
+                )
+            }
+            "--run" => r.run_sel = Some(value(x)?),
+            "--compare" => r.compare = true,
+            "--pid" => {
+                r.pid = Some(
+                    value(x)?
+                        .parse::<i32>()
+                        .ok()
+                        .filter(|p| *p > 0)
+                        .ok_or("--pid needs a positive process id")?,
+                )
+            }
+            "--end" => r.end_mark = true,
             "--" => r.pos.extend(it.by_ref().cloned()),
             o if o.starts_with('-') && o.len() > 1 => return Err(format!("unknown option {o}")),
             o => r.pos.push(o.into()),
@@ -790,8 +831,26 @@ fn groups(env: &Env, wait: Duration) -> Vec<monitor::Group> {
 }
 
 fn processes(env: &Env, a: &Args) -> u8 {
-    // The second reading of system processes is taken after two seconds at the earliest.
+    // Wait briefly so system process memory is included in the snapshot when available.
     let mut g = groups(env, Duration::from_millis(2200));
+    if g.iter()
+        .flat_map(|x| &x.procs)
+        .any(|p| p.uid != env.uid && p.mem == 0)
+    {
+        let top = crate::sys::proc::usage_all();
+        for grp in &mut g {
+            let mut sum = 0u64;
+            for p in &mut grp.procs {
+                if p.uid != env.uid
+                    && let Some(u) = top.get(&p.pid)
+                {
+                    p.mem = u.mem;
+                }
+                sum = sum.saturating_add(p.mem);
+            }
+            grp.mem = sum;
+        }
+    }
     if a.memory {
         g.sort_by_key(|g| std::cmp::Reverse(g.mem));
     }
@@ -810,6 +869,485 @@ fn processes(env: &Env, a: &Args) -> u8 {
         );
     }
     0
+}
+
+fn parse_since(s: &str, now: i64) -> Option<i64> {
+    let t = s.trim();
+    if let Ok(ts) = t.parse::<i64>() {
+        return (ts >= 0).then_some(ts);
+    }
+    if let Some((num, unit)) = t.len().checked_sub(1).map(|i| t.split_at(i))
+        && let Ok(n) = num.parse::<i64>()
+        && n > 0
+    {
+        let mult = match unit {
+            "s" => 1,
+            "m" => 60,
+            "h" => 3600,
+            "d" => 86_400,
+            _ => return None,
+        };
+        return Some(now.saturating_sub(n.saturating_mul(mult)));
+    }
+    // Parse YYYY-MM-DD or YYYY-MM-DDTHH:MM in local time.
+    let (date, time) = t
+        .split_once('T')
+        .or_else(|| t.split_once(' '))
+        .unwrap_or((t, "00:00"));
+    let mut dparts = date.split('-');
+    let year: i32 = dparts.next()?.parse().ok()?;
+    let mon: i32 = dparts.next()?.parse().ok()?;
+    let day: i32 = dparts.next()?.parse().ok()?;
+    if dparts.next().is_some() || !(1..=12).contains(&mon) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut tparts = time.split(':');
+    let hour: i32 = tparts.next()?.parse().ok()?;
+    let min: i32 = tparts.next().unwrap_or("0").parse().ok()?;
+    if !(0..=23).contains(&hour) || !(0..=59).contains(&min) {
+        return None;
+    }
+    // SAFETY: tm is plain data; mktime interprets it in local time.
+    let ts = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        tm.tm_year = year - 1900;
+        tm.tm_mon = mon - 1;
+        tm.tm_mday = day;
+        tm.tm_hour = hour;
+        tm.tm_min = min;
+        tm.tm_isdst = -1;
+        libc::mktime(&mut tm)
+    };
+    (ts >= 0).then_some(ts)
+}
+
+fn usage_cmd(env: &Env, a: &Args) -> u8 {
+    use crate::usage::{analysis, state, store};
+    let json_err = |msg: &str, code: u8| {
+        if a.json {
+            print_json(&json!({"error": msg}));
+        } else {
+            eprintln!("{msg}");
+        }
+        code
+    };
+
+    match a.pos.first().map(String::as_str) {
+        Some("delete") => {
+            let bytes = store::storage_bytes(env);
+            if !a.yes {
+                if a.json {
+                    print_json(&json!({"preview": true, "bytes": bytes}));
+                } else {
+                    out!(
+                        "This would delete {} of recorded usage data. Add --yes to do it.",
+                        human(bytes)
+                    );
+                }
+                return 0;
+            }
+            return match store::delete_all(env) {
+                Ok(()) => {
+                    if a.json {
+                        print_json(&json!({"deleted": true, "bytes_freed": bytes}));
+                    } else {
+                        out!("Deleted recorded usage data ({}).", human(bytes));
+                    }
+                    0
+                }
+                Err(e) => json_err(&e, FAILED),
+            };
+        }
+        Some("mark") => {
+            let Some(pid) = a.pid else {
+                return usage("Use: owl usage mark --pid <pid> <state>  or  --end");
+            };
+            let info = crate::sys::proc::info(pid);
+            let alive = crate::sys::proc::alive(pid);
+            if alive && !crate::sys::proc::mine(pid) {
+                return json_err(
+                    "Only processes belonging to this user may be marked",
+                    DENIED,
+                );
+            }
+            if a.end_mark {
+                let r = store::set_mark(
+                    env,
+                    pid,
+                    info.as_ref().map_or(0, |i| i.start),
+                    None,
+                    |p, st| crate::sys::proc::info(p).is_some_and(|i| st == 0 || i.start == st),
+                );
+                return match r {
+                    Ok(()) => {
+                        if a.json {
+                            print_json(&json!({"pid": pid, "state": null, "ended": true}));
+                        } else {
+                            out!("Cleared mark for PID {pid}.");
+                        }
+                        0
+                    }
+                    Err(e) => json_err(&e, FAILED),
+                };
+            }
+            if !alive {
+                return json_err(&format!("Process {pid} is not running"), NOTHING);
+            }
+            let Some(raw_state) = a.pos.get(1) else {
+                return usage("Use: owl usage mark --pid <pid> <state>");
+            };
+            let clean = match state::validate_mark(raw_state) {
+                Ok(s) => s,
+                Err(e) => return json_err(&e, USAGE),
+            };
+            let start_sec = info.as_ref().map_or(0, |i| i.start);
+            let r = store::set_mark(env, pid, start_sec, Some(clean.clone()), |p, st| {
+                crate::sys::proc::info(p).is_some_and(|i| st == 0 || i.start == st)
+            });
+            return match r {
+                Ok(()) => {
+                    if a.json {
+                        print_json(&json!({"pid": pid, "state": clean, "ended": false}));
+                    } else {
+                        out!("Marked PID {pid} as \"{clean}\".");
+                    }
+                    0
+                }
+                Err(e) => json_err(&e, FAILED),
+            };
+        }
+        _ => {}
+    }
+
+    if let Some(sel) = &a.run_sel
+        && sel != "last"
+    {
+        return usage("--run currently supports: last");
+    }
+
+    let now_ts = fsutil::now();
+    let since_ts = match &a.since {
+        Some(s) => match parse_since(s, now_ts) {
+            Some(ts) => Some(ts),
+            None => {
+                return usage(
+                    "Invalid --since value (use e.g. 30m, 2h, 7d, YYYY-MM-DD, or unix seconds)",
+                );
+            }
+        },
+        None => None,
+    };
+    let days = if let Some(d) = a.days {
+        d
+    } else if let Some(st) = since_ts {
+        (((now_ts - st).max(0) / 86_400) + 1).clamp(1, 365) as u32
+    } else if a.pos.is_empty() && a.path.is_none() {
+        1
+    } else {
+        7
+    };
+
+    let mut report = match since_ts {
+        Some(from) => analysis::since_report(env, from),
+        None => analysis::period_report(env, days),
+    };
+    let folder = match a.path.as_deref().map(Args::path).transpose() {
+        Ok(f) => f.map(|f| f.canonicalize().unwrap_or(f)),
+        Err(e) => return usage(&e),
+    };
+    let query = a.pos.first();
+    let wanted = |x: &analysis::AppSummary| match (&folder, query) {
+        (Some(f), _) => analysis::within(&x.app, f),
+        (_, Some(q)) => app_matches_query(&x.app, q),
+        _ => true,
+    };
+    report.apps.retain(wanted);
+    // What runs but was never recorded still has its counters.
+    let mut sample = None;
+    if report.apps.is_empty() && (folder.is_some() || query.is_some()) && a.run_sel.is_none() {
+        report = analysis::since_start(None);
+        report.apps.retain(wanted);
+        if !report.apps.is_empty() {
+            let mut now = analysis::since_start(Some(Duration::from_secs(1)));
+            now.apps.retain(wanted);
+            sample = Some(now);
+        }
+    }
+    let nothing = || {
+        let what = match (&folder, query) {
+            (Some(f), _) => format!("from {}", f.display()),
+            (_, Some(q)) => format!("called \"{q}\""),
+            _ => return json_err("Nothing was recorded in that time", NOTHING),
+        };
+        json_err(
+            &format!("Nothing {what} was recorded or is running"),
+            NOTHING,
+        )
+    };
+    if report.apps.is_empty() {
+        return nothing();
+    }
+
+    if folder.is_some() || query.is_none() {
+        if a.json {
+            print_json(&analysis::report_to_json(&report, a.all, a.compare));
+        } else {
+            print_usage_report(&report, a.all);
+        }
+        return 0;
+    }
+    // A name written exactly like this comes before one that differs in upper and lower case.
+    if let Some(q) = query
+        && report.apps.iter().filter(|x| x.app.name == *q).count() == 1
+    {
+        report.apps.retain(|x| x.app.name == *q);
+    }
+    if report.apps.len() > 1 {
+        let names: Vec<&str> = report.apps.iter().map(|m| m.app.key.as_str()).collect();
+        let msg = "Several match. Use one of these instead of the name";
+        if a.json {
+            print_json(&json!({"error": msg, "matches": names}));
+        } else {
+            eprintln!("{msg}:\n  {}", names.join("\n  "));
+        }
+        return USAGE;
+    }
+    let one = &report.apps[0];
+    let mut runs = match report.source {
+        analysis::Source::Recorded => analysis::history(env, &one.app, days).0,
+        analysis::Source::SinceStart => Vec::new(),
+    };
+    if let Some(from) = since_ts {
+        runs.retain(|r| r.started_at >= from);
+    }
+    if a.run_sel.is_some() {
+        let Some(run) = runs.first() else {
+            return json_err(&format!("No run of {} was recorded", one.app.name), NOTHING);
+        };
+        if a.json {
+            print_json(&analysis::run_to_json(one, &report, run));
+        } else {
+            out!(
+                "{}  {}  {}",
+                one.app.name,
+                run.build.display(),
+                fsutil::date(run.started_at)
+            );
+            let states = analysis::run_states(run);
+            print_usage_figures(&run.metrics, report.cores, true);
+            print_usage_states(&states.rows);
+        }
+        return 0;
+    }
+    let sample = sample.as_ref().and_then(|s| s.apps.first());
+    if a.json {
+        let mut v = analysis::app_to_json(one, &report, &runs, a.compare);
+        if let Some(s) = sample {
+            v["live_sample"] = analysis::figures(&s.app.total, report.cores, None, false);
+        }
+        print_json(&v);
+    } else {
+        print_app_usage(one, &report, &runs, a.compare, sample);
+    }
+    0
+}
+
+fn app_matches_query(app: &crate::usage::AppDay, query: &str) -> bool {
+    let ql = query.trim().to_lowercase();
+    let ql_bare = ql.strip_suffix(".app").unwrap_or(&ql);
+    let nl = app.name.to_lowercase();
+    app.key.to_lowercase() == ql
+        || nl == ql
+        || nl == ql_bare
+        || app
+            .app_path
+            .as_deref()
+            .is_some_and(|p| p.to_lowercase() == ql)
+        || app
+            .exe_path
+            .as_deref()
+            .is_some_and(|p| p.to_lowercase() == ql)
+}
+
+fn percent(v: Option<f64>) -> String {
+    v.map_or("-".into(), crate::usage::analysis::pct)
+}
+
+fn print_usage_report(r: &crate::usage::analysis::PeriodReport, whole: bool) {
+    use crate::usage::analysis::{Source, span};
+    let recorded = r.source == Source::Recorded;
+    if !recorded {
+        out!("Nothing was recorded yet. These are the counters since each app was started.\n");
+    }
+    if whole && recorded {
+        let m = &r.mac;
+        out!(
+            "Whole Mac, recorded for {}: CPU {} of all cores, GPU {}, {} of the CPU use not attributed",
+            span(m.secs),
+            percent(m.cpu_of_mac()),
+            percent(m.gpu_avg()),
+            percent(m.unattributed_share().map(|s| s * 100.0)),
+        );
+        for h in &m.hot_periods {
+            let names: Vec<&str> = h.top.iter().map(|c| c.name.as_str()).collect();
+            out!(
+                "Hot at {} for {}, up to {:.0} °C: {}",
+                fsutil::date(h.started_at),
+                span(h.secs() as f64),
+                h.peak_c,
+                names.join(", ")
+            );
+        }
+        out!("");
+    }
+    out!("IMPACT       CPU     PEAK  BACKGROUND     MEMORY  NAME");
+    for a in &r.apps {
+        let m = &a.app.total;
+        let hidden = a.app.states.get("app:hidden").and_then(|m| m.cpu_avg());
+        out!(
+            "{:<7} {:>8} {:>8} {:>11} {:>10}  {}",
+            a.impact.level.label(),
+            percent(m.cpu_avg()),
+            percent(m.cpu_max().filter(|_| recorded)),
+            percent(hidden),
+            m.mem_typical().or(m.mem_last).map_or("-".into(), human_mem),
+            a.app.name
+        );
+    }
+    out!("\nCPU is percent of one core. A peak is the highest use over a second or two.");
+}
+
+fn print_usage_figures(m: &crate::usage::Metrics, cores: usize, peaks: bool) {
+    let cpu = m.cpu_avg();
+    out!(
+        "  CPU     {} of one core, {} of the Mac{}",
+        percent(cpu),
+        percent(cpu.map(|c| c / cores.max(1) as f64)),
+        match m.cpu_max().filter(|_| peaks) {
+            Some(p) => format!(", peak {}", percent(Some(p))),
+            None => String::new(),
+        }
+    );
+    if let Some(mem) = m.mem_typical().or(m.mem_last) {
+        out!(
+            "  Memory  {}, peak {}",
+            human_mem(mem),
+            m.mem_peak.map_or("-".into(), human_mem)
+        );
+    }
+    if let Some(g) = m.gpu_avg() {
+        out!("  GPU     {}", percent(Some(g)));
+    }
+    if m.disk_bytes().is_some() {
+        out!(
+            "  Disk    {} read, {} written",
+            human(m.disk_read_bytes),
+            human(m.disk_write_bytes)
+        );
+    }
+}
+
+fn print_usage_states(rows: &[crate::usage::analysis::StateRow]) {
+    if rows.is_empty() {
+        return;
+    }
+    out!("\nSTATE                               TIME      CPU      P95     PEAK      POWER");
+    for r in rows {
+        out!(
+            "{:<30} {:>9} {:>8} {:>8} {:>8} {:>10}",
+            crate::usage::state::state_label(r.key),
+            crate::usage::analysis::span(r.metrics.secs),
+            percent(r.metrics.cpu_avg()),
+            percent(r.metrics.cpu_p95()),
+            percent(r.metrics.cpu_max()),
+            r.metrics
+                .power_mw()
+                .map_or("-".into(), |v| format!("{v:.0} mW")),
+        );
+    }
+}
+
+fn print_app_usage(
+    a: &crate::usage::analysis::AppSummary,
+    r: &crate::usage::analysis::PeriodReport,
+    runs: &[crate::usage::RunRecord],
+    compare: bool,
+    sample: Option<&crate::usage::analysis::AppSummary>,
+) {
+    use crate::usage::analysis::{Source, Verdict, span};
+    let recorded = r.source == Source::Recorded;
+    out!(
+        "{}  ({} impact)",
+        a.app.name,
+        a.impact.level.label().to_lowercase()
+    );
+    out!("{}\n", a.ranked.summary);
+    print_usage_figures(&a.app.total, r.cores, recorded);
+    if let Some(e) = a.app.total.energy_mj() {
+        let share = a.app.total.battery_percent(r.mac.battery_wh);
+        out!(
+            "  Energy  {:.0} J for the CPU{}",
+            e / 1000.0,
+            share.map_or(String::new(), |b| format!(", about {b:.2}% of the battery"))
+        );
+    }
+    if let Some(s) = sample {
+        out!("\nIn the last second:");
+        print_usage_figures(&s.app.total, r.cores, false);
+    }
+    print_usage_states(&a.ranked.rows);
+    if compare {
+        match &a.comparison {
+            None => out!("\nThere is only one build to compare."),
+            Some(c) => {
+                out!(
+                    "\n{} compared with {}",
+                    c.after.display(),
+                    c.before.display()
+                );
+                for s in &c.states {
+                    out!(
+                        "  {} ({}, before {})",
+                        crate::usage::state::state_label(s.state),
+                        span(s.after_secs),
+                        span(s.before_secs)
+                    );
+                    if s.diffs.is_empty() {
+                        out!("    not enough time to compare");
+                    }
+                    for d in &s.diffs {
+                        let v = match d.verdict {
+                            Verdict::Better => "better",
+                            Verdict::Worse => "worse",
+                            Verdict::WithinVariation => "within the usual variation",
+                        };
+                        out!(
+                            "    {} {:.1}, before {:.1} {}: {v}",
+                            d.metric,
+                            d.after,
+                            d.before,
+                            d.unit
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if !runs.is_empty() {
+        out!("\nRUN               BUILD                          TIME      CPU");
+        for r in runs.iter().take(5) {
+            out!(
+                "{:<17} {:<26} {:>8} {:>8}",
+                fsutil::date(r.started_at),
+                r.build.display(),
+                span(r.metrics.secs),
+                percent(r.metrics.cpu_avg())
+            );
+        }
+    }
+    for f in &a.findings {
+        out!("\n{}. {} {}", f.what, f.why, f.help);
+    }
 }
 
 fn quit(env: &Env, a: &Args) -> u8 {
@@ -1808,6 +2346,14 @@ fn settings(env: &Env, a: &Args) -> u8 {
         );
         out!("trace         {}", if s.trace { "on" } else { "off" });
         out!(
+            "usage         {}   (record app usage locally)",
+            if s.usage_tracking { "on" } else { "off" }
+        );
+        out!(
+            "usage.days    {}   (1 to 365 days of summaries)",
+            s.usage_days
+        );
+        out!(
             "login         {}",
             if crate::sys::loginitem_self::enabled(env) {
                 "on"
@@ -1872,6 +2418,11 @@ fn settings(env: &Env, a: &Args) -> u8 {
                 trace::start_following(env);
             }
             Settings::update(env, |s| s.trace = on).map(|_| ())
+        }
+        ("usage", Some(on)) => Settings::update(env, |s| s.usage_tracking = on).map(|_| ()),
+        ("usage.days", _) if v.parse::<u32>().is_ok_and(|d| (1..=365).contains(&d)) => {
+            let d: u32 = v.parse().unwrap_or(30);
+            Settings::update(env, |s| s.usage_days = d).map(|_| ())
         }
         ("update.check", _) if EVERY.iter().any(|e| e.0 == v) => {
             Settings::update(env, |s| s.update_check.clone_from(v)).map(|_| ())
@@ -2422,6 +2973,7 @@ pub fn run(args: &[String]) -> u8 {
         "disk" => disk_cmd(env, &a, ctl),
         "status" => status(env, &a, ctl),
         "processes" => processes(env, &a),
+        "usage" => usage_cmd(env, &a),
         "quit" => quit(env, &a),
         "startup" => startup_cmd(env, &a),
         "maintenance" => maintenance_cmd(env, &a, ctl),

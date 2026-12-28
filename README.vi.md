@@ -42,6 +42,7 @@
 | **Ổ đĩa** | Bản đồ và danh sách của bất kỳ thư mục nào, tệp lớn và cũ, tệp trùng lặp, dung lượng có thể thanh lọc và ảnh chụp nhanh. |
 | **Dự án** | Kết quả build có thể tạo lại. |
 | **Tổng quan** | CPU, GPU, bộ nhớ, ổ đĩa, mạng, nhiệt độ, điện năng và pin, kèm mục trên thanh menu và cảnh báo tùy chọn. |
+| **Quá trình** | Mỗi ứng dụng dùng bao nhiêu lúc này, hôm nay và trong 7 ngày: trung bình, cao nhất, khi chạy nền, khi tắt màn hình hay khi dùng pin. |
 | **Tối ưu** | Tìm thứ làm máy chậm hoặc kém ổn định, đưa ra bằng chứng, rồi đo lại sau khi xử lý. |
 | **Khởi động, Bảo trì, Lịch sử** | Mục đăng nhập và mục chạy nền, các tác vụ bảo trì còn tác dụng, và mọi việc Owl đã làm, có thể hoàn tác. |
 

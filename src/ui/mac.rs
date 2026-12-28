@@ -76,13 +76,36 @@ impl Page for Overview {
 
 // ---- Processes ----
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Range {
+    Now,
+    /// So many days, including today.
+    Days(u32),
+}
+
+const RANGES: [(&str, Range); 3] = [
+    ("Now", Range::Now),
+    ("Today", Range::Days(1)),
+    ("7 Days", Range::Days(7)),
+];
+
 pub struct Processes {
-    view: View,
+    screen: Rc<Screen>,
+    tabs: Retained<NSSegmentedControl>,
+    /// What runs now.
     list: List,
+    /// What was recorded: the whole Mac above its apps.
+    recorded: Retained<NSStackView>,
+    mac: RefCell<Option<View>>,
+    apps: List,
     text: Retained<NSTextField>,
     quit: Retained<NSButton>,
     force: Retained<NSButton>,
     groups: RefCell<Vec<Group>>,
+    range: Cell<Range>,
+    /// The app whose page is open.
+    open: RefCell<Option<String>>,
+    me: Me<Self>,
 }
 
 impl Processes {
@@ -99,24 +122,180 @@ impl Processes {
             false,
         );
         list.sort(1, false);
+        let apps = super::usage::list();
+        let recorded = column(&[&apps.scroll], 10.0);
+        stretch(&apps.scroll, &recorded, 0.0);
+        recorded.setHidden(true);
+
+        let names: Vec<_> = RANGES.iter().map(|r| ns(&tr(r.0))).collect();
+        // SAFETY: the action is set below by `on`.
+        let tabs = unsafe {
+            NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+                &NSArray::from_retained_slice(&names),
+                NSSegmentSwitchTracking::SelectOne,
+                None,
+                None,
+                mtm(),
+            )
+        };
+        tabs.setSelectedSegment(0);
+        tabs.setBorderShape(NSControlBorderShape::Capsule);
+        tabs.setAccessibilityLabel(Some(&ns(&tr("Time"))));
+        tabs.setAccessibilityIdentifier(Some(&ns("Time")));
+        let head = screen::head(&[&tabs, &spacer()]);
+        let body = NSView::new(mtm());
+        fill(&list.scroll, &body, [0.0; 4]);
+        fill(&recorded, &body, [0.0; 4]);
+
         let me = Me::<Self>::default();
         let quit = button("Quit", act(&me, |p| p.end(false)));
         let force = button("Force Quit…", act(&me, |p| p.end(true)));
         let text = label("", Style::Body);
         let bar = screen::bar(&text, &[&force, &quit]);
-        let s = Screen::new(None, &list.scroll, Some(&bar));
         let p = Rc::new(Self {
-            view: s.view.clone(),
+            screen: Screen::new(Some(&head), &body, Some(&bar)),
+            tabs,
             list,
+            recorded,
+            mac: RefCell::default(),
+            apps,
             text,
             quit,
             force,
             groups: RefCell::default(),
+            range: Cell::new(Range::Now),
+            open: RefCell::default(),
+            me: me.clone(),
         });
         *me.borrow_mut() = Rc::downgrade(&p);
+        on(
+            &p.tabs,
+            act(&me, |p| {
+                let i = p.tabs.selectedSegment().max(0) as usize;
+                p.turn_to(RANGES.get(i).map_or(Range::Now, |r| r.1));
+            }),
+        );
         p.list.on_select(act_with(&me, |p, _| p.enable()));
+        for l in [&p.list, &p.apps] {
+            l.on_open(act_with(&me, |p, k: String| p.show_row(&k)));
+            let m = me.clone();
+            l.on_menu(move |r| {
+                let (k, m) = (r.key.clone(), m.clone());
+                vec![menu_item("Show Usage", "", move || {
+                    if let Some(p) = m.borrow().upgrade() {
+                        p.show_row(&k);
+                    }
+                })]
+            });
+        }
         p.enable();
         p
+    }
+
+    fn turn_to(&self, to: Range) {
+        self.range.set(to);
+        self.open.take();
+        self.screen.ready();
+        let now = to == Range::Now;
+        self.list.scroll.setHidden(!now);
+        self.recorded.setHidden(now);
+        self.enable();
+        if !now {
+            self.load();
+        }
+        if let Some(a) = app() {
+            a.retune();
+        }
+    }
+
+    fn load(&self) {
+        let (Some(me), Range::Days(days)) = (self.me.borrow().upgrade(), self.range.get()) else {
+            return;
+        };
+        spawn_named(
+            "usage",
+            move || super::usage::load(days),
+            move |p| {
+                if me.range.get() != Range::Days(days) {
+                    return;
+                }
+                let on = app().is_none_or(|a| a.settings.borrow().usage_tracking);
+                let card = NSView::new(mtm());
+                fill(
+                    &super::usage::summary(&p, on),
+                    &card,
+                    [2.0, 20.0, 0.0, 20.0],
+                );
+                if let Some(old) = me.mac.replace(Some(card.clone())) {
+                    old.removeFromSuperview();
+                }
+                me.recorded.insertArrangedSubview_atIndex(&card, 0);
+                stretch(&card, &me.recorded, 0.0);
+                let rows = super::usage::rows(&p.report);
+                set(
+                    &me.text,
+                    &(fsutil::count(rows.len(), "app")
+                        + "  ·  Recorded on this Mac, and never leaves it"),
+                );
+                me.apps.set(rows);
+            },
+        );
+    }
+
+    /// Opens the page of the app in this row.
+    fn show_row(&self, k: &str) {
+        if self.range.get() != Range::Now {
+            return self.show(k.to_owned());
+        }
+        let found = {
+            let g = self.groups.borrow();
+            let pid = k.strip_prefix("pid ").and_then(|p| p.parse::<i32>().ok());
+            g.iter()
+                .find(|g| key(g) == k || g.procs.iter().any(|p| Some(p.pid) == pid))
+                .and_then(usage_key)
+        };
+        match found {
+            Some(k) => self.show(k),
+            None => unknown(),
+        }
+    }
+
+    fn show(&self, k: String) {
+        let Some(me) = self.me.borrow().upgrade() else {
+            return;
+        };
+        let days = match self.range.get() {
+            Range::Now => 1,
+            Range::Days(n) => n,
+        };
+        self.open.replace(Some(k.clone()));
+        spawn_named(
+            "usage",
+            move || (super::usage::load_app(&k, days), k),
+            move |(d, k)| {
+                // Something else was opened meanwhile.
+                if me.open.borrow().as_ref() != Some(&k) {
+                    return;
+                }
+                let Some(d) = d else {
+                    me.open.take();
+                    me.screen.ready();
+                    unknown();
+                    return;
+                };
+                let back = act(&me.me, |p| {
+                    p.open.take();
+                    p.screen.ready();
+                    if let Some(a) = app() {
+                        a.retune();
+                    }
+                });
+                me.screen.page(super::usage::page(&d, back));
+                if let Some(a) = app() {
+                    a.retune();
+                }
+            },
+        );
     }
 
     fn chosen(&self) -> Option<Group> {
@@ -142,7 +321,7 @@ impl Processes {
     }
 
     fn enable(&self) {
-        let on = self.chosen().is_some();
+        let on = self.range.get() == Range::Now && self.chosen().is_some();
         for b in [&self.quit, &self.force] {
             b.setEnabled(on);
             b.setHidden(!on);
@@ -195,15 +374,46 @@ fn act_with<T: 'static, V: 'static>(
 }
 
 thread_local! {
+    /// The app whose page is to be opened once Processes is in front.
     static WANTED: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
-/// Opens the Processes page with this one selected.
-pub fn show_process(g: &Group) {
-    WANTED.set(Some(key(g)));
+/// Opens the page of an app.
+pub fn show_usage(key: &str) {
+    WANTED.set(Some(key.into()));
     if let Some(a) = app() {
         a.go("processes");
     }
+}
+
+pub fn show_app_usage(g: &Group) {
+    match (usage_key(g), app()) {
+        (Some(k), _) => show_usage(&k),
+        (None, Some(a)) => a.go("processes"),
+        _ => {}
+    }
+}
+
+/// What recorded usage calls the app that these processes belong to.
+fn usage_key(g: &Group) -> Option<String> {
+    let bin = || {
+        g.procs
+            .first()?
+            .path
+            .as_ref()
+            .map(|p| format!("bin:{}", p.display()))
+    };
+    g.app
+        .as_ref()
+        .map(|a| format!("app:{}", a.display()))
+        .or_else(bin)
+}
+
+fn unknown() {
+    tell(
+        "Nothing is known about this one yet",
+        "It belongs to macOS or another user, and nothing was recorded so far.",
+    );
 }
 
 fn key(g: &Group) -> String {
@@ -215,15 +425,38 @@ fn key(g: &Group) -> String {
 
 impl Page for Processes {
     fn view(&self) -> View {
-        self.view.clone()
+        self.screen.view.clone()
+    }
+    fn shown(&self) {
+        match WANTED.take() {
+            Some(k) => self.show(k),
+            None => self.refresh(),
+        }
+    }
+    fn refresh(&self) {
+        let open = self.open.borrow().clone();
+        match open {
+            Some(k) => self.show(k),
+            None => self.load(),
+        }
     }
     fn refreshes(&self) -> bool {
-        false
+        self.range.get() != Range::Now || self.open.borrow().is_some()
     }
     fn wants(&self) -> u32 {
-        monitor::PROCS
+        if self.range.get() == Range::Now && self.open.borrow().is_none() {
+            monitor::PROCS
+        } else {
+            0
+        }
     }
     fn tick(&self, d: &monitor::Shared) {
+        if let Some(k) = WANTED.take() {
+            return self.show(k);
+        }
+        if self.wants() == 0 {
+            return;
+        }
         let s: &Snap = &d.now;
         if s.groups.is_empty() {
             return;
@@ -283,9 +516,6 @@ impl Page for Processes {
             .collect();
         *self.groups.borrow_mut() = s.groups.clone();
         self.list.set(rows);
-        if let Some(k) = WANTED.take() {
-            self.list.select(&k);
-        }
         let n: usize = s.groups.iter().map(|g| g.procs.len()).sum();
         set(
             &self.text,
@@ -300,10 +530,18 @@ impl Page for Processes {
         self.enable();
     }
     fn search(&self, q: &str) {
-        self.list.filter(q);
+        if self.range.get() == Range::Now {
+            self.list.filter(q);
+        } else {
+            self.apps.filter(q);
+        }
     }
     fn paths(&self) -> Vec<PathBuf> {
-        self.list.paths()
+        if self.range.get() == Range::Now {
+            self.list.paths()
+        } else {
+            self.apps.paths()
+        }
     }
 }
 

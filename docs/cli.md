@@ -21,6 +21,7 @@ owl help
 | `owl disk [folder]` | What takes up space. Also `large`, `duplicates`, `search`, `volumes` |
 | `owl optimize` | What slows this Mac down, and what helps |
 | `owl status`, `owl processes` | Readings of this Mac |
+| `owl usage` | What each app uses, and in which state |
 | `owl startup`, `owl maintenance` | Login items, and maintenance that still has an effect |
 | `owl updates` | Which apps could be checked, and where. `check` contacts those servers |
 | `owl history`, `owl undo` | What Owl did, and putting it back |
@@ -34,6 +35,46 @@ owl help
 Commands that remove something only show what they would do until you add `--yes`. Deleting for good also needs `--erase`. This includes `owl maintenance snapshots|icons`, and `owl self-uninstall` when a vault or undoable history exists.
 
 Viewing never recovers history automatically. Use `owl history recover --yes` to reconcile interrupted operations.
+
+## What each app uses
+
+While Owl is open, it records what every app uses, in which state, and what the Mac was doing meanwhile. It stays on this Mac, takes at most 20 MB and is on until you switch it off.
+
+```sh
+owl usage                              # every app of today, the most impact first
+owl usage <app>                        # one app, state by state
+owl usage <app> --run last             # only its latest run
+owl usage <app> --compare              # the newest build against the one before
+owl usage --path <folder>              # programs, builds and compiling from a folder
+owl usage --since 30m                  # or 6h, 2d, 2027-01-15; --days <n> for whole days
+owl usage --all                        # with the whole Mac and its hot periods
+owl usage delete --yes                 # delete everything recorded
+owl settings usage off                 # stop recording, or on
+```
+
+- A **state** says what was the case at the same time, such as in front, in the background, display off or on battery. It does not say what caused the use.
+- CPU is percent of one core. The peak is the highest use over a second or two.
+- Energy covers the processor only, not the display, graphics, storage or network.
+- The impact is the highest of processor, graphics, energy and disk use. `impact_factors` shows what it is based on.
+- Other users' and many system processes only tell their CPU time. Such apps have `partial: true`.
+- If an app was not recorded yet, you get the counters since it was started, `source` is `since_start`, and `live_sample` is what it uses right now.
+
+### For programs that test an app
+
+A finished run can be read within two seconds:
+
+```sh
+./my-app; owl usage my-app --run last --json
+```
+
+An app can name what it is doing. Until the mark ends, its use is also counted under that name:
+
+```sh
+owl usage mark --pid <pid> exporting
+owl usage mark --pid <pid> --end
+```
+
+With `--json`, `schema_version` is 1 and the names of fields carry the unit, such as `cpu_percent_of_core`, `energy_mj`, `memory_peak_bytes` or `duration_secs`. Every group of figures says how long it was measured and from how many samples. What is not known is `null`, never 0. One app does not bring along others; the whole Mac is only there with `--all`.
 
 ## In scripts
 

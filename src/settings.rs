@@ -57,6 +57,20 @@ pub struct Settings {
     pub update_hour: Option<u32>,
     /// Install a new version without asking.
     pub update_install: bool,
+    /// Record per-app resource usage locally on this Mac.
+    #[serde(default = "default_true")]
+    pub usage_tracking: bool,
+    /// Days of daily usage summaries to keep (clamped to 1..=365).
+    #[serde(default = "default_usage_days")]
+    pub usage_days: u32,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_usage_days() -> u32 {
+    30
 }
 
 impl Default for Settings {
@@ -85,6 +99,8 @@ impl Default for Settings {
             update_check: String::new(),
             update_hour: None,
             update_install: false,
+            usage_tracking: true,
+            usage_days: default_usage_days(),
         }
     }
 }
@@ -293,5 +309,33 @@ mod tests {
         });
         assert!(result.is_err());
         assert_eq!(fs::read(&target).unwrap(), b"{");
+    }
+
+    #[test]
+    fn usage_tracking_defaults_on_and_stays_off_once_disabled() {
+        let f = Fx::new();
+        // New install with no settings file.
+        let fresh = Settings::load_checked(&f.env).unwrap();
+        assert!(fresh.usage_tracking);
+        assert_eq!(fresh.usage_days, 30);
+
+        // Existing settings file from an older version without the field.
+        fs::create_dir_all(&f.env.data).unwrap();
+        fs::write(
+            f.env.data.join("settings.json"),
+            br#"{"exclusions":[],"trace":false}"#,
+        )
+        .unwrap();
+        fs::write(f.env.data.join(".settings-initialized"), b"1").unwrap();
+        let upgraded = Settings::load_checked(&f.env).unwrap();
+        assert!(upgraded.usage_tracking);
+        assert_eq!(upgraded.usage_days, 30);
+
+        // Once switched off, it remains off across reloads and updates to other fields.
+        Settings::update(&f.env, |s| s.usage_tracking = false).unwrap();
+        Settings::update(&f.env, |s| s.trace = true).unwrap();
+        let saved = Settings::load_checked(&f.env).unwrap();
+        assert!(!saved.usage_tracking);
+        assert!(saved.trace);
     }
 }

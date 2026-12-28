@@ -43,6 +43,7 @@ mod tree;
 pub mod ui;
 pub mod uninstall;
 pub mod updates;
+pub mod usage;
 
 #[cfg(test)]
 mod tests;

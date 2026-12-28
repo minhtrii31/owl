@@ -52,10 +52,89 @@ pub(crate) fn open_in(dir: &File, name: &CStr, flags: i32) -> io::Result<File> {
     Ok(f)
 }
 
-pub(super) fn read_in(dir: &File, name: &CStr) -> io::Result<Vec<u8>> {
+pub(crate) fn read_in(dir: &File, name: &CStr) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     open_in(dir, name, libc::O_RDONLY)?.read_to_end(&mut data)?;
     Ok(data)
+}
+
+/// Appends bytes to a single-link file owned by this user inside `dir`, creating it with mode 0600.
+/// Others can read them at once, but macOS decides when they reach the disk: only for what may
+/// be lost with the power.
+pub(crate) fn append_in(dir: &File, name: &CStr, data: &[u8]) -> io::Result<()> {
+    open_in(dir, name, libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND)?.write_all(data)
+}
+
+/// Returns regular file names in `dir`, ignoring dotfiles and subdirectories.
+pub(crate) fn list_in(dir: &File) -> io::Result<Vec<String>> {
+    // SAFETY: dup creates an independent fd for fdopendir to own.
+    let fd = unsafe { libc::dup(dir.as_raw_fd()) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd is a fresh owned directory descriptor.
+    let dp = unsafe { libc::fdopendir(fd) };
+    if dp.is_null() {
+        let e = io::Error::last_os_error();
+        // SAFETY: fdopendir failed so fd is still ours to close.
+        unsafe { libc::close(fd) };
+        return Err(e);
+    }
+    // SAFETY: rewind ensures repeated scans start at the beginning.
+    unsafe { libc::rewinddir(dp) };
+    let mut names = Vec::new();
+    loop {
+        // SAFETY: dp is a valid DIR* stream.
+        let ent = unsafe { libc::readdir(dp) };
+        if ent.is_null() {
+            break;
+        }
+        // SAFETY: d_name is NUL-terminated inside dirent.
+        let name = unsafe { CStr::from_ptr((*ent).d_name.as_ptr()) };
+        if let Ok(s) = name.to_str()
+            && !s.starts_with('.')
+        {
+            names.push(s.to_owned());
+        }
+    }
+    // SAFETY: closes dp and its dup'd fd once.
+    unsafe { libc::closedir(dp) };
+    names.sort();
+    Ok(names)
+}
+
+pub(crate) fn unlink_in(dir: &File, name: &CStr) -> io::Result<()> {
+    // SAFETY: dir and name are valid for the call.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        let e = io::Error::last_os_error();
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(e);
+        }
+    }
+    dir.sync_all()
+}
+
+pub(crate) fn rename_in(from_dir: &File, from: &CStr, to_dir: &File, to: &CStr) -> io::Result<()> {
+    // SAFETY: both directory descriptors and names are valid.
+    if unsafe {
+        libc::renameat(
+            from_dir.as_raw_fd(),
+            from.as_ptr(),
+            to_dir.as_raw_fd(),
+            to.as_ptr(),
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let _ = from_dir.sync_all();
+    to_dir.sync_all()
+}
+
+pub(crate) fn size_in(dir: &File, name: &CStr) -> u64 {
+    open_in(dir, name, libc::O_RDONLY)
+        .and_then(|f| f.metadata())
+        .map_or(0, |m| m.len())
 }
 
 fn parent(path: &Path, create: bool) -> io::Result<(File, CString)> {
@@ -127,7 +206,7 @@ pub(crate) fn backup(dir: &Path, data: &[u8]) -> io::Result<Backup> {
     stage(&directory(dir, true)?, data)
 }
 
-pub(super) fn replace_in(dir: &File, name: &CStr, data: &[u8]) -> io::Result<()> {
+pub(crate) fn replace_in(dir: &File, name: &CStr, data: &[u8]) -> io::Result<()> {
     let previous = match open_in(dir, name, libc::O_RDONLY) {
         Ok(f) => Some(f),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,

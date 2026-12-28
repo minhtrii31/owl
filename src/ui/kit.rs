@@ -173,6 +173,15 @@ pub fn spawn<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     done: impl FnOnce(T) + 'static,
 ) -> bool {
+    spawn_named("task", work, done)
+}
+
+/// Like `spawn`, but records the task name in Owl's own usage states while it runs.
+pub fn spawn_named<T: Send + 'static>(
+    name: &'static str,
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(T) + 'static,
+) -> bool {
     use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let id = NEXT.fetch_add(1, Relaxed);
@@ -187,6 +196,7 @@ pub fn spawn<T: Send + 'static>(
         )
     });
     let run = move || {
+        let _guard = crate::usage::self_state::TaskGuard::enter(name);
         let r =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| autoreleasepool(|_| work())));
         on_main(move || {

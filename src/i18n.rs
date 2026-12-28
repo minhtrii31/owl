@@ -306,7 +306,8 @@ fn number(s: &str) -> Option<String> {
 /// "2.3 GB", "41%", "12.5 W", "300 KB/s".
 fn reading(s: &str) -> Option<String> {
     const UNITS: &[&str] = &[
-        " bytes", " KB", " MB", " GB", " TB", "%", " W", " °C", " rpm", "°",
+        " bytes", " KB", " MB", " GB", " TB", "%", " mWh", " mW", " Wh", " W", " mJ", " J", " °C",
+        " rpm", "°",
     ];
     if let Some(n) = number(s) {
         return Some(n);
@@ -473,6 +474,22 @@ mod tests {
         }
         set(Lang::En);
         assert!(gone.is_empty(), "no translation for:\n{}", gone.join("\n"));
+    }
+
+    #[test]
+    fn what_is_said_about_the_use_of_apps_has_a_translation() {
+        set(Lang::Vi);
+        for (en, vi) in crate::usage::analysis::sentences() {
+            let t = find(&en).unwrap_or_else(|| panic!("no translation for: {en}"));
+            assert!(
+                !t.contains(" of ") && !t.contains(" while ") && !t.contains("khi Ở"),
+                "{t}"
+            );
+            if let Some(vi) = vi {
+                assert_eq!(t, vi);
+            }
+        }
+        set(Lang::En);
     }
 
     #[test]

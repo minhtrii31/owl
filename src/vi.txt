@@ -1425,3 +1425,171 @@ Separate: each reading opens its own panel → Tách riêng: nhấn vào thông 
 Without any reading, Owl shows its symbol. On a small screen macOS hides items that do not fit beside the menus. → Nếu không chọn thông số nào, Owl hiện con cú. Trên màn hình nhỏ, macOS ẩn các mục không đủ chỗ cạnh menu.
 Back → Quay lại
 Asleep → Đang nghỉ
+
+# ---- usage
+@core → nhân
+{n} s → {} giây
+{n} min → {} phút
+{n} h → {} giờ
+{n} h {n} min → {} giờ {} phút
+< 1 mWh → < 1 mWh
+Now → Hiện tại
+Today → Hôm nay
+7 Days → 7 ngày
+Time → Thời gian
+Usage → Mức sử dụng
+App usage → Mức sử dụng của ứng dụng
+Show Usage → Xem mức sử dụng
+Average → Trung bình
+Peak → Cao nhất
+Peak {s} → Cao nhất {}
+Background → Chạy nền
+Energy → Năng lượng
+Impact → Ảnh hưởng
+Low → Thấp
+Medium → Vừa
+High impact → Ảnh hưởng nhiều
+Medium impact → Ảnh hưởng vừa
+Low impact → Ảnh hưởng ít
+Debug build → Bản gỡ lỗi
+Release build → Bản phát hành
+Project app → Ứng dụng của dự án
+Compiling → Biên dịch mã
+Program → Chương trình
+Only its CPU use is known → Chỉ biết mức dùng CPU
+{s} of the Mac → {} của cả máy
+{} (short programs) → {} (chương trình chạy ngắn)
+GPU {s} → GPU {}
+Power {s} → Công suất {}
+Disk {s} → Ổ đĩa {}
+{s} read → Đã đọc {}
+Written to disk → Đã ghi ra ổ đĩa
+About {s} of the battery → Khoảng {} pin
+Recorded → Đã ghi
+Recorded for {t} → Đã ghi {}
+Recorded on this Mac, and never leaves it → Chỉ ghi trên máy này, không gửi đi đâu
+Until then, this is what macOS counted since each app was opened. → Tạm thời đây là số liệu macOS đếm từ lúc mỗi ứng dụng được mở.
+App usage is not being recorded → Owl đang không ghi mức sử dụng ứng dụng
+Turn it on to see how much each app uses, and when. → Hãy bật để biết mỗi ứng dụng dùng bao nhiêu, và vào lúc nào.
+of all cores → của tất cả nhân
+on average → trung bình
+of the CPU use → mức dùng CPU
+Highest temperature → Nhiệt độ cao nhất
+Hot for {t} → Nóng trong {}
+Never hot → Không lúc nào nóng
+Up to {s} → Lên tới {}
+Most work by {} → Làm việc nhiều nhất: {}
+At the same time {} → Cùng lúc đó: {}
+Not attributed → Chưa rõ của ứng dụng nào
+CPU of the whole Mac → CPU của cả máy
+CPU over time → CPU theo thời gian
+In use → Đang dùng
+By State → Theo trạng thái
+This Build and the One Before → Bản này và bản trước
+There is not enough recorded of both to compare them. → Chưa ghi đủ cả hai bản để so sánh.
+Before → Trước
+Difference → Khác biệt
+Uses less → Dùng ít hơn
+Uses more → Dùng nhiều hơn
+About the same → Gần như nhau
+Opened Lately → Những lần mở gần đây
+Opened → Mở lúc
+Most Memory → Bộ nhớ cao nhất
+While the Mac Was Hot → Lúc máy nóng
+CPU is a share of one core, as in Activity Monitor; this Mac has {c}. A peak is the highest use over a second or two. States happened at the same time and need not be the cause. Energy is that of the processor alone, so the share of the battery is an estimate. → CPU tính theo phần trăm của một nhân, như trong Giám sát hoạt động; máy này có {}. Mức cao nhất tính trong một đến hai giây. Các trạng thái chỉ xảy ra cùng lúc, chưa chắc là nguyên nhân. Năng lượng chỉ tính bộ xử lý, nên phần trăm pin là ước lượng.
+Nothing is known about this one yet → Chưa biết gì về mục này
+It belongs to macOS or another user, and nothing was recorded so far. → Nó thuộc macOS hoặc người dùng khác, và đến giờ chưa ghi được gì.
+Record App Usage → Ghi mức sử dụng ứng dụng
+Shows how much each app uses, and when. It is recorded on this Mac and never leaves it. → Cho biết mỗi ứng dụng dùng bao nhiêu và vào lúc nào. Chỉ ghi trên máy này, không gửi đi đâu.
+Keep For → Giữ trong
+The figures of each day. They never take more than 20 MB. → Số liệu của từng ngày. Không bao giờ chiếm quá 20 MB.
+7 days → 7 ngày
+14 days → 14 ngày
+30 days → 30 ngày
+90 days → 90 ngày
+Space Used → Dung lượng đã dùng
+Delete Recorded Data… → Xóa dữ liệu đã ghi…
+Delete everything Owl recorded about app usage? → Xóa mọi số liệu sử dụng ứng dụng mà Owl đã ghi?
+This cannot be undone. Your apps and settings stay as they are. → Không thể hoàn tác. Ứng dụng và cài đặt của bạn vẫn giữ nguyên.
+Delete Data → Xóa dữ liệu
+Could not delete usage data → Không xóa được dữ liệu sử dụng
+
+# States, as names and within a sentence
+Starting up → Đang khởi động
+In front → Ở phía trước
+Visible behind others → Hiện sau cửa sổ khác
+In the background → Chạy nền
+Resting → Nghỉ
+Playing sound → Đang phát âm thanh
+Not playing sound → Không phát âm thanh
+Keeping the Mac awake → Đang giữ máy thức
+Not keeping the Mac awake → Không giữ máy thức
+You do nothing → Bạn không làm gì
+You move the pointer → Bạn di chuyển con trỏ
+You drag → Bạn kéo
+You scroll → Bạn cuộn
+You type → Bạn gõ phím
+You click → Bạn nhấp chuột
+Display off → Tắt màn hình
+Display on → Bật màn hình
+Plugged in → Cắm sạc
+Mac hot → Máy nóng
+Mac not hot → Máy không nóng
+Hot → Nóng
+Window closed → Đóng cửa sổ
+Menu bar panel open → Mở bảng thanh menu
+Page: {t} → Trang: {}
+Task: {t} → Đang làm: {}
+Settings: {t} → Cài đặt: {}
+Uses {s} of a core {t} and {s} {t}. → Dùng {} của một nhân khi {}, và {} khi {}.
+Uses {s} of the graphics time {t} and {s} {t}. → Dùng {} thời gian đồ họa khi {}, và {} khi {}.
+Writes {s} a second {t} and {s} a second {t}. → Ghi {} mỗi giây khi {}, và {} khi {}.
+Uses {s} of a core, whatever you do. → Lúc nào cũng dùng khoảng {} của một nhân.
+Uses {s} of a core, whatever you do. Most at {}: {s}. → Lúc nào cũng dùng khoảng {} của một nhân. Cao nhất lúc {}: {}.
+Uses next to nothing. → Gần như không dùng gì.
+Recorded for too short a time to say more. → Mới ghi được ít, chưa nói thêm được gì.
+macOS does not tell how much this one uses. → macOS không cho biết mục này dùng bao nhiêu.
+Since it was started. Nothing was recorded yet. → Tính từ lúc được mở. Chưa ghi được gì.
+while it starts → đang khởi động
+while in front → ở phía trước
+while behind other windows → ở sau cửa sổ khác
+while in the background → chạy nền
+while on battery → dùng pin
+while plugged in → cắm sạc
+while playing sound → đang phát âm thanh
+without sound → không phát âm thanh
+while keeping the Mac awake → đang giữ máy thức
+otherwise → không giữ máy thức
+while you do nothing → bạn không làm gì
+while you move the pointer → bạn di chuyển con trỏ
+while you drag → bạn kéo
+while you scroll → bạn cuộn
+while you type → bạn gõ phím
+while you click → bạn nhấp chuột
+with the display off → tắt màn hình
+with the display on → bật màn hình
+during “{t}” → có “{}”
+
+# What was found about an app
+{} used {s} of a core {t} for {t} → {} dùng {} của một nhân khi {} trong {}
+This warms the Mac and drains the battery while you get nothing from it. → Máy nóng lên và hao pin mà bạn không được lợi gì.
+Memory of {} grew from {s} to {s} in {t} → Bộ nhớ của {} tăng từ {} lên {} trong {}
+When memory runs out, the Mac moves it to the disk and becomes slow. → Khi hết bộ nhớ, máy phải chuyển bớt ra ổ đĩa và chậm đi.
+{} writes {s} to the disk a day → {} ghi {} ra ổ đĩa mỗi ngày
+{} wrote {s} to the disk today → Hôm nay {} đã ghi {} ra ổ đĩa
+That is normal for a download or an export. Every day, it wears the disk. → Bình thường nếu đang tải về hay xuất tệp. Ngày nào cũng vậy thì hao ổ đĩa.
+{} wakes the processor {n} times a second in the background → {} đánh thức bộ xử lý {} lần mỗi giây khi chạy nền
+The processor cannot rest, which costs battery. → Bộ xử lý không được nghỉ nên hao pin.
+{} worked the most while the Mac was hot for {t}, up to {s} → {} làm việc nhiều nhất trong {} máy nóng, lên tới {}
+A Mac that stays hot slows itself down. → Máy nóng lâu sẽ tự chạy chậm lại.
+The new build of {} uses more {t}: {s} instead of {s} → Bản mới của {} dùng nhiều hơn khi {}: {} thay vì {}
+The difference is larger than the usual one between two runs. → Khác biệt này lớn hơn mức thường thấy giữa hai lần chạy.
+The builds are compared below. → Xem so sánh hai bản ở bên dưới.
+It is part of macOS. Restarting the Mac often helps, and so do updates of macOS. → Đây là một phần của macOS. Khởi động lại máy thường có ích, cập nhật macOS cũng vậy.
+Quit it when you do not need it, or look for an update. → Hãy thoát khi không dùng, hoặc tìm bản cập nhật.
+Stop it when you do not need it. → Hãy dừng nó khi không dùng.
+Quitting and opening it again gives the memory back. → Thoát rồi mở lại sẽ trả lại bộ nhớ.
+{} writes a lot to the disk → {} ghi nhiều ra ổ đĩa
+Largest report {s} → Báo cáo lớn nhất {}
+CPU use has been above {s} for a minute. Most used by {} ({s} of one core). → CPU đã dùng trên {} suốt một phút. Dùng nhiều nhất là {} ({} của một nhân).
+Memory use is {s}. Most used by {} ({s}). → Đang dùng {} bộ nhớ. Dùng nhiều nhất là {} ({}).

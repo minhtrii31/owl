@@ -90,6 +90,8 @@ pub struct Facts {
     /// Memory of the programs that `startup` runs, by `Entry::key`.
     pub startup_mem: HashMap<String, u64>,
     pub events: Vec<Event>,
+    #[serde(default)]
+    pub usage_findings: Vec<crate::usage::Finding>,
     /// What could not be looked at.
     pub unchecked: Vec<String>,
 }
@@ -142,12 +144,14 @@ pub struct Choice {
 }
 
 /// Where the user goes on by hand.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum Go {
     /// A page of Owl.
     Page(&'static str, &'static str),
     /// A pane of System Settings.
     Settings(&'static str, &'static str),
+    /// What was recorded about an app.
+    Usage(&'static str, String),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -224,6 +228,7 @@ pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
     f.unchecked = errors;
     let (events, closed) = reports::recent(env, DAYS);
     f.events = events;
+    f.usage_findings = crate::usage::analysis::worst_findings(env, DAYS as u32);
     f.unchecked.extend(
         closed
             .iter()
@@ -953,8 +958,9 @@ fn stability(f: &Facts, v: &mut Verdict) {
     let often = |h: &&Habit| match h.kind {
         Kind::Crash => h.times >= 3,
         Kind::Hang => h.times >= 2,
-        // A day of exporting videos is no habit.
-        Kind::Cpu => !h.apple && h.days >= 3,
+        // A single busy day of exporting or building is no habit; repeated days include macOS services.
+        Kind::Cpu => h.days >= 3,
+        Kind::DiskWrites => h.days >= 2 || h.max_writes_mb.is_some_and(|mb| mb >= 10_000.0),
         Kind::Memory | Kind::Panic => false,
     };
     for h in all.iter().filter(often).take(6) {
@@ -965,22 +971,31 @@ fn stability(f: &Facts, v: &mut Verdict) {
                 format!("{} keeps crashing", h.name),
             ),
             Kind::Hang => ("hangs", "hourglass", format!("{} keeps freezing", h.name)),
+            Kind::DiskWrites => (
+                "writes",
+                "internaldrive",
+                format!("{} writes a lot to the disk", h.name),
+            ),
             _ => (
                 "overuse",
                 "flame",
                 format!("{} often uses too much of the processor", h.name),
             ),
         };
+        let mut proof = format!(
+            "macOS recorded it {} in the last {days}  ·  Last on {}",
+            times(h.times),
+            fsutil::date(h.last)
+        );
+        if let Some(mb) = h.max_writes_mb {
+            proof += &format!("  ·  Largest report {}", human((mb * 1e6) as u64));
+        }
         v.findings.push(Finding {
             key,
             level: Level::Look,
             symbol,
             title,
-            proof: format!(
-                "macOS recorded it {} in the last {days}  ·  Last on {}",
-                times(h.times),
-                fsutil::date(h.last)
-            ),
+            proof,
             advice: if h.apple {
                 "It is part of macOS. Install the latest macOS update; if it goes on, restart the Mac.".into()
             } else if !h.app {
@@ -996,7 +1011,25 @@ fn stability(f: &Facts, v: &mut Verdict) {
             },
         });
     }
-    if v.findings.len() == before {
+    let steady = v.findings.len() == before;
+    let told = |name: &str| all.iter().filter(often).any(|h| h.name == name);
+    let new = f.usage_findings.iter().filter(|u| !told(&u.app_name));
+    for u in new.take(3) {
+        v.findings.push(Finding {
+            key: "usage",
+            level: match u.severity {
+                crate::usage::Impact::High => Level::Act,
+                _ => Level::Look,
+            },
+            symbol: "chart.bar",
+            title: u.what.clone(),
+            proof: u.why.clone(),
+            advice: u.help.clone(),
+            choices: vec![],
+            go: Some(Go::Usage("Show Usage", u.app_key.clone())),
+        });
+    }
+    if steady {
         v.fine.push(Fine {
             title: "Stability",
             reading: format!("No app crashed or froze again and again in the last {days}"),
@@ -1157,6 +1190,7 @@ pub(crate) mod tests {
             apple: false,
             app: name != "Baz",
             at: 1_798_000_000 + day * 86_400,
+            writes_mb: None,
         }
     }
 
@@ -1571,8 +1605,8 @@ pub(crate) mod tests {
                 all.extend(proof);
                 all.extend([x.title.clone(), x.advice.clone()]);
                 all.extend(x.choices.iter().map(|c| c.what.clone()));
-                if let Some(Go::Page(n, _) | Go::Settings(n, _)) = x.go {
-                    all.push(n.into());
+                if let Some(Go::Page(n, _) | Go::Settings(n, _) | Go::Usage(n, _)) = &x.go {
+                    all.push((*n).into());
                 }
             }
             for x in &v.fine {

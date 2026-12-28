@@ -661,7 +661,9 @@ impl Main {
         }
         p.search("");
         p.shown();
+        crate::usage::self_state::set_window_page(Some(about.id));
         if let Some(a) = app() {
+            a.wake_usage();
             a.retune();
         }
     }
@@ -750,6 +752,10 @@ impl Main {
         }
         self.win.setToolbar(None);
         self.win.setContentViewController(None);
+        crate::usage::self_state::set_window_page(None);
+        if let Some(a) = app() {
+            a.wake_usage();
+        }
     }
 
     pub fn save(&self) {

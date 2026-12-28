@@ -15,6 +15,7 @@ mod panel;
 mod prefs;
 mod screen;
 mod update;
+mod usage;
 mod welcome;
 mod window;
 
@@ -78,6 +79,7 @@ pub struct App {
     prefs: RefCell<Option<Rc<prefs::Prefs>>>,
     bar: RefCell<menubar::Bar>,
     follower: RefCell<Option<Watcher>>,
+    recorder: RefCell<Option<crate::usage::Recorder>>,
     leaving: Cell<Leaving>,
     update: update::Updater,
 }
@@ -194,7 +196,34 @@ impl App {
         };
         NSApplication::sharedApplication(mtm()).setAppearance(look.as_deref());
         self.bar.borrow_mut().sync(&s.menu_items, s.menu_split);
+        self.sync_usage();
         self.retune();
+    }
+
+    /// Starts or stops background usage recording to match settings (never records host inside a sandbox).
+    pub fn sync_usage(&self) {
+        let e = self.env.borrow().clone();
+        let want =
+            e.live && self.leaving.get() == Leaving::No && self.settings.borrow().usage_tracking;
+        let has = self.recorder.borrow().is_some();
+        let days = self.settings.borrow().usage_days;
+        if want && !has {
+            *self.recorder.borrow_mut() = Some(crate::usage::Recorder::start(
+                e,
+                days,
+                crate::usage::model::DEFAULT_HOT_C,
+            ));
+        } else if !want && has {
+            *self.recorder.borrow_mut() = None;
+        } else if let Some(r) = self.recorder.borrow().as_ref() {
+            r.set_retention_days(days);
+        }
+    }
+
+    pub fn wake_usage(&self) {
+        if let Some(r) = self.recorder.borrow().as_ref() {
+            r.wake();
+        }
     }
 
     /// Measures only what is visible or watched, and only as often as useful.
@@ -209,7 +238,7 @@ impl App {
             .and_then(|m| m.page())
             .map_or(0, |p| p.wants());
         let looking = page != 0 || bar.open();
-        let want = page | bar.wants() | Alerts::wants(&s);
+        let want = page | bar.wants() | self.alerts.borrow().wants(&s);
         let every = if looking {
             Duration::from_secs(if want & crate::monitor::PROCS != 0 {
                 2
@@ -228,18 +257,21 @@ impl App {
     pub fn leave(&self) {
         self.leaving.set(Leaving::Now);
         *self.follower.borrow_mut() = None;
+        *self.recorder.borrow_mut() = None;
     }
 
     /// It was not removed after all, so everything goes on.
     pub fn stay(&self) {
         self.leaving.set(Leaving::No);
         self.watch_new_files();
+        self.sync_usage();
     }
 
     /// Its files are gone. Only the result is still shown; quitting now saves nothing.
     pub fn gone(&self) {
         self.leaving.set(Leaving::Gone);
         self.monitor.stop();
+        *self.recorder.borrow_mut() = None;
         let m = self.main.borrow_mut().take();
         if let Some(m) = m {
             m.window().orderOut(None);
@@ -272,6 +304,8 @@ impl App {
         for (_, t) in told.into_iter().filter(|_| self.env.borrow().live) {
             crate::sys::notify::send("Owl", &i18n::tr(&t));
         }
+        // An alert that may be due needs more readings.
+        self.retune();
         // The window was closed while something was still being removed.
         let idle = self.main.borrow().as_ref().is_some_and(|m| m.closed());
         if idle {
@@ -413,6 +447,14 @@ impl App {
             && self.leaving.get() == Leaving::No
         {
             self.closed();
+        }
+    }
+
+    /// Opens Settings at the pane with this name.
+    pub fn preferences_at(&self, pane: &str) {
+        self.preferences();
+        if let Some(p) = self.prefs.borrow().as_ref() {
+            p.select(pane);
         }
     }
 
@@ -576,8 +618,9 @@ define_class!(
                     m.save();
                 }
                 a.monitor.stop();
-                // Saves how far it has followed.
+                // Saves how far it has followed and flushes recorded usage.
                 *a.follower.borrow_mut() = None;
+                *a.recorder.borrow_mut() = None;
                 update::quitting();
             }
         }
@@ -620,6 +663,7 @@ fn start() {
         prefs: RefCell::default(),
         bar: RefCell::default(),
         follower: RefCell::default(),
+        recorder: RefCell::default(),
         leaving: Cell::new(Leaving::No),
         update: Default::default(),
     });
@@ -627,6 +671,7 @@ fn start() {
     NSApplication::sharedApplication(mtm()).setMainMenu(Some(&main_menu()));
     a.apply();
     a.watch_new_files();
+    install_workspace_triggers();
     let quiet = opened_at_login() || after.as_ref().is_some_and(|a| a.quiet);
     if quiet && !s.menu_items.is_empty() {
         NSApplication::sharedApplication(mtm())
@@ -925,4 +970,43 @@ pub fn run() -> u8 {
     let _: &AnyObject = &d;
     a.run();
     0
+}
+
+/// Readings are taken at the moment another app comes to the front or the Mac sleeps, so that
+/// use is counted for the right state.
+fn install_workspace_triggers() {
+    let ws = NSWorkspace::sharedWorkspace();
+    let nc = ws.notificationCenter();
+    let names = [
+        "NSWorkspaceDidActivateApplicationNotification",
+        "NSWorkspaceDidHideApplicationNotification",
+        "NSWorkspaceDidUnhideApplicationNotification",
+        "NSWorkspaceDidLaunchApplicationNotification",
+        "NSWorkspaceDidTerminateApplicationNotification",
+        "NSWorkspaceScreensDidSleepNotification",
+        "NSWorkspaceScreensDidWakeNotification",
+        "NSWorkspaceWillSleepNotification",
+        "NSWorkspaceDidWakeNotification",
+        "NSWorkspaceSessionDidResignActiveNotification",
+        "NSWorkspaceSessionDidBecomeActiveNotification",
+    ];
+    let block = block2::RcBlock::new(|_n: std::ptr::NonNull<NSNotification>| {
+        on_main(|| {
+            if let Some(a) = app() {
+                a.wake_usage();
+            }
+        });
+    });
+    for name in names {
+        // SAFETY: block handles notifications on main queue; observer token lives for app lifetime.
+        let tok = unsafe {
+            nc.addObserverForName_object_queue_usingBlock(
+                Some(&ns(name)),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &block,
+            )
+        };
+        std::mem::forget(tok);
+    }
 }

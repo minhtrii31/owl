@@ -42,6 +42,7 @@
 | **Disk** | A map and a list of any folder, large and old files, duplicates, purgeable space and snapshots. |
 | **Projects** | Build output that can be made again. |
 | **Overview** | CPU, GPU, memory, disk, network, temperatures, power and battery, with menu bar items and optional alerts. |
+| **Processes** | What each app uses now, today and over 7 days: on average, at its peak, in the background, with the display off or on battery. |
 | **Optimize** | Finds what slows the Mac down or makes it unstable, shows the evidence, and measures again afterwards. |
 | **Startup, Maintenance, History** | Login and background items, maintenance that still has an effect, and everything Owl did, with undo. |
 
