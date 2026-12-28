@@ -44,6 +44,7 @@
 | **Tổng quan** | CPU, GPU, bộ nhớ, ổ đĩa, mạng, nhiệt độ, điện năng và pin, kèm mục trên thanh menu và cảnh báo tùy chọn. |
 | **Quá trình** | Mỗi ứng dụng dùng bao nhiêu lúc này, hôm nay và trong 7 ngày: trung bình, cao nhất, khi chạy nền, khi tắt màn hình hay khi dùng pin. |
 | **Tối ưu** | Tìm thứ làm máy chậm hoặc kém ổn định, đưa ra bằng chứng, rồi đo lại sau khi xử lý. |
+| **Touch Bar** | Dành cho MacBook Pro có Touch Bar: giữ thanh ở độ sáng bạn chọn thay vì mờ dần, và giúp xử lý khi thanh bị đen hoặc bị treo. |
 | **Khởi động, Bảo trì, Lịch sử** | Mục đăng nhập và mục chạy nền, các tác vụ bảo trì còn tác dụng, và mọi việc Owl đã làm, có thể hoàn tác. |
 
 <table>

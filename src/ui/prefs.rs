@@ -58,7 +58,7 @@ fn pane(views: &[&NSView]) -> View {
 }
 
 /// A label on the left and a control on the right, as in System Settings.
-fn field(title: &str, about: &str, c: &NSView) -> Retained<NSStackView> {
+pub(super) fn field(title: &str, about: &str, c: &NSView) -> Retained<NSStackView> {
     let t = label(title, Style::Body);
     let words = column(&[&t], 2.0);
     if !about.is_empty() {
@@ -70,7 +70,11 @@ fn field(title: &str, about: &str, c: &NSView) -> Retained<NSStackView> {
     r
 }
 
-fn switch(name: &str, on_now: bool, f: impl Fn(bool, &NSSwitch) + 'static) -> Retained<NSSwitch> {
+pub(super) fn switch(
+    name: &str,
+    on_now: bool,
+    f: impl Fn(bool, &NSSwitch) + 'static,
+) -> Retained<NSSwitch> {
     let s = NSSwitch::new(mtm());
     s.setState(if on_now {
         NSControlStateValueOn

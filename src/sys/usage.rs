@@ -840,7 +840,9 @@ mod tests {
     fn reads_own_rusage_and_build_uuid() {
         let me = std::process::id() as i32;
         let r = rusage_v6(me).unwrap();
-        assert!(r.footprint > 0 && r.max_footprint >= r.footprint);
+        // Other tests take memory meanwhile, so the highest is read after the current one.
+        let most = rusage_v6(me).unwrap().max_footprint;
+        assert!(r.footprint > 0 && most >= r.footprint);
         assert!(r.cpu_ns > 0 && r.start_abs_ns > 0);
         let exe = std::env::current_exe().unwrap();
         let id = exe_build_id(&exe).unwrap();

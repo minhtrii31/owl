@@ -5,6 +5,7 @@ mod disk;
 #[cfg(debug_assertions)]
 mod drive;
 mod flow;
+mod guard;
 mod health;
 pub(crate) mod items;
 mod kit;
@@ -14,6 +15,7 @@ mod outline;
 mod panel;
 mod prefs;
 mod screen;
+mod touchbar;
 mod update;
 mod usage;
 mod welcome;
@@ -24,6 +26,7 @@ use crate::i18n;
 use crate::monitor::{Alerts, Monitor, Shared};
 use crate::settings::Settings;
 use crate::sys::fsevents::Watcher;
+use crate::usage::gaps::What;
 use kit::*;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
@@ -80,6 +83,7 @@ pub struct App {
     bar: RefCell<menubar::Bar>,
     follower: RefCell<Option<Watcher>>,
     recorder: RefCell<Option<crate::usage::Recorder>>,
+    guard: guard::Keeper,
     leaving: Cell<Leaving>,
     update: update::Updater,
 }
@@ -176,11 +180,36 @@ impl App {
             return;
         }
         match Settings::update(&self.env.borrow(), f) {
-            Ok(s) => *self.settings.borrow_mut() = s,
+            Ok(s) => {
+                let old = self.settings.replace(s);
+                self.changed(&old);
+            }
             Err(e) => tell("The setting was not saved", &e),
         }
         self.env.borrow_mut().reload_exclusions();
         self.apply();
+    }
+
+    fn changed(&self, old: &Settings) {
+        let (recorded, records, bar) = {
+            let s = self.settings.borrow();
+            let same = old.touch_bar_wish() == s.touch_bar_wish();
+            (old.usage_tracking, s.usage_tracking, !same)
+        };
+        if recorded != records {
+            self.note(if records { What::On } else { What::Off });
+        }
+        if bar {
+            self.guard.sync();
+        }
+    }
+
+    /// Writes down what explains a gap in the recorded usage.
+    fn note(&self, what: What) {
+        let e = self.env.borrow();
+        if e.live && self.leaving.get() == Leaving::No {
+            crate::usage::gaps::note_event(&e, what, crate::fsutil::now());
+        }
     }
 
     /// Brings menu bar, appearance and sampling in line with the settings.
@@ -258,6 +287,7 @@ impl App {
         self.leaving.set(Leaving::Now);
         *self.follower.borrow_mut() = None;
         *self.recorder.borrow_mut() = None;
+        self.guard.stop();
     }
 
     /// It was not removed after all, so everything goes on.
@@ -265,6 +295,7 @@ impl App {
         self.leaving.set(Leaving::No);
         self.watch_new_files();
         self.sync_usage();
+        self.guard.resume();
     }
 
     /// Its files are gone. Only the result is still shown; quitting now saves nothing.
@@ -621,6 +652,8 @@ define_class!(
                 // Saves how far it has followed and flushes recorded usage.
                 *a.follower.borrow_mut() = None;
                 *a.recorder.borrow_mut() = None;
+                a.guard.stop();
+                a.note(What::Quit);
                 update::quitting();
             }
         }
@@ -664,6 +697,7 @@ fn start() {
         bar: RefCell::default(),
         follower: RefCell::default(),
         recorder: RefCell::default(),
+        guard: Default::default(),
         leaving: Cell::new(Leaving::No),
         update: Default::default(),
     });
@@ -686,6 +720,13 @@ fn start() {
     spawn(
         move || crate::journal::all(&e).into_iter().find(|o| o.unsettled()),
         |v| {
+            // An interrupted removal asks its own question, which says the same.
+            let asked = v.is_some();
+            guard::start(move |ended| {
+                if let Some(n) = ended.filter(|_| !asked) {
+                    guard::mention(n);
+                }
+            });
             if let Some(o) = v {
                 let text = "Check interrupted operations and reveal partially erased files? Review the results in History.";
                 ask(
@@ -990,7 +1031,19 @@ fn install_workspace_triggers() {
         "NSWorkspaceSessionDidResignActiveNotification",
         "NSWorkspaceSessionDidBecomeActiveNotification",
     ];
-    let block = block2::RcBlock::new(|_n: std::ptr::NonNull<NSNotification>| {
+    let block = block2::RcBlock::new(|n: std::ptr::NonNull<NSNotification>| {
+        // SAFETY: a live notification for the time of the call.
+        let name = unsafe { n.as_ref() }.name().to_string();
+        if let Some(a) = app() {
+            // At once: the Mac may sleep before anything that waits its turn.
+            match name.trim_start_matches("NSWorkspace") {
+                "WillSleepNotification" => a.note(What::Sleep),
+                "DidWakeNotification" => a.note(What::Wake),
+                "SessionDidResignActiveNotification" => a.guard.set_here(false),
+                "SessionDidBecomeActiveNotification" => a.guard.set_here(true),
+                _ => (),
+            }
+        }
         on_main(|| {
             if let Some(a) = app() {
                 a.wake_usage();

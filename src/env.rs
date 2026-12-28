@@ -209,16 +209,26 @@ impl Env {
     }
 
     pub fn helper(&self) -> Option<PathBuf> {
-        let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-        let dir = exe.parent()?;
-        [
-            dir.join("../Helpers/owl-helper"),
-            dir.join("owl-helper"),
-            dir.join("../owl-helper"),
-        ]
-        .into_iter()
-        .find_map(|p| p.canonicalize().ok())
+        next_to_owl("owl-helper")
     }
+
+    /// The program that holds the Touch Bar and notices when Owl crashes or hangs.
+    pub fn guard(&self) -> Option<PathBuf> {
+        next_to_owl("owl-guard")
+    }
+}
+
+/// A program that comes with Owl.
+fn next_to_owl(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    let dir = exe.parent()?;
+    [
+        dir.join("../Helpers").join(name),
+        dir.join(name),
+        dir.join("..").join(name),
+    ]
+    .into_iter()
+    .find_map(|p| p.canonicalize().ok())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

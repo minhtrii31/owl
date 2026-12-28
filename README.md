@@ -44,6 +44,7 @@
 | **Overview** | CPU, GPU, memory, disk, network, temperatures, power and battery, with menu bar items and optional alerts. |
 | **Processes** | What each app uses now, today and over 7 days: on average, at its peak, in the background, with the display off or on battery. |
 | **Optimize** | Finds what slows the Mac down or makes it unstable, shows the evidence, and measures again afterwards. |
+| **Touch Bar** | For MacBook Pro with Touch Bar: keeps the bar at a brightness you choose instead of dimming it, and helps when it is black or stuck. |
 | **Startup, Maintenance, History** | Login and background items, maintenance that still has an effect, and everything Owl did, with undo. |
 
 <table>

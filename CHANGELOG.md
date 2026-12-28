@@ -2,6 +2,14 @@
 
 All notable changes to Owl. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+- For MacBook Pro with Touch Bar: Maintenance > Touch Bar keeps the bar at a brightness you choose. It is then lit or off, and never dimmed. You choose after how many seconds it switches off, and how. This is off until you switch it on.
+- The same panel lights a Touch Bar that is black or stuck, and can restart the parts of macOS that run it.
+- Processes and `owl usage` say when nothing was recorded, and why.
+- When Owl ended unexpectedly, it says so the next time you open it, with what is known about it.
+
 ## [1.2.0] - 2026-12-28
 
 ### Added

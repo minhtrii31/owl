@@ -1593,3 +1593,57 @@ Quitting and opening it again gives the memory back. → Thoát rồi mở lại
 Largest report {s} → Báo cáo lớn nhất {}
 CPU use has been above {s} for a minute. Most used by {} ({s} of one core). → CPU đã dùng trên {} suốt một phút. Dùng nhiều nhất là {} ({} của một nhân).
 Memory use is {s}. Most used by {} ({s}). → Đang dùng {} bộ nhớ. Dùng nhiều nhất là {} ({}).
+
+# ---- Touch Bar
+Touch Bar → Touch Bar
+For MacBook Pro with Touch Bar: the bar flickers when it is dimmed, or it is black or stuck. → Dành cho MacBook Pro có Touch Bar: thanh bị nháy khi mờ đi, hoặc bị đen hay bị treo.
+Keeps the bar at a brightness you choose, or restarts it. → Giữ thanh ở độ sáng bạn chọn, hoặc khởi động lại thanh.
+Open… → Mở…
+For MacBook Pro with Touch Bar. macOS dims the bar before it switches it off, and has no setting for this. → Dành cho MacBook Pro có Touch Bar. macOS làm mờ thanh trước khi tắt và không có cài đặt cho việc này.
+Fixed Brightness → Độ sáng cố định
+The bar stays at this brightness or is off. It is never dimmed. → Thanh giữ đúng độ sáng này hoặc tắt hẳn, không bao giờ mờ đi.
+Brightness → Độ sáng
+60% or more is suggested if the bar flickers. Brighter wears the bar and uses the battery faster, and may be glaring in the dark. At 0% the bar is off, with the volume and brightness keys on it. → Nên chọn từ 60% nếu thanh bị nháy. Càng sáng thì thanh càng nhanh cũ, càng tốn pin và có thể chói trong bóng tối. Ở 0% thanh tắt, kể cả các phím âm lượng và độ sáng trên đó.
+Off When Idle → Tắt khi không dùng
+After {n} seconds → Sau {} giây
+When Switching Off → Hiệu ứng khi tắt
+It is always lit again at once. → Khi bật lại thì luôn sáng ngay.
+At once → Tắt ngay
+Softly → Tắt êm
+Fade out → Mờ dần
+Preview → Xem thử
+Restart Touch Bar → Khởi động lại Touch Bar
+Try this when the bar is black or stuck. It does not always help. → Thử khi thanh bị đen hoặc bị treo. Không phải lúc nào cũng có tác dụng.
+Restart… → Khởi động lại…
+Back to macOS Default → Về mặc định của macOS
+Another copy of Owl controls the Touch Bar right now. → Một bản Owl khác đang điều khiển Touch Bar.
+Owl switched it off, because something else on this Mac kept changing the brightness of the Touch Bar. → Owl đã tắt độ sáng cố định vì có thứ khác trên máy Mac này liên tục đổi độ sáng của Touch Bar.
+Owl switched it off, because macOS did not accept the brightness. → Owl đã tắt độ sáng cố định vì macOS không nhận độ sáng đó.
+Owl switched it off, because the part of Owl that does this ended unexpectedly three times within an hour. → Owl đã tắt độ sáng cố định vì phần phụ trách việc này của Owl đột ngột dừng ba lần trong một giờ.
+The Touch Bar is back with macOS → Touch Bar đã được trả lại cho macOS
+Does the Touch Bar work again? → Touch Bar đã hoạt động lại chưa?
+Owl lit it and gave it back to macOS. If it is still black or stuck, Owl can restart the two parts of macOS that run it. Needs an administrator. → Owl đã bật sáng thanh và trả lại cho macOS. Nếu thanh vẫn đen hoặc bị treo, Owl có thể khởi động lại hai phần của macOS điều khiển nó. Cần quyền quản trị viên.
+Owl could not light it. It can restart the two parts of macOS that run it. Needs an administrator. → Owl không bật sáng được thanh. Owl có thể khởi động lại hai phần của macOS điều khiển nó. Cần quyền quản trị viên.
+Restart Its Services → Khởi động lại dịch vụ
+Owl needs an administrator to restart the Touch Bar. → Owl cần quyền quản trị viên để khởi động lại Touch Bar.
+The Touch Bar was restarted → Touch Bar đã được khởi động lại
+If it is still black or stuck, let the Mac sleep for about a minute and open it again. If that does not help either, restart the Mac. → Nếu thanh vẫn đen hoặc bị treo, hãy cho máy Mac ngủ khoảng một phút rồi mở lại. Nếu vẫn không được, hãy khởi động lại máy Mac.
+The Touch Bar was not restarted → Touch Bar chưa được khởi động lại
+
+# ---- gaps in the recorded usage, and how Owl ended
+Not recorded → Không ghi được
+Details → Chi tiết
+Owl was not open → Owl không mở
+Owl ended unexpectedly → Owl bị dừng đột ngột
+Owl stopped responding → Owl bị treo
+The Mac was asleep → Máy Mac đang ngủ
+Recording was switched off → Tính năng ghi đang tắt
+For {t} → Trong {}
+Since {} → Từ {}
+Owl Ended Unexpectedly… → Owl đã bị dừng đột ngột…
+Show Crash Report → Xem báo cáo sự cố
+Owl crashed. → Owl gặp sự cố và bị dừng.
+Owl stopped responding. → Owl bị treo.
+How it ended is not known: it was forced to quit, macOS ended it, or the Mac lost power. → Không rõ vì sao: Owl bị buộc thoát, bị macOS dừng, hoặc máy Mac mất điện.
+It had been open for {t}. → Owl đã mở được {}.
+Owl {}, macOS {} → Owl {}, macOS {}

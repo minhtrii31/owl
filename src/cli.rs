@@ -922,7 +922,7 @@ fn parse_since(s: &str, now: i64) -> Option<i64> {
 }
 
 fn usage_cmd(env: &Env, a: &Args) -> u8 {
-    use crate::usage::{analysis, state, store};
+    use crate::usage::{analysis, gaps, state, store};
     let json_err = |msg: &str, code: u8| {
         if a.json {
             print_json(&json!({"error": msg}));
@@ -1089,10 +1089,25 @@ fn usage_cmd(env: &Env, a: &Args) -> u8 {
     }
 
     if folder.is_some() || query.is_none() {
+        let gaps = gaps::since(env, since_ts.unwrap_or_else(|| gaps::start_of(days)));
         if a.json {
-            print_json(&analysis::report_to_json(&report, a.all, a.compare));
+            let mut v = analysis::report_to_json(&report, a.all, a.compare);
+            v["gaps"] = json!(gaps);
+            print_json(&v);
         } else {
             print_usage_report(&report, a.all);
+            if !gaps.is_empty() {
+                out!("\nNot recorded:");
+            }
+            for g in &gaps {
+                out!(
+                    "  {}",
+                    g.line(fsutil::date)
+                        .replace("  ·  For", ", for")
+                        .replace("  ·  Since", ", since")
+                        .replace("  ·  ", ", ")
+                );
+            }
         }
         return 0;
     }

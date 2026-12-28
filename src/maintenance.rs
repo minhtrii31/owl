@@ -200,6 +200,21 @@ pub fn run(env: &Env, t: Task, ctl: &Ctl) -> Result<String, String> {
     }
 }
 
+/// Restarts the two parts of macOS that run the Touch Bar.
+pub fn restart_touch_bar(env: &Env) -> Result<(), String> {
+    if !env.live {
+        return Err(crate::sys::HOST_DISABLED.into());
+    }
+    Session::open(env, "Owl needs an administrator to restart the Touch Bar.")
+        .map_err(|e| e.to_string())?
+        .ask(
+            Ask::Task {
+                task: Root::RestartTouchBar,
+            },
+            &mut |_, _| {},
+        )
+}
+
 /// Where the user's files, apps and settings are. The volume at "/" holds only macOS.
 pub const DATA_VOLUME: &str = "/System/Volumes/Data";
 

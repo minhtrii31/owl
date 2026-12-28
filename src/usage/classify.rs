@@ -188,7 +188,9 @@ impl Classifier {
         }
 
         // Check outermost `.app`, falling back to macOS responsible app for XPC/appex helpers.
-        let bundle = exe_path.and_then(outer_app).or_else(|| {
+        // The guard is listed on its own, so that everybody can see what it uses.
+        let guard = exe_path.is_some_and(|p| p.ends_with("Contents/Helpers/owl-guard"));
+        let bundle = exe_path.filter(|_| !guard).and_then(outer_app).or_else(|| {
             let is_helper = exe_path.is_some_and(|p| {
                 let s = p.to_string_lossy();
                 s.contains(".xpc/") || s.contains(".appex/")
@@ -619,6 +621,10 @@ mod tests {
         assert_eq!(c1.kind, BuildKind::Installed);
         assert!(c1.project_root.is_none());
         assert_eq!((&h.app_key, &h.build), (&c1.app_key, &c1.build));
+
+        let guard = f.file(app.join("Contents/Helpers/owl-guard"), "guard");
+        let g = c.classify(202, Some(&guard), "owl-guard", None, None);
+        assert_eq!((g.name.as_str(), g.app_path), ("owl-guard", None));
 
         std::thread::sleep(std::time::Duration::from_millis(10));
         std::fs::write(&exe, "build-two-content-different").unwrap();

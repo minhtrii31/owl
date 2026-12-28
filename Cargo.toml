@@ -18,6 +18,10 @@ path = "src/main.rs"
 name = "owl-helper"
 path = "src/helper_main.rs"
 
+[[bin]]
+name = "owl-guard"
+path = "src/guard_main.rs"
+
 [dependencies]
 block2 = "0.6.2"
 dispatch2 = "0.3"

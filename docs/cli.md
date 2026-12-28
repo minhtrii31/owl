@@ -57,6 +57,7 @@ owl settings usage off                 # stop recording, or on
 - Energy covers the processor only, not the display, graphics, storage or network.
 - The impact is the highest of processor, graphics, energy and disk use. `impact_factors` shows what it is based on.
 - Other users' and many system processes only tell their CPU time. Such apps have `partial: true`.
+- Times when nothing was recorded are listed under `Not recorded`, with the reason: Owl was not open, ended unexpectedly or stopped responding, the Mac was asleep, or recording was off. With `--json` they are in `gaps`.
 - If an app was not recorded yet, you get the counters since it was started, `source` is `since_start`, and `live_sample` is what it uses right now.
 
 ### For programs that test an app

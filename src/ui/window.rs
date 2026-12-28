@@ -370,6 +370,8 @@ pub struct Main {
     access: Foot,
     /// There only when a newer Owl is.
     update: Foot,
+    /// There only after Owl ended unexpectedly.
+    ended: Foot,
 }
 
 impl Main {
@@ -449,7 +451,14 @@ impl Main {
             update::offer_known,
         );
         update.tap.setHidden(true);
-        let col = column(&[&side.scroll, &update.tap, &access.tap], 2.0);
+        let ended = Foot::new(
+            "Owl Ended Unexpectedly…",
+            "info.circle",
+            &NSColor::secondaryLabelColor(),
+            super::guard::explain,
+        );
+        ended.tap.setHidden(true);
+        let col = column(&[&side.scroll, &ended.tap, &update.tap, &access.tap], 2.0);
         col.setCustomSpacing_afterView(8.0, &side.scroll);
         col.setEdgeInsets(NSEdgeInsets {
             top: 0.0,
@@ -461,6 +470,7 @@ impl Main {
         stretch(&side.scroll, &col, 0.0);
         // As wide as the selection in the list above.
         stretch(&update.tap, &col, 10.0);
+        stretch(&ended.tap, &col, 10.0);
         stretch(&access.tap, &col, 10.0);
         fill_safe(&col, &left);
 
@@ -515,6 +525,7 @@ impl Main {
             gone: Cell::new(false),
             access,
             update,
+            ended,
         });
         *m.win.ivars().main.borrow_mut() = Rc::downgrade(&m);
         let w = Rc::downgrade(&m);
@@ -541,8 +552,16 @@ impl Main {
         self.access
             .tap
             .setHidden(env().full_disk_access() || !env().live);
+        if let Some(a) = app() {
+            self.mention(a.guard.ended());
+        }
         self.win.makeKeyAndOrderFront(None);
         on_main(update::refresh);
+    }
+
+    /// Shows or hides the line about an unexpected end of Owl.
+    pub fn mention(&self, ended: bool) {
+        self.ended.tap.setHidden(!ended);
     }
 
     /// Shows or hides the button for a new version of Owl.

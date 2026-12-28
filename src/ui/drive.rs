@@ -389,6 +389,18 @@ fn act(line: &str) -> Result<(), String> {
             // SAFETY: sends the control's own action.
             unsafe { c.sendAction_to(c.action(), c.target().as_deref()) };
         }
+        // slide <slider> | <value>, as if it was dragged there
+        "slide" => {
+            let (c, to) = two("slide")?;
+            let c = control(c).ok_or(format!("no control {c}"))?;
+            c.setDoubleValue(to.parse().map_err(|_| "a number")?);
+            // SAFETY: sends the control's own action.
+            unsafe { c.sendAction_to(c.action(), c.target().as_deref()) };
+        }
+        // hang <seconds>: the main thread does nothing for so long
+        "hang" => std::thread::sleep(std::time::Duration::from_secs(
+            rest.parse().map_err(|_| "a number")?,
+        )),
         // Is a window of this class on screen?
         "window" => {
             let on = NSApplication::sharedApplication(mtm())

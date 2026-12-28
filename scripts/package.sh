@@ -35,6 +35,7 @@ APP="$WORK/Owl.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$APP/Contents/Resources"
 cp "$BUILD/owl" "$APP/Contents/MacOS/owl"
 cp "$BUILD/owl-helper" "$APP/Contents/Helpers/owl-helper"
+cp "$BUILD/owl-guard" "$APP/Contents/Helpers/owl-guard"
 cp LICENSE "$APP/Contents/Resources/LICENSE"
 ICONS="$WORK/owl.iconset"
 "$BUILD/owl" make-icon "$ICONS"
@@ -89,6 +90,7 @@ cat > "$APP/Contents/Resources/vi.lproj/InfoPlist.strings" <<P
 P
 plutil -lint -s "$APP"/Contents/Resources/*.lproj/InfoPlist.strings
 codesign --force --sign - --identifier local.owl.helper "$APP/Contents/Helpers/owl-helper"
+codesign --force --sign - --identifier local.owl.guard "$APP/Contents/Helpers/owl-guard"
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
 

@@ -916,6 +916,10 @@ impl Maintenance {
         let p = cards::grouped(&rows);
         col.addArrangedSubview(&p);
         stretch(&p, &col, 20.0);
+        let bar = cards::grouped(&[super::touchbar::entry()]);
+        col.addArrangedSubview(&bar);
+        stretch(&bar, &col, 20.0);
+        super::touchbar::row_in(&bar);
         let scroll = scrolling(&col);
         let view = NSView::new(mtm());
         fill(&scroll, &view, [0.0; 4]);

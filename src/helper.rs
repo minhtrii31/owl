@@ -44,6 +44,7 @@ pub enum Task {
     FlushDns,
     RebuildSpotlight,
     ThinSnapshots,
+    RestartTouchBar,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -519,6 +520,8 @@ impl Root {
                 "/usr/bin/tmutil",
                 &["thinlocalsnapshots", "/", "999999999999", "4"],
             )],
+            // launchd starts both again at once.
+            Task::RestartTouchBar => &[("/usr/bin/killall", &["TouchBarServer", "ControlStrip"])],
         };
         for (tool, args) in steps {
             let o = run::tool_in(tool, args, None, std::time::Duration::from_secs(300));

@@ -9,6 +9,7 @@ use crate::i18n::tr;
 use crate::usage::analysis::{
     self, AppSummary, BuildComparison, PeriodReport, Source, StateRow, Verdict, pct, span,
 };
+use crate::usage::gaps::{self, Gap, Why};
 use crate::usage::model::{
     AppDay, BuildKind, Finding, HeatContributor, HeatPeriod, Impact, ImpactReport, MAC_KEY,
     Metrics, RunRecord, TimelinePoint,
@@ -290,6 +291,7 @@ fn icon_of(kind: BuildKind, path: Option<&str>) -> Icon {
 
 pub struct Period {
     pub report: PeriodReport,
+    gaps: Vec<Gap>,
     graph: Vec<TimelinePoint>,
     from: i64,
 }
@@ -302,6 +304,7 @@ pub fn load(days: u32) -> Period {
     let graph = crate::usage::store::load_detail(&e, Some(&first), |k| k == MAC_KEY).1;
     Period {
         report,
+        gaps: gaps::since(&e, gaps::start_of(days)),
         graph: graph.into_iter().map(|p| p.1).collect(),
         from: 0,
     }
@@ -381,7 +384,42 @@ pub fn summary(p: &Period, on: bool) -> Retained<Plate> {
             add(&l);
         }
     }
+    if on && !p.gaps.is_empty() {
+        add(&line());
+        add(&missing(&p.gaps));
+    }
     boxed(&c)
+}
+
+/// Why nothing was recorded for a while: the latest gaps, and all of them on request.
+fn missing(all: &[Gap]) -> Retained<NSStackView> {
+    const SHOWN: usize = 3;
+    let head = row(&[&label("Not recorded", Style::Small), &spacer()], 8.0);
+    if all.len() > SHOWN {
+        let text: Vec<String> = all.iter().rev().map(|g| g.line(when)).collect();
+        // More would not fit on the screen.
+        let text = text[..text.len().min(25)].join("\n");
+        let more = button("Show All", move || tell("Not recorded", &text));
+        more.setControlSize(NSControlSize::Small);
+        head.addArrangedSubview(&more);
+    }
+    let c = column(&[&head], 3.0);
+    stretch(&head, &c, 0.0);
+    for g in all.iter().rev().take(SHOWN) {
+        let l = label(&g.line(when), Style::Small);
+        yields(&l);
+        let fault = matches!(g.why, Why::Ended | Why::Hung);
+        let r = row(&[&l], 8.0);
+        let at = g.from;
+        let note = gaps::endings(&env()).into_iter().find(|n| n.at == at);
+        if let Some(n) = note.filter(|_| fault) {
+            let b = button("Details", move || super::guard::details(&n));
+            b.setControlSize(NSControlSize::Small);
+            r.addArrangedSubview(&b);
+        }
+        c.addArrangedSubview(&r);
+    }
+    c
 }
 
 /// When it was hot, and what worked the most at that time.

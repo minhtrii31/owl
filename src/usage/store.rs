@@ -474,6 +474,9 @@ pub fn delete_all(env: &Env) -> Result<(), String> {
     for (sub, name, _) in sizes(env) {
         remove(env, sub, &name).map_err(text)?;
     }
+    for name in [super::gaps::FILE, crate::guard::notes::FILE] {
+        storage::unlink_in(&dir, &fsutil::cstr(name).map_err(text)?).map_err(text)?;
+    }
     storage::replace_in(&dir, c"deleted", fsutil::now_ms().to_string().as_bytes()).map_err(text)
 }
 

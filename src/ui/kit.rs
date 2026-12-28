@@ -458,6 +458,23 @@ pub fn popup(
     b
 }
 
+/// A slider that reports every move while it is dragged.
+pub fn slider(from: f64, to: f64, name: &str, f: impl Fn(f64) + 'static) -> Retained<NSSlider> {
+    let s = NSSlider::new(mtm());
+    s.setMinValue(from);
+    s.setMaxValue(to);
+    s.setContinuous(true);
+    s.setAccessibilityLabel(Some(&ns(&tr(name))));
+    s.setAccessibilityIdentifier(Some(&ns(name)));
+    let me = objc2::rc::Weak::from_retained(&s);
+    on(&s, move || {
+        if let Some(s) = me.load() {
+            f(s.doubleValue());
+        }
+    });
+    s
+}
+
 pub fn menu(items: &[Retained<NSMenuItem>]) -> Retained<NSMenu> {
     let m = NSMenu::new(mtm());
     items.iter().for_each(|i| m.addItem(i));

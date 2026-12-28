@@ -63,6 +63,16 @@ pub struct Settings {
     /// Days of daily usage summaries to keep (clamped to 1..=365).
     #[serde(default = "default_usage_days")]
     pub usage_days: u32,
+    /// Keep the Touch Bar at a fixed brightness.
+    pub touch_bar: bool,
+    /// Percent; the bar is off at 0.
+    pub touch_bar_level: u32,
+    /// Seconds without input until it goes dark.
+    pub touch_bar_off_after: u32,
+    /// A key of `guard::Effect`.
+    pub touch_bar_effect: String,
+    /// Why Owl switched the fixed brightness off by itself: a key of `guardian::WHY`, or empty.
+    pub touch_bar_stopped: String,
 }
 
 fn default_true() -> bool {
@@ -101,11 +111,25 @@ impl Default for Settings {
             update_install: false,
             usage_tracking: true,
             usage_days: default_usage_days(),
+            touch_bar: false,
+            touch_bar_level: 60,
+            touch_bar_off_after: 50,
+            touch_bar_effect: "soft".into(),
+            touch_bar_stopped: String::new(),
         }
     }
 }
 
 impl Settings {
+    pub fn touch_bar_wish(&self) -> crate::guard::Wish {
+        crate::guard::Wish {
+            on: self.touch_bar,
+            level: self.touch_bar_level.min(100),
+            off_after: self.touch_bar_off_after,
+            effect: crate::guard::Effect::of(&self.touch_bar_effect),
+        }
+    }
+
     pub fn lock(env: &Env) -> Result<File, String> {
         let dir = storage::directory(&env.data, true).map_err(|e| e.to_string())?;
         dir.lock().map_err(|e| e.to_string())?;
@@ -330,6 +354,15 @@ mod tests {
         let upgraded = Settings::load_checked(&f.env).unwrap();
         assert!(upgraded.usage_tracking);
         assert_eq!(upgraded.usage_days, 30);
+        assert_eq!(
+            upgraded.touch_bar_wish(),
+            crate::guard::Wish {
+                on: false,
+                level: 60,
+                off_after: 50,
+                effect: crate::guard::Effect::Soft
+            }
+        );
 
         // Once switched off, it remains off across reloads and updates to other fields.
         Settings::update(&f.env, |s| s.usage_tracking = false).unwrap();

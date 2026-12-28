@@ -698,8 +698,10 @@ impl Engine {
 
     fn whose(&mut self, r: &RawProc, describe: &mut dyn FnMut(&RawProc) -> Program) -> usize {
         let owl = self.own_pid;
+        // What Owl starts counts as Owl, except the guard, which is listed on its own.
         if r.ppid == owl
             && r.pid != owl
+            && crate::sys::usage::comm_name(&r.comm) != "owl-guard"
             && let Some(p) = self.procs.get(&owl)
         {
             return p.app;
@@ -1778,6 +1780,22 @@ mod tests {
         let a = p.app("Owl.app");
         assert_eq!(a.total.cpu_total_ns, 70 * MS);
         assert!(a.states.get("owl:window_closed").is_some());
+    }
+
+    #[test]
+    fn the_guard_is_listed_on_its_own() {
+        let mut p = Play::new();
+        p.run(10, 1, "/Applications/Owl.app/Contents/MacOS/Owl", false);
+        p.look();
+        p.run(
+            11,
+            10,
+            "/Applications/Owl.app/Contents/Helpers/owl-guard",
+            true,
+        );
+        p.step(1.0, &[(10, 7.0), (11, 5.0)]);
+        assert_eq!(p.app("Owl.app").total.cpu_total_ns, 70 * MS);
+        assert_eq!(p.app("owl-guard").total.cpu_total_ns, 50 * MS);
     }
 
     #[test]

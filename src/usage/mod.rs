@@ -2,6 +2,7 @@
 pub mod analysis;
 pub mod classify;
 pub mod engine;
+pub mod gaps;
 pub mod model;
 pub mod recorder;
 pub mod state;
