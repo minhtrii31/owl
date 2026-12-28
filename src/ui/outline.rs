@@ -1,0 +1,935 @@
+//! One list for every page: rows with a checkbox, icon, two lines of text and
+//! value columns, in as many levels as needed.
+use super::kit::*;
+use crate::i18n::{is_vi, tr};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use std::cell::{Cell as Flag, OnceCell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+/// Extra context menu entries for a row.
+pub type RowMenu = dyn Fn(&Row) -> Vec<Retained<NSMenuItem>>;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Icon {
+    #[default]
+    None,
+    /// A symbol in the accent colour: a subject, not a single file.
+    Symbol(String),
+    /// A gray symbol, for the state of a row.
+    Plain(String),
+    /// A symbol in the warning colour.
+    Warn(String),
+    File(PathBuf),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Check {
+    Off,
+    On,
+    Mixed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Row {
+    pub key: String,
+    pub title: String,
+    pub sub: String,
+    pub icon: Icon,
+    pub check: Option<Check>,
+    /// The checkbox cannot be changed.
+    pub fixed: bool,
+    pub cols: Vec<String>,
+    /// Sort values: one for the title column (unused, 0), then one per value column.
+    pub order: Vec<f64>,
+    pub path: Option<PathBuf>,
+    pub strong: bool,
+    /// The title is in Owl's own words, not a name.
+    pub words: bool,
+    /// The columns hold text that must stay as it is, such as version numbers.
+    pub raw: bool,
+    /// A heading in the sidebar.
+    pub head: bool,
+    /// Expanded when it first appears.
+    pub open: bool,
+    pub kids: Vec<Row>,
+}
+
+impl Row {
+    pub fn new(key: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            title: title.into(),
+            ..Default::default()
+        }
+    }
+    /// The same row in the language of the interface.
+    fn local(mut self) -> Self {
+        if self.words {
+            self.title = tr(&self.title);
+        }
+        self.sub = tr(&self.sub);
+        if !self.raw {
+            self.cols.iter_mut().for_each(|c| *c = tr(c));
+        }
+        self.kids = self.kids.into_iter().map(Self::local).collect();
+        self
+    }
+    fn matches(&self, q: &str) -> bool {
+        self.title.to_lowercase().contains(q)
+            || self.sub.to_lowercase().contains(q)
+            || self.cols.iter().any(|c| c.to_lowercase().contains(q))
+    }
+}
+
+#[derive(Default)]
+pub struct Obj {
+    row: RefCell<Row>,
+    kids: RefCell<Vec<Retained<Item>>>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OwlRow"]
+    #[ivars = Obj]
+    pub struct Item;
+);
+
+impl Item {
+    fn new() -> Retained<Self> {
+        let t = Self::alloc(mtm()).set_ivars(Obj::default());
+        // SAFETY: plain init of NSObject.
+        unsafe { msg_send![super(t), init] }
+    }
+}
+
+struct Parts {
+    check: Retained<NSButton>,
+    big: Flag<bool>,
+    image: Retained<NSImageView>,
+    /// The colour of the symbol while the row is not selected.
+    tint: RefCell<Option<Retained<NSColor>>>,
+    title: Retained<NSTextField>,
+    sub: Retained<NSTextField>,
+}
+
+define_class!(
+    #[unsafe(super(NSTableCellView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OwlCell"]
+    #[ivars = OnceCell<Parts>]
+    struct TitleCell;
+
+    impl TitleCell {
+        #[unsafe(method(setBackgroundStyle:))]
+        fn set_background_style(&self, s: NSBackgroundStyle) {
+            // SAFETY: calling the overridden method.
+            let () = unsafe { msg_send![super(self), setBackgroundStyle: s] };
+            self.paint();
+        }
+
+        #[unsafe(method(layout))]
+        fn layout(&self) {
+            // SAFETY: calling the overridden method.
+            let () = unsafe { msg_send![super(self), layout] };
+            let Some(p) = self.ivars().get() else { return };
+            let b = self.bounds().size;
+            let mut x = 2.0;
+            if !p.check.isHidden() {
+                p.check.setFrame(rect(x, (b.height - 18.0) / 2.0, 18.0, 18.0));
+                x += 24.0;
+            }
+            if !p.image.isHidden() {
+                let s = if p.big.get() { 32.0 } else { 20.0 };
+                p.image.setFrame(rect(x, ((b.height - s) / 2.0).floor(), s, s));
+                x += s + 9.0;
+            }
+            let w = (b.width - x - 4.0).max(10.0);
+            if p.sub.isHidden() {
+                p.title.setFrame(rect(x, (b.height - 17.0) / 2.0, w, 17.0));
+            } else {
+                p.title.setFrame(rect(x, b.height / 2.0, w, 17.0));
+                p.sub.setFrame(rect(x, b.height / 2.0 - 16.0, w, 15.0));
+            }
+        }
+    }
+);
+
+impl TitleCell {
+    fn new() -> Retained<Self> {
+        let t = Self::alloc(mtm()).set_ivars(OnceCell::new());
+        // SAFETY: plain init of a view.
+        let t: Retained<Self> =
+            unsafe { msg_send![super(t), initWithFrame: rect(0.0, 0.0, 200.0, 36.0)] };
+        let p = Parts {
+            check: checkbox("", false, |_| {}),
+            big: Flag::new(false),
+            image: image_view(None),
+            tint: RefCell::default(),
+            title: label("", Style::Body),
+            sub: label("", Style::Small),
+        };
+        p.check.setAllowsMixedState(true);
+        p.title
+            .setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+        for v in [&**p.check as &NSView, &p.image, &p.title, &p.sub] {
+            t.addSubview(v);
+        }
+        // SAFETY: outlets of the cell; the views are its subviews.
+        unsafe { t.setTextField(Some(&p.title)) };
+        let _ = t.ivars().set(p);
+        t
+    }
+
+    /// Symbols turn white on the selection, like the text beside them.
+    fn paint(&self) {
+        let Some(p) = self.ivars().get() else { return };
+        if self.backgroundStyle() == NSBackgroundStyle::Emphasized {
+            p.image
+                .setContentTintColor(Some(&NSColor::alternateSelectedControlTextColor()));
+        } else {
+            p.image.setContentTintColor(p.tint.borrow().as_deref());
+        }
+    }
+
+    fn show(&self, r: &Row) {
+        let Some(p) = self.ivars().get() else { return };
+        p.check.setHidden(r.check.is_none());
+        if let Some(c) = r.check {
+            p.check.setAllowsMixedState(c == Check::Mixed);
+            p.check.setState(match c {
+                Check::Off => NSControlStateValueOff,
+                Check::On => NSControlStateValueOn,
+                Check::Mixed => NSControlStateValueMixed,
+            });
+            p.check.setEnabled(!r.fixed);
+            p.check.setAccessibilityLabel(Some(&ns(&r.title)));
+        }
+        let (img, tint) = match &r.icon {
+            Icon::None => (None, None),
+            Icon::Symbol(s) => (
+                symbol_sized(s, if r.sub.is_empty() { 15.0 } else { 20.0 }),
+                Some(NSColor::controlAccentColor()),
+            ),
+            Icon::Plain(s) => (symbol_sized(s, 14.0), Some(NSColor::secondaryLabelColor())),
+            Icon::Warn(s) => (symbol_sized(s, 14.0), Some(NSColor::systemOrangeColor())),
+            Icon::File(f) => (Some(file_icon(f, 32.0)), None),
+        };
+        p.big
+            .set(matches!(r.icon, Icon::File(_) | Icon::Symbol(_)) && !r.sub.is_empty());
+        p.image.setHidden(img.is_none());
+        p.image.setImage(img.as_deref());
+        *p.tint.borrow_mut() = tint;
+        self.paint();
+        set_name(&p.title, &r.title);
+        p.title.setFont(Some(&font(if r.strong {
+            Style::Head
+        } else {
+            Style::Body
+        })));
+        p.title.setTextColor(Some(&*if r.fixed && !r.strong {
+            NSColor::secondaryLabelColor()
+        } else {
+            NSColor::labelColor()
+        }));
+        p.sub.setHidden(r.sub.is_empty());
+        set_name(&p.sub, &r.sub);
+        let tip = if r.sub.is_empty() {
+            r.title.clone()
+        } else {
+            format!("{}\n{}", r.title, r.sub)
+        };
+        self.setToolTip(Some(&ns(&tip)));
+        self.setNeedsLayout(true);
+    }
+}
+
+pub struct Column {
+    pub title: &'static str,
+    pub width: f64,
+    pub right: bool,
+}
+
+pub const fn col(title: &'static str, width: f64, right: bool) -> Column {
+    Column {
+        title,
+        width,
+        right,
+    }
+}
+
+type On<T> = RefCell<Option<Rc<dyn Fn(T)>>>;
+
+#[derive(Default)]
+pub struct Events {
+    pub check: On<(String, bool)>,
+    pub select: On<Vec<String>>,
+    /// Return or a double click.
+    pub open: On<String>,
+    /// More entries for the context menu.
+    pub menu: Slot<RowMenu>,
+}
+
+#[derive(Default)]
+pub struct State {
+    all: RefCell<Vec<Row>>,
+    top: RefCell<Vec<Retained<Item>>>,
+    query: RefCell<String>,
+    quiet: Flag<bool>,
+    sidebar: Flag<bool>,
+    sort: Flag<Option<(usize, bool)>>,
+    events: Events,
+    view: OnceCell<objc2::rc::Weak<Outline>>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OwlListSource"]
+    #[ivars = State]
+    pub struct Source;
+
+    unsafe impl NSObjectProtocol for Source {}
+
+    unsafe impl NSOutlineViewDataSource for Source {
+        #[unsafe(method(outlineView:numberOfChildrenOfItem:))]
+        fn count(&self, _v: &NSOutlineView, item: Option<&AnyObject>) -> isize {
+            match item.and_then(|i| i.downcast_ref::<Item>()) {
+                Some(i) => i.ivars().kids.borrow().len() as isize,
+                None => self.ivars().top.borrow().len() as isize,
+            }
+        }
+
+        #[unsafe(method_id(outlineView:child:ofItem:))]
+        fn child(
+            &self,
+            _v: &NSOutlineView,
+            n: isize,
+            item: Option<&AnyObject>,
+        ) -> Retained<AnyObject> {
+            let i = match item.and_then(|i| i.downcast_ref::<Item>()) {
+                Some(i) => i.ivars().kids.borrow().get(n as usize).cloned(),
+                None => self.ivars().top.borrow().get(n as usize).cloned(),
+            };
+            Retained::into_super(Retained::into_super(i.unwrap_or_else(Item::new)))
+        }
+
+        #[unsafe(method(outlineView:isItemExpandable:))]
+        fn expandable(&self, _v: &NSOutlineView, item: &AnyObject) -> bool {
+            item.downcast_ref::<Item>()
+                .is_some_and(|i| !i.ivars().kids.borrow().is_empty())
+        }
+
+        #[unsafe(method(outlineView:sortDescriptorsDidChange:))]
+        fn sorted(&self, v: &NSOutlineView, _old: &NSArray<NSSortDescriptor>) {
+            let s = v
+                .sortDescriptors()
+                .firstObject()
+                .and_then(|d| Some((d.key()?.to_string().parse::<usize>().ok()?, d.ascending())));
+            self.ivars().sort.set(s);
+            self.rebuild();
+        }
+    }
+
+    unsafe impl NSControlTextEditingDelegate for Source {}
+
+    unsafe impl NSOutlineViewDelegate for Source {
+        #[unsafe(method_id(outlineView:viewForTableColumn:item:))]
+        fn cell(
+            &self,
+            v: &NSOutlineView,
+            c: Option<&NSTableColumn>,
+            item: &AnyObject,
+        ) -> Option<Retained<NSView>> {
+            self.make(v, c, item)
+        }
+
+        #[unsafe(method(outlineView:heightOfRowByItem:))]
+        fn tall(&self, _v: &NSOutlineView, item: &AnyObject) -> f64 {
+            if item
+                .downcast_ref::<Item>()
+                .is_some_and(|i| !i.ivars().row.borrow().sub.is_empty())
+            {
+                46.0
+            } else {
+                30.0
+            }
+        }
+
+        #[unsafe(method(outlineView:isGroupItem:))]
+        fn is_head(&self, _v: &NSOutlineView, item: &AnyObject) -> bool {
+            item.downcast_ref::<Item>()
+                .is_some_and(|i| i.ivars().row.borrow().head)
+        }
+
+        #[unsafe(method(outlineView:shouldSelectItem:))]
+        fn may_select(&self, _v: &NSOutlineView, item: &AnyObject) -> bool {
+            item.downcast_ref::<Item>()
+                .is_some_and(|i| !i.ivars().row.borrow().head)
+        }
+
+        #[unsafe(method(outlineView:shouldShowOutlineCellForItem:))]
+        fn may_fold(&self, _v: &NSOutlineView, _item: &AnyObject) -> bool {
+            !self.ivars().sidebar.get()
+        }
+
+        #[unsafe(method_id(outlineView:typeSelectStringForTableColumn:item:))]
+        fn type_select(
+            &self,
+            _v: &NSOutlineView,
+            _c: Option<&NSTableColumn>,
+            item: &AnyObject,
+        ) -> Option<Retained<NSString>> {
+            item.downcast_ref::<Item>()
+                .map(|i| ns(&i.ivars().row.borrow().title))
+        }
+
+        #[unsafe(method(outlineViewSelectionDidChange:))]
+        fn selected(&self, _n: &NSNotification) {
+            let s = self.ivars();
+            if s.quiet.get() {
+                return;
+            }
+            let f = s.events.select.borrow().clone();
+            if let Some(f) = f {
+                f(self.rows().into_iter().map(|r| r.key).collect());
+            }
+        }
+    }
+
+    unsafe impl NSMenuDelegate for Source {
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn fill_menu(&self, m: &NSMenu) {
+            m.removeAllItems();
+            let Some(v) = self.view() else { return };
+            let mouse = NSApplication::sharedApplication(mtm())
+                .currentEvent()
+                .is_some_and(|e| {
+                    matches!(
+                        e.r#type(),
+                        NSEventType::RightMouseDown | NSEventType::LeftMouseDown
+                    )
+                });
+            // Opened from the keyboard, the menu is for the selected row.
+            let n = match v.clickedRow() {
+                n if n < 0 && !mouse => v.selectedRow(),
+                n => n,
+            };
+            if n < 0 {
+                return;
+            }
+            if !v.selectedRowIndexes().containsIndex(n as usize) {
+                v.selectRowIndexes_byExtendingSelection(
+                    &NSIndexSet::indexSetWithIndex(n as usize),
+                    false,
+                );
+            }
+            let Some(r) = self.rows().into_iter().next() else {
+                return;
+            };
+            let f = self.ivars().events.menu.borrow().clone();
+            let extra = f.map(|f| f(&r)).unwrap_or_default();
+            let any = !extra.is_empty();
+            extra.iter().for_each(|i| m.addItem(i));
+            if r.path.is_some() {
+                if any {
+                    m.addItem(&separator_item());
+                }
+                super::path_menu(self.rows().into_iter().filter_map(|r| r.path).collect())
+                    .iter()
+                    .for_each(|i| m.addItem(i));
+            }
+        }
+    }
+);
+
+impl Source {
+    fn make(
+        &self,
+        v: &NSOutlineView,
+        c: Option<&NSTableColumn>,
+        item: &AnyObject,
+    ) -> Option<Retained<NSView>> {
+        let i = item.downcast_ref::<Item>()?;
+        let r = i.ivars().row.borrow();
+        if r.head {
+            let l = label("", Style::Small);
+            set_name(&l, &r.title);
+            let t = NSTableCellView::new(mtm());
+            fill(&l, &t, [4.0, 2.0, 2.0, 2.0]);
+            return Some(Retained::into_super(t));
+        }
+        let c = c?;
+        let id = c.identifier();
+        let n: usize = id.to_string().parse().ok()?;
+        // SAFETY: reuse by identifier; no owner is needed.
+        let old = unsafe { v.makeViewWithIdentifier_owner(&id, None) };
+        if n == 0 {
+            let t = old
+                .and_then(|o| o.downcast::<TitleCell>().ok())
+                .unwrap_or_else(|| {
+                    let t = TitleCell::new();
+                    t.setIdentifier(Some(&id));
+                    t
+                });
+            t.show(&r);
+            if let Some(p) = t.ivars().get() {
+                let (me, it) = (objc2::rc::Weak::from_retained(&retain(self)), retain(i));
+                let b = objc2::rc::Weak::from_retained(&p.check);
+                on(&p.check, move || {
+                    if let (Some(me), Some(b)) = (me.load(), b.load()) {
+                        let key = it.ivars().row.borrow().key.clone();
+                        me.checked(key, b.state() != NSControlStateValueOff);
+                    }
+                });
+            }
+            return Some(Retained::into_super(Retained::into_super(t)));
+        }
+        let t = old
+            .and_then(|o| o.downcast::<NSTableCellView>().ok())
+            .unwrap_or_else(|| {
+                let t = NSTableCellView::new(mtm());
+                let l = label("", Style::Body);
+                l.setFont(Some(&digits(12.0)));
+                l.setTextColor(Some(&NSColor::secondaryLabelColor()));
+                l.setAlignment(c.headerCell().alignment());
+                t.addSubview(&l);
+                l.setTranslatesAutoresizingMaskIntoConstraints(false);
+                activate(&[
+                    l.leadingAnchor()
+                        .constraintEqualToAnchor_constant(&t.leadingAnchor(), 2.0),
+                    l.trailingAnchor()
+                        .constraintEqualToAnchor_constant(&t.trailingAnchor(), -2.0),
+                    l.centerYAnchor()
+                        .constraintEqualToAnchor(&t.centerYAnchor()),
+                ]);
+                // SAFETY: the label is a subview of the cell.
+                unsafe { t.setTextField(Some(&l)) };
+                t.setIdentifier(Some(&id));
+                t
+            });
+        // SAFETY: the outlet was set above.
+        if let Some(l) = unsafe { t.textField() } {
+            let s = r.cols.get(n - 1).map_or("", String::as_str);
+            set_name(&l, s);
+            l.setToolTip(Some(&ns(s)));
+        }
+        Some(Retained::into_super(t))
+    }
+
+    fn view(&self) -> Option<Retained<Outline>> {
+        self.ivars().view.get().and_then(objc2::rc::Weak::load)
+    }
+
+    fn checked(&self, key: String, on: bool) {
+        let f = self.ivars().events.check.borrow().clone();
+        if let Some(f) = f {
+            f((key, on));
+        }
+    }
+
+    fn at(&self, n: usize) -> Option<Retained<Item>> {
+        self.view()?.itemAtRow(n as isize)?.downcast::<Item>().ok()
+    }
+
+    /// The selected rows.
+    fn rows(&self) -> Vec<Row> {
+        let Some(v) = self.view() else { return vec![] };
+        let set = v.selectedRowIndexes();
+        (0..v.numberOfRows() as usize)
+            .filter(|n| set.containsIndex(*n))
+            .filter_map(|n| self.at(n))
+            .map(|i| i.ivars().row.borrow().clone())
+            .collect()
+    }
+
+    fn arrange(&self, rows: &[Row]) -> Vec<Row> {
+        let q = self.ivars().query.borrow();
+        let mut v: Vec<Row> = rows
+            .iter()
+            .filter_map(|r| {
+                if q.is_empty() || r.matches(&q) {
+                    return Some(Row {
+                        kids: if q.is_empty() {
+                            self.arrange(&r.kids)
+                        } else {
+                            r.kids.clone()
+                        },
+                        ..r.clone()
+                    });
+                }
+                let kids = self.arrange(&r.kids);
+                (!kids.is_empty()).then(|| Row {
+                    kids,
+                    open: true,
+                    ..r.clone()
+                })
+            })
+            .collect();
+        if let Some((c, up)) = self.ivars().sort.get() {
+            v.sort_by(|a, b| {
+                let o = match (a.order.get(c), b.order.get(c)) {
+                    (Some(x), Some(y)) if c > 0 => x.total_cmp(y),
+                    _ if c > 0 => a.cols.get(c - 1).cmp(&b.cols.get(c - 1)),
+                    _ => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                };
+                if up { o } else { o.reverse() }
+            });
+        }
+        v
+    }
+
+    fn rebuild(&self) {
+        let Some(v) = self.view() else { return };
+        let s = self.ivars();
+        let rows = self.arrange(&s.all.borrow());
+        let mut same = true;
+        let mut old = HashMap::new();
+        fn index(l: &[Retained<Item>], m: &mut HashMap<String, Retained<Item>>) {
+            for i in l {
+                m.insert(i.ivars().row.borrow().key.clone(), i.clone());
+                index(&i.ivars().kids.borrow(), m);
+            }
+        }
+        index(&s.top.borrow(), &mut old);
+        let mut fresh = Vec::new();
+        fn build(
+            rows: Vec<Row>,
+            before: &[Retained<Item>],
+            old: &HashMap<String, Retained<Item>>,
+            same: &mut bool,
+            fresh: &mut Vec<Retained<Item>>,
+        ) -> Vec<Retained<Item>> {
+            *same &= rows.len() == before.len();
+            rows.into_iter()
+                .enumerate()
+                .map(|(n, mut r)| {
+                    let kids = std::mem::take(&mut r.kids);
+                    let it = old.get(&r.key).cloned();
+                    *same &= it.is_some()
+                        && before
+                            .get(n)
+                            .is_some_and(|b| b.ivars().row.borrow().key == r.key);
+                    let it = it.unwrap_or_else(|| {
+                        let i = Item::new();
+                        if r.open {
+                            fresh.push(i.clone());
+                        }
+                        i
+                    });
+                    // Taller rows need a full reload.
+                    *same &= it.ivars().row.borrow().sub.is_empty() == r.sub.is_empty();
+                    *it.ivars().row.borrow_mut() = r;
+                    let prev = it.ivars().kids.borrow().clone();
+                    let new = build(kids, &prev, old, same, fresh);
+                    *it.ivars().kids.borrow_mut() = new;
+                    it
+                })
+                .collect()
+        }
+        let before = s.top.borrow().clone();
+        let new = build(rows, &before, &old, &mut same, &mut fresh);
+        let picked: Vec<String> = self.rows().into_iter().map(|r| r.key).collect();
+        *s.top.borrow_mut() = new;
+        s.quiet.set(true);
+        if same {
+            // Only values changed: update what is on screen, keep focus and scrolling untouched.
+            let r = v.rowsInRect(v.visibleRect());
+            let all = NSIndexSet::indexSetWithIndexesInRange(r);
+            v.reloadDataForRowIndexes_columnIndexes(
+                &all,
+                &NSIndexSet::indexSetWithIndexesInRange(NSRange::new(
+                    0,
+                    v.numberOfColumns() as usize,
+                )),
+            );
+        } else {
+            v.reloadData();
+            for i in fresh {
+                // SAFETY: the item belongs to this outline.
+                unsafe { v.expandItem(Some(&i)) };
+            }
+            let set = NSMutableIndexSet::new();
+            for n in 0..v.numberOfRows() as usize {
+                if self
+                    .at(n)
+                    .is_some_and(|i| picked.contains(&i.ivars().row.borrow().key))
+                {
+                    set.addIndex(n);
+                }
+            }
+            v.selectRowIndexes_byExtendingSelection(&set, false);
+        }
+        s.quiet.set(false);
+        let now: Vec<String> = self.rows().into_iter().map(|r| r.key).collect();
+        if now != picked {
+            let f = s.events.select.borrow().clone();
+            if let Some(f) = f {
+                f(now);
+            }
+        }
+    }
+}
+
+define_class!(
+    #[unsafe(super(NSOutlineView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OwlOutline"]
+    #[ivars = OnceCell<Retained<Source>>]
+    pub struct Outline;
+
+    impl Outline {
+        /// The first column takes exactly the width that is left, also after another column was resized.
+        #[unsafe(method(layout))]
+        fn layout(&self) {
+            if let Some(clip) = self.enclosingScrollView().map(|s| s.contentView().bounds().size.width)
+                && let Some(c) = self.tableColumns().firstObject()
+            {
+                let w = (c.width() + clip - self.frame().size.width).max(c.minWidth());
+                if clip > 0.0 && (w - c.width()).abs() > 0.5 {
+                    c.setWidth(w);
+                }
+            }
+            // SAFETY: calling the overridden method.
+            unsafe { msg_send![super(self), layout] }
+        }
+
+        /// Keeps the triangle in the middle of rows with two lines.
+        #[unsafe(method(frameOfOutlineCellAtRow:))]
+        fn triangle(&self, row: isize) -> NSRect {
+            // SAFETY: calling the overridden method.
+            let mut r: NSRect = unsafe { msg_send![super(self), frameOfOutlineCellAtRow: row] };
+            if r.size.height > 0.0 {
+                let all = self.rectOfRow(row);
+                r.origin.y = all.origin.y + ((all.size.height - r.size.height) / 2.0).floor();
+            }
+            r
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key(&self, e: &NSEvent) {
+            let k = e.charactersIgnoringModifiers().map(|s| s.to_string()).unwrap_or_default();
+            let plain = !e.modifierFlags().intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Option | NSEventModifierFlags::Control);
+            let Some(s) = self.ivars().get() else { return };
+            match k.as_str() {
+                " " if plain => {
+                    let rows = s.rows();
+                    if rows.iter().any(|r| r.check.is_some()) {
+                        let on = rows.iter().any(|r| r.check != Some(Check::On) && !r.fixed);
+                        for r in rows.into_iter().filter(|r| r.check.is_some() && !r.fixed) {
+                            s.checked(r.key, on);
+                        }
+                    } else {
+                        super::quick_look();
+                    }
+                }
+                "\r" if plain => s.open(),
+                // SAFETY: calling the overridden method.
+                _ => unsafe { msg_send![super(self), keyDown: e] },
+            }
+        }
+
+        /// Copies the paths, or the titles, of the selected rows.
+        #[unsafe(method(copy:))]
+        fn copy(&self, _s: Option<&AnyObject>) {
+            let rows = self.ivars().get().map(|s| s.rows()).unwrap_or_default();
+            let t: Vec<String> = rows.into_iter().map(|r| r.path.map_or(r.title, |p| p.display().to_string())).collect();
+            if !t.is_empty() {
+                copy_text(&t.join("\n"));
+            }
+        }
+    }
+);
+
+impl Source {
+    fn open(&self) {
+        let f = self.ivars().events.open.borrow().clone();
+        if let (Some(f), Some(r)) = (f, self.rows().into_iter().next()) {
+            f(r.key);
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct List {
+    pub scroll: Retained<NSScrollView>,
+    pub view: Retained<Outline>,
+    src: Retained<Source>,
+}
+
+impl List {
+    /// `name` is read by VoiceOver. The first column takes the remaining width.
+    pub fn new(name: &str, title: &str, cols: &[Column], many: bool) -> Self {
+        let src = Source::alloc(mtm()).set_ivars(State::default());
+        // SAFETY: plain init of NSObject.
+        let src: Retained<Source> = unsafe { msg_send![super(src), init] };
+        let view = Outline::alloc(mtm()).set_ivars(OnceCell::new());
+        // SAFETY: plain init of a view.
+        let view: Retained<Outline> =
+            unsafe { msg_send![super(view), initWithFrame: rect(0.0, 0.0, 400.0, 300.0)] };
+        let _ = view.ivars().set(src.clone());
+        let _ = src.ivars().view.set(objc2::rc::Weak::from_retained(&view));
+        let first = col("", 0.0, false);
+        for (n, c) in std::iter::once(&first).chain(cols).enumerate() {
+            let t =
+                NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm()), &ns(&n.to_string()));
+            t.setTitle(&ns(&tr(if n == 0 { title } else { c.title })));
+            if n == 0 {
+                t.setMinWidth(120.0);
+                t.setWidth(360.0);
+                t.setResizingMask(
+                    NSTableColumnResizingOptions::AutoresizingMask
+                        | NSTableColumnResizingOptions::UserResizingMask,
+                );
+            } else {
+                t.setWidth(c.width);
+                t.setMinWidth(c.width.min(60.0));
+                t.setResizingMask(NSTableColumnResizingOptions::UserResizingMask);
+            }
+            if c.right {
+                t.headerCell().setAlignment(NSTextAlignment::Right);
+            }
+            t.setSortDescriptorPrototype(Some(&NSSortDescriptor::sortDescriptorWithKey_ascending(
+                Some(&ns(&n.to_string())),
+                !c.right,
+            )));
+            view.addTableColumn(&t);
+            if n == 0 {
+                // SAFETY: the column was just added.
+                unsafe { view.setOutlineTableColumn(Some(&t)) };
+            }
+        }
+        view.setColumnAutoresizingStyle(
+            NSTableViewColumnAutoresizingStyle::FirstColumnOnlyAutoresizingStyle,
+        );
+        view.setStyle(NSTableViewStyle::Inset);
+        view.setAllowsMultipleSelection(many);
+        view.setAutosaveExpandedItems(false);
+        view.setIndentationPerLevel(18.0);
+        view.setAccessibilityLabel(Some(&ns(&tr(name))));
+        view.setAccessibilityIdentifier(Some(&ns(name)));
+        if title.is_empty() {
+            view.setHeaderView(None);
+        }
+        // SAFETY: the source lives as long as the view, which holds it.
+        unsafe {
+            view.setDataSource(Some(ProtocolObject::from_ref(&*src)));
+            view.setDelegate(Some(ProtocolObject::from_ref(&*src)));
+            let m = NSMenu::new(mtm());
+            m.setDelegate(Some(ProtocolObject::from_ref(&*src)));
+            view.setMenu(Some(&m));
+            let me = objc2::rc::Weak::from_retained(&src);
+            let t = Target::new(
+                move |_| {
+                    if let Some(s) = me.load()
+                        && s.view().is_some_and(|v| v.clickedRow() >= 0)
+                    {
+                        s.open();
+                    }
+                },
+                None,
+            );
+            keep(&view, &t);
+            view.setTarget(Some(&t));
+            view.setDoubleAction(Some(objc2::sel!(fire:)));
+        }
+        let scroll = NSScrollView::new(mtm());
+        scroll.setHasVerticalScroller(true);
+        scroll.setHasHorizontalScroller(false);
+        scroll.setDocumentView(Some(&view));
+        scroll.setDrawsBackground(false);
+        view.setBackgroundColor(&NSColor::clearColor());
+        Self { scroll, view, src }
+    }
+
+    /// The same list as a source list, for the sidebar.
+    pub fn sidebar(name: &str) -> Self {
+        let l = Self::new(name, "", &[], false);
+        l.src.ivars().sidebar.set(true);
+        l.view.setStyle(NSTableViewStyle::SourceList);
+        l.view.setFloatsGroupRows(false);
+        l.view.setIndentationPerLevel(0.0);
+        // SAFETY: removes the menu.
+        unsafe { l.view.setMenu(None) };
+        l
+    }
+
+    pub fn set(&self, rows: Vec<Row>) {
+        let s = self.src.ivars();
+        let rows = if is_vi() {
+            rows.into_iter().map(Row::local).collect()
+        } else {
+            rows
+        };
+        if *s.all.borrow() == rows {
+            return;
+        }
+        *s.all.borrow_mut() = rows;
+        self.src.rebuild();
+    }
+
+    pub fn filter(&self, q: &str) {
+        let q = q.trim().to_lowercase();
+        if *self.src.ivars().query.borrow() != q {
+            *self.src.ivars().query.borrow_mut() = q;
+            self.src.rebuild();
+        }
+    }
+
+    /// Sorted by a column until the user clicks another one.
+    pub fn sort(&self, column: usize, up: bool) {
+        let d =
+            NSSortDescriptor::sortDescriptorWithKey_ascending(Some(&ns(&column.to_string())), up);
+        self.view
+            .setSortDescriptors(&NSArray::from_retained_slice(&[d]));
+    }
+
+    pub fn selected(&self) -> Vec<Row> {
+        self.src.rows()
+    }
+
+    pub fn shown(&self) -> usize {
+        self.view.numberOfRows() as usize
+    }
+
+    pub fn select(&self, key: &str) -> bool {
+        for n in 0..self.shown() {
+            if self
+                .src
+                .at(n)
+                .is_some_and(|i| i.ivars().row.borrow().key == key)
+            {
+                self.view.selectRowIndexes_byExtendingSelection(
+                    &NSIndexSet::indexSetWithIndex(n),
+                    false,
+                );
+                self.view.scrollRowToVisible(n as isize);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.selected().into_iter().filter_map(|r| r.path).collect()
+    }
+
+    pub fn on_check(&self, f: impl Fn(String, bool) + 'static) {
+        *self.src.ivars().events.check.borrow_mut() = Some(Rc::new(move |(k, o)| f(k, o)));
+    }
+    pub fn on_select(&self, f: impl Fn(Vec<String>) + 'static) {
+        *self.src.ivars().events.select.borrow_mut() = Some(Rc::new(f));
+    }
+    pub fn on_open(&self, f: impl Fn(String) + 'static) {
+        *self.src.ivars().events.open.borrow_mut() = Some(Rc::new(f));
+    }
+    pub fn on_menu(&self, f: impl Fn(&Row) -> Vec<Retained<NSMenuItem>> + 'static) {
+        *self.src.ivars().events.menu.borrow_mut() = Some(Rc::new(f));
+    }
+}

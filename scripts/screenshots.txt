@@ -1,0 +1,46 @@
+light
+page apps
+wait 2
+select Installed apps | Pixel Forge
+wait 3
+front
+wait 1
+active
+shot uninstaller
+---
+dark
+page apps
+wait 2
+select Installed apps | Pixel Forge
+wait 3
+front
+wait 1
+active
+shot uninstaller-dark
+---
+light
+page clean
+wait 3
+front
+wait 1
+active
+shot clean
+---
+light
+page disk
+wait 1
+scan $ROOT/Users/tester
+wait 3
+front
+wait 1
+active
+shot disk
+---
+light
+page monitor
+front
+wait 25
+front
+wait 1
+active
+shot overview

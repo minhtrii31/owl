@@ -1,0 +1,76 @@
+# Changelog
+
+All notable changes to Owl. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
+
+## [1.1.3] - 2026-12-28
+
+### Changed
+- Small cleanups inside the app. Everything works as before.
+
+## 1.1.2 - 2026-12-28
+
+### Fixed
+- Owl keeps Full Disk Access after an update. It is now signed with a certificate that stays the same, so macOS knows it again. Because the signature changes with this version, you have to remove Owl from the list and add it again one last time.
+
+## 1.1.1 - 2026-12-28
+
+### Changed
+- The panels in the menu bar are real Liquid Glass: what lies behind them shines through, instead of a flat white or black background.
+- Symbols in these panels have the colour of the text, so they stay visible over any wallpaper.
+
+## 1.1.0 - 2026-12-28
+
+### Added
+- Owl finds and installs its own new versions. You choose how often it looks, at which hour, and whether it installs them without asking. Only releases signed by their author are accepted.
+- `owl self-update` does the same in Terminal.
+- Optimize names what slows the Mac down or makes it unstable, with evidence and what helps. Also as `owl optimize`.
+- Menu bar readings stand together in one item, or each on its own with its own panel.
+
+### Changed
+- The Disk page reads volumes in the background and no longer stalls.
+
+### Fixed
+- Uninstalling an app that is running removes the files it writes while it quits.
+- A locked item that cannot be unlocked stops an erase before anything is changed.
+- Owl no longer quits while files are being removed.
+
+## 1.0.6 - 2026-12-27
+
+### Added
+- Uninstalling also takes the installer Homebrew downloaded, the downloads of an app's updater, and macOS's crash records.
+- `--keychain` deletes the app's keychain items.
+
+### Fixed
+- Clean checks every open file, and again right before removing.
+- Projects, Large Files and Duplicates name the places they could not read.
+
+## 1.0.5 - 2026-12-27
+
+### Fixed
+- Places that macOS closes to every app no longer count as a failure.
+
+## 1.0.4 - 2026-12-27
+
+### Fixed
+- The recoverable copy in the Trash is no longer reported as a leftover.
+
+## 1.0.3 - 2026-12-27
+
+### Security
+- The administrator helper reads every file again and refuses anything that changed since you approved it.
+
+## 1.0.2 - 2026-12-27
+
+### Fixed
+- Stricter checks of paths, exclusions, history and selections.
+
+## 1.0.1 - 2026-12-27
+
+### Fixed
+- Detection of Full Disk Access, protection of iCloud folders, and power readings.
+
+## 1.0.0 - 2026-12-27
+
+First version.
+
+[1.1.3]: https://github.com/minhtrii31/owl/releases/tag/v1.1.3

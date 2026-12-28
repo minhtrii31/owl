@@ -1,0 +1,4 @@
+*.dmg binary
+*.png binary
+Cargo.lock linguist-generated
+src/vi.txt linguist-documentation

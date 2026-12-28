@@ -1,0 +1,1427 @@
+# Tiếng Việt. Terms follow macOS itself: Thùng rác, Gỡ cài đặt, Bộ nhớ đệm, Quyền truy cập đầy đủ vào ổ đĩa.
+# Remove = Xóa (có thể hoàn tác), Erase = Xóa vĩnh viễn, Put back = Đưa trở lại, Stays = Giữ lại.
+
+# ---- counted things
+@item → mục
+@file → tệp
+@folder → thư mục
+@app → ứng dụng
+@process → quá trình
+@minute → phút
+@hour → giờ
+@day → ngày
+@week → tuần
+@month → tháng
+@year → năm
+@second → giây
+@line → dòng
+@server → máy chủ
+@place → vị trí
+@update → bản cập nhật
+@operation → thao tác
+@default app setting → thiết lập ứng dụng mặc định
+@local snapshot → ảnh chụp nhanh cục bộ
+@small file → tệp nhỏ
+@other item → mục khác
+@copy → bản sao
+@type of file or link → loại tệp hoặc liên kết
+@types of files or link → loại tệp hoặc liên kết
+{c}, {s} → {}, {}
+{s}, {s} → {}, {}
+↓ {s}   ↑ {s} → ↓ {}   ↑ {}
+{n} minutes {n} seconds → {} phút {} giây
+{n} hour {n} minute → {} giờ {} phút
+{n} hour {n} minutes → {} giờ {} phút
+{n} hours {n} minute → {} giờ {} phút
+{n} hours {n} minutes → {} giờ {} phút
+{n} day {n} hour → {} ngày {} giờ
+{n} day {n} hours → {} ngày {} giờ
+{n} days {n} hour → {} ngày {} giờ
+{n} days {n} hours → {} ngày {} giờ
+
+# ---- sidebar and toolbar
+Overview → Tổng quan
+Apps → Ứng dụng
+Uninstaller → Gỡ cài đặt
+Leftovers → Tệp còn sót
+Install Trace → Theo dõi cài đặt
+Updates → Cập nhật
+Storage → Dung lượng
+Clean → Dọn dẹp
+Disk → Ổ đĩa
+Large Files → Tệp lớn
+Duplicates → Tệp trùng lặp
+Projects → Dự án
+This Mac → Máy Mac này
+Processes → Quá trình
+Startup → Khởi động
+Maintenance → Bảo trì
+History → Lịch sử
+Sections → Các mục
+Search → Tìm kiếm
+Search Apps → Tìm ứng dụng
+Search Leftovers → Tìm tệp còn sót
+Search Records → Tìm bản ghi
+Search Updates → Tìm bản cập nhật
+Search Files → Tìm tệp
+Search Folder → Tìm trong thư mục
+Search Projects → Tìm dự án
+Search Processes → Tìm quá trình
+Search Items → Tìm mục
+Search History → Tìm trong lịch sử
+Look Again → Quét lại
+Look again → Quét lại
+Limited Access… → Quyền bị hạn chế…
+Without Full Disk Access, Owl cannot look everywhere → Khi chưa có Quyền truy cập đầy đủ vào ổ đĩa, Owl không xem được hết mọi nơi
+
+# ---- buttons and columns used everywhere
+Name → Tên
+Kind → Loại
+Size → Kích cỡ
+Files → Tệp
+File → Tệp
+Item → Mục
+Status → Trạng thái
+State → Trạng thái
+Result → Kết quả
+When → Thời gian
+Operation → Thao tác
+App → Ứng dụng
+Done → Xong
+Cancel → Hủy
+Close → Đóng
+Continue → Tiếp tục
+Undo → Hoàn tác
+OK → OK
+Later → Để sau
+Open → Mở
+Choose → Chọn
+Add… → Thêm…
+Keep → Giữ lại
+Reset → Đặt lại
+Remove → Xóa
+Erase → Xóa vĩnh viễn
+Erase… → Xóa vĩnh viễn…
+Erase Completely… → Xóa vĩnh viễn…
+Remove… → Xóa…
+Remove {c} → Xóa {}
+Remove {c}, {s} → Xóa {}, {}
+Erase {c} → Xóa vĩnh viễn {}
+Erase {c}… → Xóa vĩnh viễn {}…
+Erase {c}, {s} → Xóa vĩnh viễn {}, {}
+Erase {c}, {s}… → Xóa vĩnh viễn {}, {}…
+More ways to remove → Cách xóa khác
+Remove more → Cách xóa khác
+Stopped → Đã dừng
+Stopping → Đang dừng
+Off → Tắt
+On → Bật
+Normal → Bình thường
+High → Cao
+Critical → Nguy cấp
+{c} looked at → Đã xem {}
+{} and {} → {} và {}
+
+# ---- uninstaller
+Installed apps → Ứng dụng đã cài đặt
+Version {} → Phiên bản {}
+What belongs to the app → Những gì thuộc về ứng dụng
+Uninstall → Gỡ cài đặt
+Remove the app and everything that belongs to it → Xóa ứng dụng và mọi thứ thuộc về nó
+Clear the app's data and settings, but keep the app → Xóa dữ liệu và cài đặt của ứng dụng nhưng giữ lại ứng dụng
+What to do with the app → Việc cần làm với ứng dụng
+Open Its Uninstaller → Mở trình gỡ cài đặt riêng
+Choose an app → Chọn một ứng dụng
+Owl then shows everything that belongs to it. You can also drop an app anywhere on this window. Select several to remove them together. → Owl sẽ cho bạn thấy mọi thứ thuộc về ứng dụng đó. Bạn cũng có thể kéo thả ứng dụng vào bất kỳ đâu trong cửa sổ này, hoặc chọn nhiều ứng dụng để xóa cùng lúc.
+Looking for everything that belongs to {c} → Đang tìm mọi thứ thuộc về {}
+Looking for everything that belongs to {} → Đang tìm mọi thứ thuộc về {}
+This app cannot be removed → Không thể xóa ứng dụng này
+{} installs system components. Run its own uninstaller first, then come back: Owl removes what it leaves. → {} có cài thành phần hệ thống. Hãy chạy trình gỡ cài đặt riêng của ứng dụng trước rồi quay lại đây, Owl sẽ dọn nốt phần còn sót.
+Data and settings → Dữ liệu và cài đặt
+App and files → Ứng dụng và tệp
+What macOS remembers → Những gì macOS ghi nhớ
+Your documents → Tài liệu của bạn
+These may hold your own work, so Owl never selects them → Đây có thể là công việc của bạn nên Owl không bao giờ tự chọn
+Only you can remove → Chỉ bạn mới xóa được
+Could not be checked → Không kiểm tra được
+Allow Full Disk Access to include these places → Cấp Quyền truy cập đầy đủ vào ổ đĩa để kiểm tra cả những nơi này
+macOS did not let Owl look there → macOS không cho Owl xem nơi này
+{} will quit first → {} sẽ được thoát trước
+needs an administrator → Cần quyền quản trị viên
+{c} stays → Giữ lại {}
+{c} stay → Giữ lại {}
+{c} not selected because the evidence is weaker → {} chưa được chọn vì chưa đủ chắc chắn
+{} will be asked to quit. Save your work there first. → Owl sẽ yêu cầu {} thoát. Hãy lưu công việc của bạn trước.
+Your selection includes {c} of your own documents. → Lựa chọn của bạn có {} chứa tài liệu của chính bạn.
+Privacy permissions and keychain items cannot be put back. → Không thể đưa trở lại các quyền riêng tư và mục chuỗi khóa.
+{c} will stay, because a password in it could not be put back. Select it in the list to delete it too. → {} sẽ ở lại vì mật khẩu bên trong không thể đưa trở lại. Hãy chọn mục đó trong danh sách nếu muốn xóa luôn.
+Owl has no Full Disk Access, so some data of the app may stay. Allow it first for a complete removal. → Owl chưa có Quyền truy cập đầy đủ vào ổ đĩa nên một số dữ liệu của ứng dụng có thể còn lại. Hãy cấp quyền trước để gỡ sạch.
+Reset {}? → Đặt lại {}?
+Uninstall {}? → Gỡ cài đặt {}?
+Reset {} → Đặt lại {}
+Uninstall {} → Gỡ cài đặt {}
+{c}, {s}. Files go to the Trash, those that need an administrator to a protected folder. You can undo this in History. → {}, {}. Tệp được chuyển vào Thùng rác, riêng tệp cần quyền quản trị viên được chuyển vào một thư mục được bảo vệ. Bạn có thể hoàn tác trong Lịch sử.
+Removing → Đang xóa
+Removing {c} → Đang xóa {}
+Removing {} → Đang xóa {}
+Erasing → Đang xóa vĩnh viễn
+Erasing {c} → Đang xóa vĩnh viễn {}
+Quitting {} → Đang thoát {}
+Waiting for macOS to save the settings of {} → Đang chờ macOS lưu cài đặt của {}
+Reading {} → Đang đọc {}
+Searching {} → Đang tìm trong {}
+It may be asking you to save something. If you force it to quit, unsaved changes are lost. Nothing has been removed yet. → Có thể ứng dụng đang hỏi bạn có muốn lưu không. Nếu bắt buộc thoát, các thay đổi chưa lưu sẽ mất. Hiện chưa có gì bị xóa.
+{} did not quit → {} chưa thoát
+{} did not quit. It may be asking you to save something → {} chưa thoát. Có thể ứng dụng đang hỏi bạn có muốn lưu không
+Force Quit and Remove → Bắt buộc thoát và xóa
+Removed {c}, {s}. Owl searched again from scratch to check. → Đã xóa {}, {}. Owl đã tìm lại từ đầu để kiểm tra.
+Erased {c}, {s}. Owl searched again from scratch to check. → Đã xóa vĩnh viễn {}, {}. Owl đã tìm lại từ đầu để kiểm tra.
+What is left → Những gì còn lại
+Allow Full Disk Access… → Cấp quyền truy cập ổ đĩa…
+Nothing of {} is left. → {} đã được gỡ sạch.
+Owl found nothing left of {}, but could not check {c}. → Owl không thấy gì còn sót của {}, nhưng có {} không kiểm tra được.
+{c} of {} is left. → Còn {} của {}.
+{c} of {} are left. → Còn {} của {}.
+{c} of {} is left, and Owl could not check {c}. → Còn {} của {}, và có {} Owl không kiểm tra được.
+{c} of {} are left, and Owl could not check {c}. → Còn {} của {}, và có {} Owl không kiểm tra được.
+Checking what macOS remembers about the app → Đang xem macOS ghi nhớ gì về ứng dụng
+Checking what is left of {} → Đang kiểm tra xem {} còn sót gì
+This is Owl. Use Settings > Uninstall Owl, or: owl self-uninstall → Đây là Owl. Hãy dùng Cài đặt > Gỡ cài đặt Owl
+This app is part of macOS and cannot be removed → Ứng dụng này là một phần của macOS nên không thể xóa
+nothing to remove → không có gì để xóa
+{} is not a complete app → {} không phải là ứng dụng hoàn chỉnh
+
+# ---- what is left and why
+Allow Full Disk Access for Owl in System Settings > Privacy & Security, then scan again → Cấp Quyền truy cập đầy đủ vào ổ đĩa cho Owl trong Cài đặt hệ thống > Quyền riêng tư & Bảo mật rồi quét lại
+Allow Full Disk Access for Owl to check it → Cấp Quyền truy cập đầy đủ vào ổ đĩa cho Owl để kiểm tra mục này
+Allow Owl under App Management, then scan again → Cho phép Owl trong phần Quản lý ứng dụng rồi quét lại
+Leave it. macOS manages it → Cứ để nguyên, macOS tự quản lý mục này
+Quit it and try again → Hãy thoát rồi thử lại
+Leave it. Another app needs it → Cứ để nguyên, ứng dụng khác đang cần
+Delete it in Finder if you are sure you no longer need it → Xóa trong Finder nếu bạn chắc chắn không cần nữa
+Delete it in Finder → Xóa trong Finder
+a running process has it open → một tiến trình đang mở mục này
+Show it in Finder and decide yourself → Mở trong Finder và tự quyết định
+Kept: {t} → Giữ lại: {}
+Kept: it may be your own work → Giữ lại: có thể là công việc của bạn
+Kept: you did not select it → Giữ lại: bạn không chọn mục này
+Kept: you did not select it ({t}) → Giữ lại: bạn không chọn mục này ({})
+Could not be removed: {t} → Không xóa được: {}
+It was created again after the removal → Mục này được tạo lại sau khi xóa
+Select it and remove it if you do not need it → Chọn và xóa nếu bạn không cần
+macOS still lists it → macOS vẫn còn ghi nhớ mục này
+Scan again after the next login → Quét lại sau lần đăng nhập tới
+Delete it in Keychain Access if you no longer need it → Xóa trong Truy cập chuỗi khóa nếu bạn không còn cần
+Edit the file yourself if the lines are no longer needed → Tự sửa tệp nếu không còn cần các dòng đó
+Remove it in System Settings > Privacy & Security → Xóa trong Cài đặt hệ thống > Quyền riêng tư & Bảo mật
+launchd still has it loaded → launchd vẫn đang nạp mục này
+Log out and in again → Đăng xuất rồi đăng nhập lại
+The app is still there → Ứng dụng vẫn còn đó
+Try again → Thử lại
+
+# ---- kinds of files
+App data → Dữ liệu ứng dụng
+Cache → Bộ nhớ đệm
+Caches → Bộ nhớ đệm
+Preferences → Tùy chọn
+Preferences for this Mac → Tùy chọn riêng cho máy này
+Synced preferences → Tùy chọn được đồng bộ
+Sandbox container → Côngtenơ sandbox
+Shared app group container → Côngtenơ dùng chung
+Library → Thư viện
+App scripts folder → Thư mục tập lệnh
+Saved window state → Trạng thái cửa sổ đã lưu
+Web storage → Bộ nhớ web
+Cookies → Cookie
+Logs → Nhật ký
+Log → Nhật ký
+Crash report → Báo cáo sự cố
+Crash reports → Báo cáo sự cố
+Crash report settings → Cài đặt báo cáo sự cố
+Temporary files → Tệp tạm thời
+Code signing copy → Bản sao để ký mã
+Recent documents list → Danh sách tài liệu gần đây
+Settings → Cài đặt
+Hidden folder in home → Thư mục ẩn trong thư mục Nhà
+Autosaved document → Tài liệu được tự động lưu
+Browser connection → Kết nối với trình duyệt
+Background item → Mục trong nền
+Background program → Chương trình trong nền
+Background service → Dịch vụ trong nền
+Broken background item → Mục trong nền bị hỏng
+Internet plug-in → Plug-in internet
+Settings pane → Bảng cài đặt
+Quick Look plug-in → Plug-in Xem nhanh
+Spotlight plug-in → Plug-in Spotlight
+Service → Dịch vụ
+Automator workflow → Quy trình Automator
+Automator action → Tác vụ Automator
+Screen saver → Trình bảo vệ màn hình
+Input method → Bộ gõ
+Keyboard layout → Bố cục bàn phím
+Font → Phông chữ
+Color picker → Bộ chọn màu
+Widget → Tiện ích
+Dictionary → Từ điển
+Contacts plug-in → Plug-in Danh bạ
+Contextual menu item → Mục menu ngữ cảnh
+Composition → Bản dựng Quartz
+Script → Tập lệnh
+Scripting addition → Phần bổ sung tập lệnh
+Printer → Máy in
+Installer receipt → Biên nhận cài đặt
+Audio plug-in → Plug-in âm thanh
+Audio driver → Trình điều khiển âm thanh
+Audio presets → Mẫu âm thanh
+Camera plug-in → Plug-in camera
+Safari extension → Phần mở rộng Safari
+Command-line tool → Công cụ dòng lệnh
+Shell completion → Gợi ý lệnh cho shell
+App link → Liên kết đến ứng dụng
+App data for all users → Dữ liệu ứng dụng cho mọi người dùng
+Cache for all users → Bộ nhớ đệm cho mọi người dùng
+Logs for all users → Nhật ký cho mọi người dùng
+Preferences for all users → Tùy chọn cho mọi người dùng
+Managed preferences → Tùy chọn được quản lý
+Privileged helper → Trình trợ giúp có đặc quyền
+Startup item → Mục khởi động
+Kernel extension → Phần mở rộng kernel
+Framework → Framework
+File system plug-in → Plug-in hệ thống tệp
+Documentation → Tài liệu hướng dẫn
+MIDI driver → Trình điều khiển MIDI
+Scanner driver → Trình điều khiển máy quét
+Printer driver → Trình điều khiển máy in
+Login window plug-in → Plug-in cửa sổ đăng nhập
+Directory plug-in → Plug-in thư mục người dùng
+Support tool → Công cụ hỗ trợ
+Support files → Tệp hỗ trợ
+Headers → Tệp header
+Service data → Dữ liệu dịch vụ
+Manual page → Trang hướng dẫn
+Homebrew record → Bản ghi của Homebrew
+Homebrew download → Tệp Homebrew đã tải
+Command search path → Đường dẫn tìm lệnh
+Manual search path → Đường dẫn tìm trang hướng dẫn
+Log rotation rule → Quy tắc xoay vòng nhật ký
+DNS resolver rule → Quy tắc phân giải DNS
+Preferences of the root user → Tùy chọn của người dùng root
+Cache of the root user → Bộ nhớ đệm của người dùng root
+App data of the root user → Dữ liệu ứng dụng của người dùng root
+Web storage of the root user → Bộ nhớ web của người dùng root
+Logs of the root user → Nhật ký của người dùng root
+Data shared by all users → Dữ liệu dùng chung cho mọi người dùng
+Installed file → Tệp đã cài đặt
+Recorded file → Tệp được ghi lại
+other place → nơi khác
+Duplicate → Bản sao trùng
+Diagnostic → Chẩn đoán
+
+# ---- why a file belongs to an app
+the app itself → chính ứng dụng
+{} keeps files there too → {} cũng lưu tệp ở đó
+another copy of {} uses it: {} → một bản khác của {} đang dùng: {}
+{} uses the same identifier → {} dùng cùng mã định danh
+{} uses the same app group → {} dùng cùng nhóm ứng dụng
+{} uses it too → {} cũng dùng mục này
+{} may use it too → {} có thể cũng dùng mục này
+named after its bundle id → đặt tên theo mã định danh của ứng dụng
+named after its bundle id {} → đặt tên theo mã định danh {}
+its app group {} → nhóm ứng dụng {}
+made by the same developer as {}, which is still installed → cùng nhà phát triển với {}, vẫn đang được cài đặt
+carries its developer's team id {} → mang mã nhóm {} của nhà phát triển
+{} has the same name → {} có cùng tên
+has the app's name → có tên của ứng dụng
+named after the app → đặt tên theo ứng dụng
+the data folder named in the app's own package file → thư mục dữ liệu được khai báo trong chính gói ứng dụng
+{t} and was created by the same software → {} và được tạo bởi cùng phần mềm
+links to a file inside the app → liên kết đến một tệp bên trong ứng dụng
+connects browsers to a program inside the app → kết nối trình duyệt với một chương trình bên trong ứng dụng
+developer and product folder of {} → thư mục nhà phát triển và sản phẩm của {}
+{t}, in its developer's folder → {}, trong thư mục của nhà phát triển
+product folder inside its developer's folder → thư mục sản phẩm trong thư mục của nhà phát triển
+report about {} → báo cáo về {}
+report about a program called {} → báo cáo về chương trình tên {}
+the package {} also installed {} → gói {} cũng đã cài {}
+listed in the installer receipt {} → có trong biên nhận cài đặt {}
+receipt of the package {} → biên nhận của gói {}
+Homebrew downloaded it to install the cask {} → Homebrew đã tải về để cài cask {}
+macOS keeps it about crashes of {} → macOS giữ lại về các lần {} bị dừng đột ngột
+the update folder named in the app's own settings file → thư mục cập nhật được ghi trong tệp cấu hình của chính ứng dụng
+its developer's folder, with nothing in it but this app's files → thư mục của nhà phát triển, bên trong chỉ có tệp của ứng dụng này
+The folder is empty now, but Owl may not remove it → Thư mục này giờ đã trống nhưng Owl không được phép xóa
+the app was installed as the cask {} → ứng dụng được cài bằng cask {}
+has the app's name, and Homebrew's record of {} lists it → có tên của ứng dụng và nằm trong bản ghi {} của Homebrew
+Homebrew's record of {} lists it → nằm trong bản ghi {} của Homebrew
+Homebrew lists it as left behind by {} → Homebrew ghi nhận đây là phần {} để lại
+Homebrew lists it, but other apps of this developer are installed → Homebrew có ghi nhận, nhưng ứng dụng khác của nhà phát triển này vẫn đang được cài đặt
+run by the app's background item {} → được chạy bởi mục trong nền {} của ứng dụng
+a folder in {} with the app's name; it may hold your own work → thư mục mang tên ứng dụng trong {}; có thể chứa công việc của bạn
+Reading which apps are installed → Đang xem những ứng dụng nào được cài đặt
+no installed app uses the identifier {} or another from its developer → không ứng dụng nào đang cài dùng mã định danh {} hay mã khác của nhà phát triển này
+the program it starts is gone: {} → chương trình mà mục này khởi chạy không còn nữa: {}
+it runs a program inside the app → chạy một chương trình bên trong ứng dụng
+it names the app as its owner → khai báo ứng dụng là chủ sở hữu
+its label starts with the app's bundle id {} → có nhãn bắt đầu bằng mã định danh {} của ứng dụng
+macOS provenance id → dấu nguồn gốc của macOS
+appeared during the installation → xuất hiện trong lúc cài đặt
+Install Trace saw {} write it → Theo dõi cài đặt thấy {} ghi tệp này
+recorded by Install Trace: {t} → được Theo dõi cài đặt ghi lại: {}
+Install Trace: created by the same software as the app → Theo dõi cài đặt: được tạo bởi cùng phần mềm với ứng dụng
+Install Trace: appeared while the app was being installed → Theo dõi cài đặt: xuất hiện trong lúc cài ứng dụng
+macOS did not let Owl look in {}. Allow Full Disk Access to include it. → macOS không cho Owl xem {}. Cấp Quyền truy cập đầy đủ vào ổ đĩa để kiểm tra cả nơi này.
+macOS did not let Owl look in {} and {c}. Allow Full Disk Access to include them. → macOS không cho Owl xem {} và {}. Cấp Quyền truy cập đầy đủ vào ổ đĩa để kiểm tra cả những nơi này.
+macOS did not let Owl look in {}. Allow Full Disk Access to include them. → macOS không cho Owl xem {}. Cấp Quyền truy cập đầy đủ vào ổ đĩa để kiểm tra cả những nơi này.
+Owl could not look in {}, so something may be missing here. → Owl không xem được {}, nên danh sách này có thể còn thiếu.
+Owl could not look in {} and {c}, so something may be missing here. → Owl không xem được {} và {}, nên danh sách này có thể còn thiếu.
+Places not compared → Nơi chưa so sánh
+
+# ---- what macOS remembers about an app
+Opens at login: {} → Mở khi đăng nhập: {}
+the login item opens this app → mục đăng nhập này mở ứng dụng
+Launch Services record → Bản ghi Launch Services
+Launch Services record of {} → Bản ghi Launch Services của {}
+lets macOS open files and links with the app → giúp macOS mở tệp và liên kết bằng ứng dụng
+Privacy permissions → Quyền riêng tư
+Privacy permissions, if it has any → Quyền riêng tư, nếu có
+Privacy permissions: {t} → Quyền riêng tư: {}
+Privacy permissions of {} → Quyền riêng tư của {}
+granted to its bundle id → được cấp cho mã định danh của ứng dụng
+After an undo the app has to ask for these again → Sau khi hoàn tác, ứng dụng sẽ phải xin lại các quyền này
+The user's privacy permissions could not be read → Không đọc được danh sách quyền riêng tư của người dùng
+The user's privacy permissions could not be read, so there may be more → Không đọc được danh sách quyền riêng tư của người dùng, nên có thể còn quyền khác
+System privacy permissions could not be read → Không đọc được danh sách quyền riêng tư của hệ thống
+System privacy permissions could not be read, so there may be more → Không đọc được danh sách quyền riêng tư của hệ thống, nên có thể còn quyền khác
+Privacy permissions could not be read → Không đọc được danh sách quyền riêng tư
+Privacy permissions could not be read, so there may be more → Không đọc được danh sách quyền riêng tư, nên có thể còn quyền khác
+Recent app in the Dock → Ứng dụng gần đây trên Dock
+Dock icon → Biểu tượng trên Dock
+the Dock entry points to this app → mục trên Dock trỏ đến ứng dụng này
+Default app for {c} → Ứng dụng mặc định cho {}
+Default app for {} → Ứng dụng mặc định cho {}
+macOS chose this app to open them; it falls back to another → macOS đang dùng ứng dụng này để mở; sau đó sẽ chuyển sang ứng dụng khác
+Keychain item "{}" → Mục chuỗi khóa "{}"
+Keychain item {} → Mục chuỗi khóa {}
+May hold a password or license. Cannot be undone, so choose it yourself → Có thể chứa mật khẩu hoặc giấy phép. Không thể hoàn tác nên bạn hãy tự chọn
+Full Disk Access → Quyền truy cập đầy đủ vào ổ đĩa
+Desktop folder → Thư mục Màn hình nền
+Documents folder → Thư mục Tài liệu
+Downloads folder → Thư mục Tải về
+App Management → Quản lý ứng dụng
+Other apps' data → Dữ liệu của ứng dụng khác
+Screen Recording → Ghi Màn hình
+Input Monitoring → Giám sát đầu vào
+Keystroke sending → Gửi thao tác phím
+Automation → Tự động hóa
+Accessibility → Trợ năng
+Contacts → Danh bạ
+Calendar → Lịch
+Reminders → Lời nhắc
+Photos → Ảnh
+Camera → Camera
+Microphone → Micrô
+{c} in {} → {} trong {}
+{} in {c} → {} trong {}
+refers to the app: {} → nhắc đến ứng dụng: {}
+Check the lines before choosing this → Hãy xem lại các dòng trước khi chọn
+System extension {} → Phần mở rộng hệ thống {}
+macOS removes it at the next restart → macOS sẽ xóa mục này trong lần khởi động lại tới
+macOS only lets the user or the app itself remove it → macOS chỉ cho người dùng hoặc chính ứng dụng xóa mục này
+Restart your Mac → Khởi động lại máy Mac
+Open System Settings > General > Login Items & Extensions and remove it → Mở Cài đặt hệ thống > Cài đặt chung > Mục đăng nhập & Phần mở rộng rồi xóa
+VPN configuration {} → Cấu hình VPN {}
+macOS keeps VPN configurations itself → macOS tự lưu các cấu hình VPN
+Open System Settings > VPN and delete it → Mở Cài đặt hệ thống > VPN rồi xóa
+Notification settings → Cài đặt thông báo
+Notification settings, if it has any → Cài đặt thông báo, nếu có
+macOS lets only you reset them → macOS chỉ cho chính bạn đặt lại
+Best done first, while the app is still in that list → Nên làm trước, khi ứng dụng còn trong danh sách đó
+Owl could not see whether macOS keeps some → Owl không xem được macOS có lưu hay không
+Open System Settings > Notifications, Control-click the app and choose Reset Notifications → Mở Cài đặt hệ thống > Thông báo, giữ Control và bấm vào ứng dụng rồi chọn lệnh đặt lại thông báo
+Configuration profile {} → Hồ sơ cấu hình {}
+macOS asks the user before a profile is removed → macOS luôn hỏi người dùng trước khi xóa hồ sơ
+Open System Settings > General > Device Management and remove it → Mở Cài đặt hệ thống > Cài đặt chung > Quản lý Thiết bị rồi xóa
+
+# ---- install trace
+Recorded apps → Ứng dụng đã ghi lại
+Evidence → Bằng chứng
+Follow new files all the time → Luôn theo dõi tệp mới
+While Owl is open it notes which app creates which file, and catches up on what happened in between. → Khi đang mở, Owl ghi lại ứng dụng nào tạo tệp nào, và bổ sung cả những gì diễn ra lúc Owl đóng.
+Record an Installation → Ghi lại lần cài đặt
+Finish Recording → Kết thúc ghi
+Discard Recording → Hủy bản ghi
+Forget This Record → Xóa bản ghi này
+Recording what is on the Mac now → Đang ghi lại hiện trạng máy Mac
+The recording did not start → Chưa bắt đầu ghi được
+Comparing with the state before → Đang so sánh với trạng thái trước đó
+No new app was found → Không thấy ứng dụng mới
+The recording goes on. Install the app into the Applications folder, then finish. → Vẫn đang ghi. Hãy cài ứng dụng vào thư mục Ứng dụng rồi kết thúc.
+Recorded {} → Đã ghi lại {}
+{c} belong to it. The uninstaller uses this record. → {} thuộc về ứng dụng này. Trình gỡ cài đặt sẽ dùng bản ghi này.
+{c} belong to it. {c} also appeared, but nothing ties them to the app. The uninstaller uses this record. → {} thuộc về ứng dụng này. Có thêm {} xuất hiện nhưng không có gì cho thấy liên quan. Trình gỡ cài đặt sẽ dùng bản ghi này.
+The comparison failed → Không so sánh được
+Or record a single installation: start, install the app, open it once, finish. → Hoặc ghi lại một lần cài đặt: bắt đầu ghi, cài ứng dụng, mở một lần rồi kết thúc.
+Recording. Install the app now, open it once, then finish. Started: {}. → Đang ghi. Hãy cài ứng dụng, mở một lần rồi kết thúc. Bắt đầu: {}.
+Written by {} → Do {} ghi
+Created by the same software → Được tạo bởi cùng phần mềm
+Records let the uninstaller find files that no name or id gives away. → Nhờ bản ghi, trình gỡ cài đặt tìm ra cả những tệp mà tên hay mã định danh không cho biết.
+Nothing recorded yet → Chưa ghi lại gì
+An installation is already being recorded. Finish or cancel it first → Đang ghi lại một lần cài đặt. Hãy kết thúc hoặc hủy trước
+No installation is being recorded. Start with: owl trace start → Hiện không ghi lại lần cài đặt nào
+
+# ---- monitor
+last five minutes → năm phút vừa qua
+CPU → CPU
+GPU → GPU
+Memory → Bộ nhớ
+Network → Mạng
+Temperature → Nhiệt độ
+Battery → Pin
+{n} Efficiency cores → {} nhân tiết kiệm điện
+{n} Performance cores → {} nhân hiệu năng cao
+{n} Super cores → {} nhân siêu hiệu năng
+{n} cores → {} nhân
+Efficiency → Tiết kiệm điện
+Performance → Hiệu năng cao
+Load, 1, 5 and 15 min → Tải trong 1, 5 và 15 phút
+Memory in use → Bộ nhớ đang dùng
+Power → Công suất
+CPU power → Công suất CPU
+Neural Engine power → Công suất Neural Engine
+{s} of {s} → {} / {}
+Pressure → Mức áp lực
+App memory → Bộ nhớ ứng dụng
+Wired → Bộ nhớ cố định
+Compressed → Đã nén
+Cached files → Tệp trong bộ nhớ đệm
+Swap used → Đã hoán đổi
+Reading → Đọc
+Writing → Ghi
+Purgeable, included above → Có thể thanh lọc, đã tính ở trên
+{s} available → {} khả dụng
+Received and sent since startup → Đã nhận và gửi từ lúc khởi động
+No reading → Không có số liệu
+Fan → Quạt
+Fan {n} → Quạt {}
+Charging → Đang sạc
+On power adapter → Dùng bộ tiếp hợp nguồn
+On battery → Dùng pin
+Charged → Đã sạc đầy
+Time left → Thời gian còn lại
+Full in → Sạc đầy sau
+Maximum capacity → Dung lượng tối đa
+Cycle count → Số lượng chu kỳ
+On for → Đã bật
+{s} in → Đang nhận {}
+{s} in use → Đang dùng {}
+Use of each core → Mức sử dụng của từng nhân
+Used space → Dung lượng đã dùng
+{n} more → thêm {}
+Measuring… → Đang đo…
+Sharing → Chia sẻ
+AirDrop and Handoff → AirDrop và Handoff
+
+# ---- disk
+{} (no access) → {} (không có quyền)
+macOS does not let Owl look inside → macOS không cho Owl xem bên trong
+Map of the folder. The list next to it has the same entries. → Bản đồ của thư mục. Danh sách bên cạnh có cùng các mục.
+Map → Bản đồ
+Contents of the folder → Nội dung của thư mục
+Enclosing Folder → Thư mục cha
+About This Space → Giới thiệu về dung lượng này
+Look Elsewhere… → Xem nơi khác…
+Disks and folders → Ổ đĩa và thư mục
+Where your files and most app data are → Nơi chứa tệp của bạn và phần lớn dữ liệu ứng dụng
+Home folder → Thư mục Nhà
+Your home folder → Thư mục Nhà của bạn
+{s} available of {s} → {} / {} khả dụng
+Another folder → Thư mục khác
+Any folder on this Mac or on a connected disk → Bất kỳ thư mục nào trên máy Mac này hoặc trên ổ đĩa đang kết nối
+Look Inside → Xem bên trong
+Choose Folder… → Chọn thư mục…
+Choose a folder or disk. → Chọn một thư mục hoặc ổ đĩa.
+See what takes up space. → Xem những gì chiếm dung lượng.
+Owl only reads. Nothing is removed until you choose it. → Owl chỉ đọc. Không có gì bị xóa cho đến khi bạn chọn.
+Looking inside {} → Đang xem bên trong {}
+This folder cannot be read → Không đọc được thư mục này
+Small files → Tệp nhỏ
+{s} in {c} → {} trong {}
+{c} could not be read → Không đọc được {}
+Home → Nhà
+Startup disk → Ổ đĩa khởi động
+you chose it → bạn đã chọn
+Remove files → Xóa tệp
+Owl does not remove this → Owl không xóa mục này
+Some of this stays → Một phần được giữ lại
+Remove the Rest → Xóa phần còn lại
+There are no local Time Machine snapshots right now. → Hiện không có ảnh chụp nhanh Time Machine cục bộ nào.
+macOS keeps {c} of this disk. Files you delete stay in them until they expire, usually within a day. You can delete them under Maintenance. → macOS đang giữ {} của ổ đĩa này. Tệp bạn xóa vẫn nằm trong đó cho đến khi hết hạn, thường là trong vòng một ngày. Bạn có thể xóa chúng trong mục Bảo trì.
+{s} available on {} → {} khả dụng trên {}
+{s} is free right now. Another {s} is purgeable: caches, snapshots and iCloud files that macOS deletes by itself when space is needed. It counts as available, so you do not have to clean it up. → Hiện còn trống {}. Ngoài ra có {} có thể thanh lọc: bộ nhớ đệm, ảnh chụp nhanh và tệp iCloud mà macOS sẽ tự xóa khi cần chỗ. Phần này được tính là khả dụng nên bạn không cần dọn.
+Files that share storage are counted in each place, so folders can add up to more than the disk uses. → Các tệp dùng chung dung lượng được tính ở từng nơi, nên tổng các thư mục có thể lớn hơn phần ổ đĩa thực sự dùng.
+No access → Không có quyền
+
+# ---- removing and undoing
+Not removed → Chưa xóa được
+The files are deleted at once. They do not go to the Trash, and you cannot undo this. → Tệp sẽ bị xóa ngay, không qua Thùng rác, và bạn không thể hoàn tác.
+Erase {c} for good? → Xóa vĩnh viễn {}?
+Nothing was changed → Không có gì thay đổi
+Nothing was removed → Chưa xóa được gì
+Removed {c} → Đã xóa {}
+Removed {c}, {s} → Đã xóa {}, {}
+Erased {c} → Đã xóa vĩnh viễn {}
+Erased {c}, {s} → Đã xóa vĩnh viễn {}, {}
+You stopped before everything was done. → Bạn đã dừng trước khi hoàn tất.
+{c} could not be removed. → Không xóa được {}.
+You can undo this. → Bạn có thể hoàn tác.
+The space is free once you empty the Trash and delete the protected copies in History. Until then you can undo this. → Dung lượng sẽ được giải phóng khi bạn dọn sạch Thùng rác và xóa các bản sao được bảo vệ trong Lịch sử. Trước lúc đó bạn vẫn có thể hoàn tác.
+The space is free once you empty the Trash. Until then you can undo this. → Dung lượng sẽ được giải phóng khi bạn dọn sạch Thùng rác. Trước lúc đó bạn vẫn có thể hoàn tác.
+Putting everything back → Đang đưa mọi thứ trở lại
+Nothing was put back → Chưa đưa trở lại được gì
+Put back {c} → Đã đưa trở lại {}
+Put back {c}, {s} → Đã đưa trở lại {}, {}
+{c} could not be put back. → Không đưa trở lại được {}.
+Owl ran into a problem → Owl gặp sự cố
+The task stopped before it finished. History shows what it had already changed. → Tác vụ dừng giữa chừng. Lịch sử cho biết những gì đã thay đổi.
+The task stopped before it finished. The history shows anything it had already changed. Try again. → Tác vụ dừng giữa chừng. Lịch sử cho biết những gì đã thay đổi. Hãy thử lại.
+Owl could not start the task → Owl không bắt đầu được tác vụ
+The Mac is out of resources. Quit some apps and try again. → Máy Mac đã hết tài nguyên. Hãy thoát bớt ứng dụng rồi thử lại.
+
+# ---- clean
+Stays: {t} → Giữ lại: {}
+Things to clean → Những gì có thể dọn
+Clean up → Dọn dẹp
+Looking for files you can do without → Đang tìm những tệp bạn không cần
+Nothing to clean → Không có gì để dọn
+Caches and logs will come back as you use your apps. → Bộ nhớ đệm và nhật ký sẽ xuất hiện lại khi bạn dùng ứng dụng.
+Leftovers of removed apps → Tệp còn sót của ứng dụng đã gỡ
+Remove leftovers → Xóa tệp còn sót
+Looking for data of apps that are gone → Đang tìm dữ liệu của ứng dụng không còn nữa
+Looking for data of removed apps → Đang tìm dữ liệu của ứng dụng đã gỡ
+No leftovers → Không có tệp còn sót
+Owl found no data that clearly belongs to an app that is gone. → Owl không thấy dữ liệu nào rõ ràng thuộc về một ứng dụng đã gỡ.
+Data of removed apps → Dữ liệu của ứng dụng đã gỡ
+Files whose app is no longer installed. They may hold settings or licenses. → Tệp của ứng dụng không còn được cài đặt. Có thể chứa cài đặt hoặc giấy phép.
+Nothing found. {t} → Không tìm thấy gì. {}
+Look Here → Tìm ở đây
+Choose a folder to look in. → Chọn thư mục để tìm.
+Looking at app caches → Đang xem bộ nhớ đệm của ứng dụng
+Looking at browser caches → Đang xem bộ nhớ đệm của trình duyệt
+Looking at logs → Đang xem nhật ký
+Looking at downloads → Đang xem thư mục Tải về
+Looking at mail and message copies → Đang xem bản sao thư và tin nhắn
+Looking at the Trash → Đang xem Thùng rác
+App caches → Bộ nhớ đệm ứng dụng
+Temporary files. Apps create them again, so the next launch may be slower. → Tệp tạm thời. Ứng dụng sẽ tự tạo lại nên lần mở tới có thể chậm hơn.
+Caches of sandboxed apps are not included, because Owl has no Full Disk Access. → Chưa gồm bộ nhớ đệm của ứng dụng chạy trong sandbox vì Owl chưa có Quyền truy cập đầy đủ vào ổ đĩa.
+The app recreates it → Ứng dụng sẽ tự tạo lại
+Apps recreate it → Các ứng dụng sẽ tự tạo lại
+Browser and Electron caches → Bộ nhớ đệm trình duyệt và Electron
+Web and graphics caches only. Cookies, passwords, history and sign-ins stay. → Chỉ gồm bộ nhớ đệm web và đồ họa. Cookie, mật khẩu, lịch sử và trạng thái đăng nhập được giữ nguyên.
+Web cache → Bộ nhớ đệm web
+Loaded again from the web when needed → Tải lại từ web khi cần
+Developer cache → Bộ nhớ đệm lập trình
+Developer caches → Bộ nhớ đệm lập trình
+Downloaded packages and build data. Tools fetch or build them again when needed. → Gói đã tải và dữ liệu dựng. Công cụ sẽ tự tải hoặc dựng lại khi cần.
+Large downloads → Bản tải về dung lượng lớn
+Caches that are safe to remove but take long to download again. → Bộ nhớ đệm xóa được an toàn nhưng tải lại sẽ lâu.
+Only used to look into problems → Chỉ dùng để tìm hiểu sự cố
+Only used to look into errors → Chỉ dùng để tìm hiểu lỗi
+Logs and crash reports → Nhật ký và báo cáo sự cố
+Records apps write for troubleshooting. Crash reports are listed once they are a week old. → Thông tin ứng dụng ghi lại để khắc phục sự cố. Báo cáo sự cố chỉ được liệt kê khi đã cũ hơn một tuần.
+Written {c} ago → Được ghi {} trước
+Caches and logs for all users → Bộ nhớ đệm và nhật ký cho mọi người dùng
+The same kinds of files, shared by all users. May need an administrator password. → Cùng loại tệp nhưng dùng chung cho mọi người dùng. Có thể cần mật khẩu quản trị viên.
+Installer → Trình cài đặt
+In Downloads for {c} → Nằm trong Tải về đã {}
+Old installers → Trình cài đặt cũ
+Disk images and packages that have been in Downloads for two weeks. → Ảnh đĩa và gói cài đặt đã nằm trong Tải về hơn hai tuần.
+macOS did not let Owl read Downloads. Allow it in System Settings > Privacy & Security > Files & Folders. → macOS không cho Owl đọc thư mục Tải về. Hãy cho phép trong Cài đặt hệ thống > Quyền riêng tư & Bảo mật > Tệp & Thư mục.
+Incomplete download → Bản tải về dở dang
+Incomplete downloads → Bản tải về dở dang
+Stopped more than a day ago → Đã dừng hơn một ngày
+Downloads that never finished and have not changed for a day. → Bản tải về chưa hoàn tất và không thay đổi trong một ngày qua.
+Broken download → Bản tải về bị hỏng
+Broken files → Tệp bị hỏng
+Downloads that are cut short, and preference files that no app can read. → Bản tải về bị cắt ngang và tệp tùy chọn mà không ứng dụng nào đọc được.
+It is empty → Tệp trống
+It is not an installer, so it cannot be opened → Đây không phải trình cài đặt nên không mở được
+The end of the file is missing, so it cannot be opened → Thiếu phần cuối nên không mở được
+Broken preferences → Tùy chọn bị hỏng
+Not a readable preference file → Không phải tệp tùy chọn đọc được
+Mail and chat downloads → Tệp tải từ thư và trò chuyện
+Copies of attachments, and media that can be downloaded again. Messages stay. → Bản sao tệp đính kèm và phương tiện có thể tải lại. Tin nhắn được giữ nguyên.
+Opened mail attachments → Tệp đính kèm thư đã mở
+Messages previews → Bản xem trước của Tin nhắn
+A copy; the original stays in the message → Đây là bản sao; bản gốc vẫn nằm trong thư hoặc tin nhắn
+Telegram media → Phương tiện Telegram
+Downloaded again from Telegram when you open the chat → Tải lại từ Telegram khi bạn mở cuộc trò chuyện
+Mail and message copies can only be read with Full Disk Access. → Chỉ đọc được bản sao thư và tin nhắn khi có Quyền truy cập đầy đủ vào ổ đĩa.
+iPhone and iPad backups and firmware → Bản sao lưu và firmware của iPhone, iPad
+A backup cannot be made again once the device is gone. Firmware can be downloaded again. → Không thể tạo lại bản sao lưu khi thiết bị không còn. Firmware thì tải lại được.
+Device backup → Bản sao lưu thiết bị
+Last updated {c} ago; cannot be recreated without the device → Cập nhật lần cuối {} trước; không tạo lại được nếu không có thiết bị
+Backup of {} → Bản sao lưu của {}
+Firmware → Firmware
+Downloads again when you update or restore a device → Tải lại khi bạn cập nhật hoặc khôi phục thiết bị
+Device backups can only be read with Full Disk Access. → Chỉ đọc được bản sao lưu thiết bị khi có Quyền truy cập đầy đủ vào ổ đĩa.
+Language files → Tệp ngôn ngữ
+Trash → Thùng rác
+In the Trash → Trong Thùng rác
+You moved it to the Trash → Bạn đã chuyển vào Thùng rác
+Everything in the Trash on all disks. This cannot be undone, and Owl can then put nothing back. → Mọi thứ trong Thùng rác trên tất cả ổ đĩa. Không thể hoàn tác, và sau đó Owl cũng không đưa trở lại được gì.
+macOS only lets Owl see the Trash with Full Disk Access. You can still empty it in Finder. → macOS chỉ cho Owl xem Thùng rác khi có Quyền truy cập đầy đủ vào ổ đĩa. Bạn vẫn có thể dọn sạch trong Finder.
+{} is running → {} đang chạy
+npm logs → Nhật ký npm
+npm packages → Gói npm
+Cargo packages → Gói Cargo
+Cargo sources → Mã nguồn Cargo
+Cargo Git checkouts → Bản Git của Cargo
+Gradle versions → Các phiên bản Gradle
+Go modules → Mô-đun Go
+Dart and Flutter packages → Gói Dart và Flutter
+Hugging Face models → Mô hình Hugging Face
+Hugging Face datasets → Bộ dữ liệu Hugging Face
+Hugging Face downloads → Bản tải về của Hugging Face
+PyTorch models → Mô hình PyTorch
+Puppeteer browsers → Trình duyệt Puppeteer
+Conda packages → Gói Conda
+Xcode build data → Dữ liệu dựng của Xcode
+Xcode device support → Hỗ trợ thiết bị của Xcode
+Xcode watch support → Hỗ trợ đồng hồ của Xcode
+iOS Simulator → Trình mô phỏng iOS
+Packages download again when needed → Các gói sẽ được tải lại khi cần
+Tools download again when needed → Các công cụ sẽ được tải lại khi cần
+Crates download again when needed → Các crate sẽ được tải lại khi cần
+Unpacked again from the cache → Được giải nén lại từ bộ nhớ đệm
+Checked out again when needed → Được lấy lại khi cần
+Dependencies download again when needed → Các thư viện phụ thuộc sẽ được tải lại khi cần
+Gradle downloads again when needed → Gradle sẽ được tải lại khi cần
+Dependencies download again; locally installed artifacts are lost → Các thư viện phụ thuộc sẽ được tải lại; những gói bạn tự cài cục bộ sẽ mất
+Modules download again when needed → Các mô-đun sẽ được tải lại khi cần
+Gems download again when needed → Các gem sẽ được tải lại khi cần
+Hooks are set up again when needed → Các hook sẽ được thiết lập lại khi cần
+Models download again, often several GB → Các mô hình sẽ phải tải lại, thường vài GB
+Datasets download again, often several GB → Các bộ dữ liệu sẽ phải tải lại, thường vài GB
+Parts of models download again when needed → Từng phần mô hình sẽ được tải lại khi cần
+Browsers download again when needed → Các trình duyệt sẽ được tải lại khi cần
+Projects build from scratch next time → Lần tới dự án sẽ dựng lại từ đầu
+Copied again from the device when it connects → Được chép lại khi kết nối thiết bị
+Rebuilt when a simulator starts → Được dựng lại khi trình mô phỏng khởi động
+
+# ---- projects
+Project build files → Tệp dựng của dự án
+Clean projects → Dọn dự án
+Looking for build files → Đang tìm tệp dựng
+No build files → Không có tệp dựng
+Owl lists folders such as node_modules or target only when the project can make them again. → Owl chỉ liệt kê các thư mục như node_modules hay target khi dự án có thể tạo lại chúng.
+Build output → Kết quả dựng
+{t}; used today → {}; dùng hôm nay
+{t}; last used {c} ago → {}; dùng lần cuối {} trước
+{} is working in this project → {} đang làm việc trong dự án này
+npm, yarn or pnpm installs it again → npm, yarn hoặc pnpm sẽ cài lại
+Python packages install again → Các gói Python sẽ được cài lại
+{} makes it again → {} sẽ tạo lại
+{} brings it back → {} sẽ lấy lại
+
+# ---- large files and duplicates
+Over {s} → Trên {}
+Used at any time → Dùng lúc nào cũng tính
+Not used for a month → Không dùng hơn 1 tháng
+Not used for 6 months → Không dùng hơn 6 tháng
+Not used for a year → Không dùng hơn 1 năm
+Last used → Dùng lần cuối
+last used today → dùng hôm nay
+last used {c} ago → dùng lần cuối {} trước
+{t}; one of {n} names of the same file, so its space is free only when all are gone → {}; đây là một trong {} tên của cùng một tệp nên chỉ giải phóng dung lượng khi xóa hết
+Large files → Tệp lớn
+Remove large files → Xóa tệp lớn
+Looking for large files → Đang tìm tệp lớn
+No files this large → Không có tệp nào lớn như vậy
+Try a smaller size or another folder. → Hãy thử kích cỡ nhỏ hơn hoặc thư mục khác.
+No folder chosen → Chưa chọn thư mục
+Duplicate files → Tệp trùng lặp
+Remove duplicates → Xóa tệp trùng lặp
+Comparing files → Đang so sánh các tệp
+Comparing contents → Đang so sánh nội dung
+No duplicates → Không có tệp trùng lặp
+No two files of 1 MB or more in this folder have the same content. → Trong thư mục này không có hai tệp nào từ 1 MB trở lên giống hệt nhau.
+Compare Home Folder → So sánh thư mục Nhà
+Find files you have twice → Tìm những tệp bạn có hai bản
+Owl compares the full content, not just names. One copy of each file always stays. Files that share storage are marked, because removing them frees no space. → Owl so sánh toàn bộ nội dung chứ không chỉ tên. Mỗi tệp luôn được giữ lại một bản. Tệp dùng chung dung lượng được đánh dấu vì xóa chúng không giải phóng thêm chỗ.
+Keep This Copy Instead → Giữ lại bản này
+shares its storage with {}, which stays, so removing it frees no space → dùng chung dung lượng với {} là bản được giữ lại, nên xóa không giải phóng thêm chỗ
+same content as {}, which stays; shares its storage with another copy here, so the space is counted there → cùng nội dung với {} là bản được giữ lại; dùng chung dung lượng với một bản khác ở đây nên dung lượng được tính ở đó
+same content as {}, which stays → cùng nội dung với {} là bản được giữ lại
+{t}; a program may need it in this place → {}; có thể có chương trình cần tệp ở đúng chỗ này
+no unchanged copy would remain → sẽ không còn bản nguyên vẹn nào
+it has changed since it was compared → đã thay đổi sau khi so sánh
+
+# ---- processes
+Running apps and processes → Ứng dụng và quá trình đang chạy
+Quit → Thoát
+Force Quit → Bắt buộc thoát
+Force Quit… → Bắt buộc thoát…
+Force {} to quit? → Bắt buộc {} thoát?
+It ends at once. Unsaved changes are lost. → Quá trình sẽ dừng ngay. Các thay đổi chưa lưu sẽ mất.
+PID {n} → PID {}
+CPU {s} → CPU {}
+Memory {s} of {s} → Bộ nhớ {} / {}
+process {} → quá trình {}
+{} keeps macOS running, so Owl does not end it → macOS cần {} để hoạt động nên Owl không dừng quá trình này
+This is Owl. Quit it from its menu → Đây là Owl. Hãy thoát từ menu của Owl
+{} belongs to the system or another user → {} thuộc về hệ thống hoặc người dùng khác
+{} is still running → {} vẫn đang chạy
+{} is still running. It may be asking you to save something → {} vẫn đang chạy. Có thể ứng dụng đang hỏi bạn có muốn lưu không
+
+# ---- startup
+Items that start by themselves → Những mục tự khởi động
+Turn Off → Tắt
+Turn On → Bật
+Reading login and background items → Đang đọc mục đăng nhập và mục trong nền
+Nothing starts by itself → Không có gì tự khởi động
+Apps you add to your login items and background programs show up here. → Ứng dụng bạn thêm vào mục đăng nhập và các chương trình trong nền sẽ hiện ở đây.
+{c}, {n} broken → {}, {} bị hỏng
+Its app or System Settings > General > Login Items can switch it → Bật hoặc tắt trong chính ứng dụng đó, hoặc trong Cài đặt hệ thống > Cài đặt chung > Mục đăng nhập
+only its app or System Settings > General > Login Items can switch it → chỉ bật tắt được trong chính ứng dụng đó hoặc trong Cài đặt hệ thống > Cài đặt chung > Mục đăng nhập
+{} was not changed → Chưa thay đổi được {}
+It is taken off the list of apps that open at login. You cannot undo this. → Mục này được bỏ khỏi danh sách ứng dụng mở khi đăng nhập. Bạn không thể hoàn tác.
+It no longer opens at login. The app itself stays. You can undo this in History. → Ứng dụng sẽ không mở khi đăng nhập nữa nhưng vẫn được giữ lại. Bạn có thể hoàn tác trong Lịch sử.
+It is stopped and its file is deleted at once. You cannot undo this. → Mục này sẽ dừng và tệp của nó bị xóa ngay. Bạn không thể hoàn tác.
+It is stopped and its file goes to a protected folder. An administrator password is needed. You can undo this in History. → Mục này sẽ dừng và tệp của nó được chuyển vào một thư mục được bảo vệ. Cần mật khẩu quản trị viên. Bạn có thể hoàn tác trong Lịch sử.
+It is stopped and its file goes to the Trash. You can undo this in History. → Mục này sẽ dừng và tệp của nó được chuyển vào Thùng rác. Bạn có thể hoàn tác trong Lịch sử.
+Remove {}? → Xóa {}?
+Opens at login → Mở khi đăng nhập
+Background items for you → Mục trong nền của bạn
+Background items for all users → Mục trong nền cho mọi người dùng
+Services that run as administrator → Dịch vụ chạy với quyền quản trị viên
+Background items inside apps → Mục trong nền bên trong ứng dụng
+Broken → Bị hỏng
+Running → Đang chạy
+Inactive → Không hoạt động
+The app it opens was deleted or is on a disk that is not connected → Ứng dụng mà mục này mở đã bị xóa hoặc nằm trên ổ đĩa chưa kết nối
+The program it starts no longer exists: {} → Chương trình mà mục này khởi chạy không còn nữa: {}
+its app is gone; remove it instead → ứng dụng không còn nữa; hãy xóa mục này
+Turn off {} → Tắt {}
+this item is already on → mục này đang bật
+it is part of {}. Turn it off, or uninstall the app → là một phần của {}. Hãy tắt đi hoặc gỡ cài đặt ứng dụng
+its file is not known → không rõ tệp của mục này
+you chose to remove it → bạn đã chọn xóa
+Remove login item {} → Xóa mục đăng nhập {}
+Remove background item {} → Xóa mục trong nền {}
+Background item {} → Mục trong nền {}
+Login item {} → Mục đăng nhập {}
+
+# ---- maintenance
+These tasks still have a real effect on this version of macOS. None of them is needed regularly. Use one when you see the problem it is for. → Đây là những tác vụ thực sự còn tác dụng trên phiên bản macOS này. Không tác vụ nào cần chạy định kỳ, chỉ dùng khi bạn gặp đúng sự cố tương ứng.
+Needs an administrator. → Cần quyền quản trị viên.
+This did not work. → Chưa thực hiện được.
+Flush the DNS cache → Xóa bộ nhớ đệm DNS
+A website moved or does not load, but works on other devices. → Trang web đã đổi địa chỉ hoặc không tải được, nhưng vẫn vào được trên thiết bị khác.
+Addresses are looked up again. Nothing is lost. → Địa chỉ sẽ được tra cứu lại. Không mất gì cả.
+Flush → Xóa
+Rebuild the Spotlight index → Lập lại chỉ mục Spotlight
+Search misses files that exist. → Tìm kiếm bỏ sót những tệp có thật.
+Search is incomplete and the Mac may feel slower until indexing ends, often an hour or more. → Tìm kiếm chưa đầy đủ và máy Mac có thể chậm hơn cho đến khi lập xong chỉ mục, thường mất một giờ hoặc hơn.
+Rebuild → Lập lại
+Rebuild the Launch Services database → Lập lại cơ sở dữ liệu Launch Services
+"Open With" shows duplicates or apps that are gone. → Menu "Mở bằng" hiện ứng dụng bị lặp hoặc không còn nữa.
+Installed apps are registered again. Your default apps stay. → Các ứng dụng đã cài được đăng ký lại. Ứng dụng mặc định của bạn giữ nguyên.
+Reset Quick Look previews → Đặt lại bản xem trước của Xem nhanh
+Previews or thumbnails are wrong or missing. → Bản xem trước hoặc hình thu nhỏ bị sai hay bị thiếu.
+Thumbnails are drawn again as you browse. → Hình thu nhỏ sẽ được vẽ lại khi bạn duyệt tệp.
+Refresh app icons → Làm mới biểu tượng ứng dụng
+The Dock or Finder shows old or blank icons. → Dock hoặc Finder hiện biểu tượng cũ hay để trống.
+Your icon cache is rebuilt and the Dock restarts. → Bộ nhớ đệm biểu tượng được lập lại và Dock khởi động lại.
+Refresh → Làm mới
+Check the startup disk → Kiểm tra ổ đĩa khởi động
+Files are damaged or the Mac restarts unexpectedly. → Tệp bị hỏng hoặc máy Mac tự khởi động lại.
+Only reads. The Mac may respond slowly until the check is done. → Chỉ đọc. Máy Mac có thể phản hồi chậm cho đến khi kiểm tra xong.
+Check → Kiểm tra
+Delete local Time Machine snapshots → Xóa ảnh chụp nhanh Time Machine cục bộ
+Deleted files do not free up space. → Đã xóa tệp nhưng dung lượng không tăng.
+You can no longer go back to these hourly states. Backups on other disks stay. → Bạn sẽ không quay lại được các trạng thái theo giờ này. Bản sao lưu trên ổ đĩa khác vẫn còn.
+Delete → Xóa
+Done (sandbox: nothing was run). → Xong (chế độ thử: không chạy gì).
+The DNS cache was flushed. → Đã xóa bộ nhớ đệm DNS.
+Indexing has started. Search is complete again when it ends. → Đã bắt đầu lập chỉ mục. Tìm kiếm sẽ đầy đủ trở lại khi hoàn tất.
+There are no local snapshots. → Không có ảnh chụp nhanh cục bộ nào.
+{c} deleted. → Đã xóa {}.
+{c} deleted, {n} left. → Đã xóa {}, còn {}.
+The database was rebuilt. → Đã lập lại cơ sở dữ liệu.
+Previews and thumbnails will be drawn again. → Bản xem trước và hình thu nhỏ sẽ được vẽ lại.
+the cache folder is not known → không rõ thư mục bộ nhớ đệm
+Icons are being drawn again. → Các biểu tượng đang được vẽ lại.
+No problems were found. → Không phát hiện sự cố nào.
+Problems were found. Start from Recovery, open Disk Utility and run First Aid → Đã phát hiện sự cố. Hãy khởi động vào chế độ khôi phục, mở Tiện ích ổ đĩa và chạy Sửa nhanh
+Problems were found: {}. Start from Recovery, open Disk Utility and run First Aid → Đã phát hiện sự cố: {}. Hãy khởi động vào chế độ khôi phục, mở Tiện ích ổ đĩa và chạy Sửa nhanh
+The disk could not be checked: {t} → Không kiểm tra được ổ đĩa: {}
+
+# ---- updates
+Apps and their updates → Ứng dụng và bản cập nhật
+Installed → Đã cài
+Available → Khả dụng
+Update → Cập nhật
+Check Again → Kiểm tra lại
+Checking contacts {c} → Khi kiểm tra, Owl sẽ liên hệ {}
+Checking contacts {} → Khi kiểm tra, Owl sẽ liên hệ {}
+Reading which apps can be checked → Đang xem ứng dụng nào kiểm tra được
+No apps to check → Không có ứng dụng để kiểm tra
+Owl can check apps installed with Homebrew and apps that publish their own update feed. App Store apps update in the App Store. → Owl kiểm tra được ứng dụng cài bằng Homebrew và ứng dụng có nguồn cập nhật riêng. Ứng dụng từ App Store được cập nhật trong App Store.
+What is contacted → Những nơi sẽ liên hệ
+Owl looks for app updates only when you ask. If you check now, it contacts {} to ask for the latest version of {c}. Nothing about you or your Mac is sent. → Owl chỉ tìm bản cập nhật ứng dụng khi bạn yêu cầu. Nếu bạn kiểm tra bây giờ, Owl sẽ liên hệ {} để hỏi phiên bản mới nhất của {}. Không thông tin nào về bạn hay máy Mac được gửi đi.
+Owl looks for app updates only when you ask. If you check now, it contacts this server to ask for the latest version of {c}. Nothing about you or your Mac is sent. → Owl chỉ tìm bản cập nhật ứng dụng khi bạn yêu cầu. Nếu bạn kiểm tra bây giờ, Owl sẽ liên hệ máy chủ này để hỏi phiên bản mới nhất của {}. Không thông tin nào về bạn hay máy Mac được gửi đi.
+Owl looks for app updates only when you ask. If you check now, it contacts these servers to ask for the latest version of {c}. Nothing about you or your Mac is sent. → Owl chỉ tìm bản cập nhật ứng dụng khi bạn yêu cầu. Nếu bạn kiểm tra bây giờ, Owl sẽ liên hệ các máy chủ này để hỏi phiên bản mới nhất của {}. Không thông tin nào về bạn hay máy Mac được gửi đi.
+Owl looks for app updates only when you ask. If you check now, it contacts this server to ask for the latest version of {c}. Nothing about you or your Mac is sent. An app's own feed may pass the question on to another address. → Owl chỉ tìm bản cập nhật ứng dụng khi bạn yêu cầu. Nếu bạn kiểm tra bây giờ, Owl sẽ liên hệ máy chủ này để hỏi phiên bản mới nhất của {}. Không thông tin nào về bạn hay máy Mac được gửi đi. Nguồn cập nhật riêng của ứng dụng có thể chuyển câu hỏi sang địa chỉ khác.
+Owl looks for app updates only when you ask. If you check now, it contacts these servers to ask for the latest version of {c}. Nothing about you or your Mac is sent. An app's own feed may pass the question on to another address. → Owl chỉ tìm bản cập nhật ứng dụng khi bạn yêu cầu. Nếu bạn kiểm tra bây giờ, Owl sẽ liên hệ các máy chủ này để hỏi phiên bản mới nhất của {}. Không thông tin nào về bạn hay máy Mac được gửi đi. Nguồn cập nhật riêng của ứng dụng có thể chuyển câu hỏi sang địa chỉ khác.
+An app's own feed may pass the question on to another address. → Nguồn cập nhật riêng của ứng dụng có thể chuyển câu hỏi sang địa chỉ khác.
+Check Now → Kiểm tra ngay
+Check for app updates → Kiểm tra bản cập nhật ứng dụng
+Asking for the latest versions → Đang hỏi phiên bản mới nhất
+Homebrew cask {} → Homebrew cask {}
+Feed at {} → Nguồn tại {}
+Not checked → Chưa kiểm tra
+Up to date → Mới nhất
+Could not be checked: {t} → Không kiểm tra được: {}
+Everything is up to date → Mọi thứ đều là phiên bản mới nhất
+No updates found → Không có bản cập nhật
+{c} available → Có {}
+{c} could not be checked → Không kiểm tra được {}
+Open App to Update → Mở ứng dụng để cập nhật
+Homebrew downloads version {} and replaces the app. → Homebrew sẽ tải phiên bản {} và thay thế ứng dụng.
+Homebrew downloads version {} and replaces the app. Quit {} first. → Homebrew sẽ tải phiên bản {} và thay thế ứng dụng. Hãy thoát {} trước.
+Owl opens {}, which installs version {} with its own updater. → Owl sẽ mở {}, và ứng dụng tự cài phiên bản {} bằng trình cập nhật riêng.
+Update {}? → Cập nhật {}?
+Updating {} → Đang cập nhật {}
+The update did not work → Chưa cập nhật được
+Homebrew is not installed → chưa cài Homebrew
+Homebrew needs your password for this app. Run this in Terminal: brew upgrade --cask {} → Homebrew cần mật khẩu của bạn cho ứng dụng này. Hãy chạy lệnh này trong Terminal: brew upgrade --cask {}
+the address is not a secure web address → địa chỉ không phải là địa chỉ web bảo mật
+Homebrew's answer was not understood → không hiểu được phản hồi của Homebrew
+Homebrew does not keep track of its versions → Homebrew không theo dõi phiên bản của ứng dụng này
+Homebrew no longer offers this app → Homebrew không còn cung cấp ứng dụng này
+the feed lists no version → nguồn cập nhật không ghi phiên bản nào
+{} is running. Quit it first → {} đang chạy. Hãy thoát trước
+{} is now version {}. → {} đã lên phiên bản {}.
+Homebrew finished, but the app is still the same version → Homebrew đã chạy xong nhưng ứng dụng vẫn ở phiên bản cũ
+Homebrew finished, but the app is not where it was → Homebrew đã chạy xong nhưng ứng dụng không còn ở chỗ cũ
+{} is open. Choose Check for Updates in its menu. → {} đang mở. Hãy chọn mục kiểm tra bản cập nhật trong menu của ứng dụng.
+
+# ---- history
+What Owl did → Những gì Owl đã làm
+Delete Protected Copies… → Xóa bản sao được bảo vệ…
+System files Owl removed are kept in a protected folder so you can undo → Tệp hệ thống mà Owl xóa được giữ trong một thư mục được bảo vệ để bạn có thể hoàn tác
+Remove from History… → Xóa khỏi lịch sử…
+Remove this entry from the history? → Xóa mục này khỏi lịch sử?
+You can then no longer undo it with Owl. Files in the Trash stay there. → Sau đó bạn không thể hoàn tác bằng Owl nữa. Tệp trong Thùng rác vẫn ở đó.
+Remove Entry → Xóa mục
+The entry was not removed → Chưa xóa được mục này
+Nothing has been removed yet → Chưa có gì bị xóa
+Everything Owl removes is listed here, and you can put it back while the files still exist. → Mọi thứ Owl xóa đều được liệt kê ở đây, và bạn có thể đưa trở lại khi tệp vẫn còn.
+Erased for good → Đã xóa vĩnh viễn
+{c} can no longer be put back → Không thể đưa trở lại {} nữa
+Can be undone → Có thể hoàn tác
+Turn On Again → Bật lại
+Put Back → Đưa trở lại
+Put Back {c} → Đưa trở lại {}
+They are the system files Owl removed. Afterwards those files cannot be put back. An administrator password is needed. → Đây là các tệp hệ thống Owl đã xóa. Sau khi xóa, những tệp này không thể đưa trở lại. Cần mật khẩu quản trị viên.
+Delete the protected copies for good? → Xóa vĩnh viễn các bản sao được bảo vệ?
+Delete Copies → Xóa bản sao
+The copies were not deleted → Chưa xóa được các bản sao
+{} for opening files or links → {} để mở tệp hoặc liên kết
+Turned off → Đã tắt
+Erased → Đã xóa vĩnh viễn
+Removed → Đã xóa
+Turned on again → Đã bật lại
+Started again → Đã chạy lại
+Put back → Đã đưa trở lại
+Not changed → Không thay đổi
+Kept → Giữ lại
+Not started → Chưa bắt đầu
+{n} turned off → {} đã tắt
+{n} cannot be put back → {} không đưa trở lại được
+{n} erased → {} đã xóa vĩnh viễn
+{n} removed → {} đã xóa
+{n} put back → {} đã đưa trở lại
+{n} not turned off → {} chưa tắt được
+{n} not removed → {} chưa xóa được
+nothing changed → không có gì thay đổi
+interrupted before it was removed → bị gián đoạn trước khi xóa
+interrupted; look for it in the Trash → bị gián đoạn; hãy tìm trong Thùng rác
+interrupted before it was completely erased → bị gián đoạn trước khi xóa hết
+interrupted; not known whether it was done → bị gián đoạn; không rõ đã xong hay chưa
+interrupted; unknown whether it moved to the vault → bị gián đoạn; không rõ đã vào bản sao được bảo vệ hay chưa. Hoàn tác sẽ kiểm tra
+interrupted; unknown whether it is in the Trash → bị gián đoạn; không rõ đã vào Thùng rác hay chưa
+it is locked and has other hard links → mục này bị khóa và còn liên kết cứng khác
+something in it is locked, and only an administrator can unlock it → bên trong có mục bị khóa mà chỉ quản trị viên mới mở được
+the vault does not hold it → không có trong các bản sao được bảo vệ
+the vault no longer holds this operation → bản sao được bảo vệ của thao tác này không còn nữa
+its folder could not be made again: {t} → không tạo lại được thư mục chứa: {}
+
+# ---- why something stays or fails
+the disk itself cannot be removed → không thể xóa chính ổ đĩa
+macOS does not let Owl read it → macOS không cho Owl đọc
+it no longer exists → không còn tồn tại
+a disk is mounted there → có ổ đĩa đang gắn ở đó
+macOS protects it (System Integrity Protection) → được macOS bảo vệ (Bảo vệ tính toàn vẹn hệ thống)
+its name is not valid text → tên không phải văn bản hợp lệ
+its path is not valid → đường dẫn không hợp lệ
+its path contains '..' → đường dẫn có chứa '..'
+it does not belong to Owl → không thuộc về Owl
+it belongs to Owl → thuộc về Owl
+you excluded it in Settings → bạn đã loại trừ trong Cài đặt
+it is outside this Mac's startup disk → nằm ngoài ổ đĩa khởi động của máy này
+it is part of {} → là một phần của {}
+Owl does not remove apps from this place → Owl không xóa ứng dụng ở nơi này
+it belongs to another user → thuộc về người dùng khác
+many apps keep files there → nhiều ứng dụng lưu tệp ở đó
+it is a system folder → là thư mục hệ thống
+it is part of macOS → là một phần của macOS
+it belongs to macOS → thuộc về macOS
+it may hold password manager data → có thể chứa dữ liệu của trình quản lý mật khẩu
+other software keeps files there too → phần mềm khác cũng lưu tệp ở đó
+it is outside the places this action may touch → nằm ngoài những nơi thao tác này được phép động đến
+it is a disk → là một ổ đĩa
+it is managed by macOS → do macOS quản lý
+it is your home folder → là thư mục Nhà của bạn
+it is already in the Trash → đã ở trong Thùng rác
+it is not in the Trash → không nằm trong Thùng rác
+it holds your own settings → chứa cài đặt của riêng bạn
+it is synced with iCloud, so removing it here removes it everywhere → được đồng bộ với iCloud nên xóa ở đây là xóa ở mọi nơi
+it is synced with a cloud service, so removing it here removes it everywhere → được đồng bộ với dịch vụ đám mây nên xóa ở đây là xóa ở mọi nơi
+it may hold credentials or your own settings → có thể chứa thông tin đăng nhập hoặc cài đặt của riêng bạn
+it holds your passwords → chứa mật khẩu của bạn
+it holds your personal data → chứa dữ liệu cá nhân của bạn
+its disk is not known → không rõ ổ đĩa chứa mục này
+its disk has no Trash; use Erase instead → ổ đĩa chứa mục này không có Thùng rác; hãy dùng Xóa vĩnh viễn
+macOS blocked it. Allow Owl in System Settings > Privacy & Security > App Management → macOS đã chặn. Hãy cho phép Owl trong Cài đặt hệ thống > Quyền riêng tư & Bảo mật > Quản lý ứng dụng
+macOS does not permit it → macOS không cho phép
+macOS only allows this with Full Disk Access → macOS chỉ cho phép khi có Quyền truy cập đầy đủ vào ổ đĩa
+you do not have permission → bạn không có quyền
+the disk is full → ổ đĩa đã đầy
+the disk is read-only → ổ đĩa chỉ cho phép đọc
+Owl is already removing something. Try again when it is done → Owl đang xóa mục khác. Hãy thử lại khi xong
+Owl is already changing something. Try again when it is done → Owl đang thực hiện thay đổi khác. Hãy thử lại khi xong
+the history could not be written ({}), so undo would be impossible → không ghi được lịch sử ({}) nên sẽ không thể hoàn tác
+skipped, because the app itself could not be removed → bỏ qua vì không xóa được chính ứng dụng
+cancelled before this step → đã hủy trước bước này
+no such operation in the history → không có thao tác này trong lịch sử
+there is no such operation → không có thao tác này
+it was erased for good → đã bị xóa vĩnh viễn
+nothing is left to put back → không còn gì để đưa trở lại
+it is no longer in the Trash → không còn trong Thùng rác
+Check these → Cần xem lại
+Something changed while it was in the Trash. → Có thứ đã thay đổi khi nằm trong Thùng rác.
+Owl could not check whether it changed in the Trash → Owl không kiểm tra được mục này có thay đổi khi ở trong Thùng rác hay không
+{t} and {c} changed in the Trash → {} và {} đã thay đổi khi ở trong Thùng rác
+{t} changed in the Trash → {} đã thay đổi khi ở trong Thùng rác
+{c} deleted or replaced in the Trash → {} đã bị xóa hoặc thay thế khi ở trong Thùng rác
+something new is in its place, so it stays in the Trash → chỗ cũ đã có mục mới nên mục này ở lại Thùng rác
+it still has protected copies of system files. Delete those first → vẫn còn bản sao được bảo vệ của tệp hệ thống. Hãy xóa chúng trước
+{t}; nothing else is in this folder → {}; thư mục này không còn gì khác
+not a dictionary → dữ liệu tùy chọn không đúng định dạng
+could not build the preference → không tạo được tùy chọn
+macOS did not save the preference → macOS không lưu được tùy chọn
+the file changed since the scan, scan again → tệp đã thay đổi sau khi quét, hãy quét lại
+it changed since the scan, scan again → đã thay đổi sau khi quét, hãy quét lại
+the app is not back in its place → ứng dụng chưa trở lại chỗ cũ
+macOS does not let anyone restore privacy permissions; the app will ask again → macOS không cho khôi phục quyền riêng tư; ứng dụng sẽ hỏi lại
+the keychain item was deleted for good → mục chuỗi khóa đã bị xóa vĩnh viễn
+Owl only edits shell profiles → Owl chỉ sửa tệp cấu hình shell
+a folder in its path is a link to somewhere else → một thư mục trên đường dẫn là liên kết đến nơi khác
+not a removable path → không phải đường dẫn có thể xóa
+its path is spelled differently on disk → đường dẫn trên ổ đĩa được viết khác
+its name is spelled differently on disk → tên trên ổ đĩa được viết khác
+another volume is mounted inside → có ổ đĩa khác đang gắn bên trong
+no parent folder → không có thư mục cha
+no name → không có tên
+it contains {t}: {} → có chứa {}: {}
+{t}. It contains {t}: {} → {}. Có chứa {}: {}
+a Git repository → một kho Git
+the tool reported no reason → công cụ không cho biết lý do
+{} did not finish in {n} seconds → {} không hoàn tất trong {} giây
+
+# ---- administrator
+the administrator password was not entered → chưa nhập mật khẩu quản trị viên
+owl-helper is missing from the app. Reinstall Owl → ứng dụng thiếu owl-helper. Hãy cài lại Owl
+the helper is a different version. Reinstall Owl → trình trợ giúp khác phiên bản. Hãy cài lại Owl
+the administrator helper did not start: {} → trình trợ giúp quản trị viên không khởi động được: {}
+no connection to the helper → không kết nối được với trình trợ giúp
+macOS refused the request ({}) → macOS đã từ chối yêu cầu ({})
+the helper stopped → trình trợ giúp đã dừng
+the helper gave no answer → trình trợ giúp không phản hồi
+Owl needs an administrator to remove {c} that belong to the system or all users. → Owl cần quyền quản trị viên để xóa {} thuộc về hệ thống hoặc mọi người dùng.
+Owl needs an administrator to put back items that belong to the system or all users. → Owl cần quyền quản trị viên để đưa trở lại các mục thuộc về hệ thống hoặc mọi người dùng.
+Owl needs an administrator to delete its protected copies. → Owl cần quyền quản trị viên để xóa các bản sao được bảo vệ.
+Owl needs an administrator to turn on {}. → Owl cần quyền quản trị viên để bật {}.
+Owl needs an administrator to flush the DNS cache. → Owl cần quyền quản trị viên để xóa bộ nhớ đệm DNS.
+Owl needs an administrator to rebuild the Spotlight index. → Owl cần quyền quản trị viên để lập lại chỉ mục Spotlight.
+Owl needs an administrator to delete local snapshots. → Owl cần quyền quản trị viên để xóa ảnh chụp nhanh cục bộ.
+
+# ---- menu bar
+Show Processes → Hiển thị quá trình
+Clean… → Dọn dẹp…
+Open Owl → Mở Owl
+
+# ---- menus and the app itself
+Quick Look → Xem nhanh
+Show in Finder → Hiển thị trong Finder
+Copy Path → Sao chép đường dẫn
+Always Keep This → Luôn giữ mục này
+The setting was not saved → Chưa lưu được cài đặt
+The language changes the next time Owl opens → Ngôn ngữ sẽ thay đổi khi mở lại Owl
+Owl is still removing or putting back files. → Owl vẫn đang xóa hoặc đưa tệp trở lại.
+Only apps can be dropped here → Chỉ thả được ứng dụng vào đây
+Drop an app to see everything that belongs to it. → Thả một ứng dụng để xem mọi thứ thuộc về nó.
+Owl is still working → Owl vẫn đang làm việc
+Cancel the task or wait until it is finished, then quit. → Hãy hủy tác vụ hoặc chờ đến khi xong rồi thoát.
+"{t}" was interrupted → "{}" đã bị gián đoạn
+Show History → Hiển thị Lịch sử
+Services → Dịch vụ
+About Owl → Giới thiệu về Owl
+Settings… → Cài đặt…
+Hide Owl → Ẩn Owl
+Hide Others → Ẩn mục khác
+Show All → Hiển thị tất cả
+Quit Owl → Thoát Owl
+Uninstall App… → Gỡ cài đặt ứng dụng…
+Choose an app to see everything that belongs to it. → Chọn một ứng dụng để xem mọi thứ thuộc về nó.
+Close Window → Đóng cửa sổ
+Edit → Sửa
+Redo → Làm lại
+Cut → Cắt
+Copy → Sao chép
+Paste → Dán
+Select All → Chọn tất cả
+Find… → Tìm…
+View → Xem
+Show or Hide Sidebar → Hiển thị hoặc ẩn thanh bên
+Enter Full Screen → Chuyển sang Toàn màn hình
+Window → Cửa sổ
+Minimize → Thu nhỏ
+Zoom → Thu phóng
+Bring All to Front → Đưa tất cả lên phía trước
+Help → Trợ giúp
+How Owl Keeps Your Files Safe → Owl giữ an toàn cho tệp của bạn như thế nào
+
+# ---- settings
+General → Cài đặt chung
+Menu Bar → Thanh menu
+Alerts → Cảnh báo
+Exclusions → Loại trừ
+Owl → Owl
+Open Owl at login → Mở Owl khi đăng nhập
+Only the menu bar items appear, not the window. → Chỉ hiện các mục trên thanh menu, không mở cửa sổ.
+The login item was not changed → Chưa thay đổi được mục đăng nhập
+{t}. You can also add Owl in System Settings > General > Login Items. → {}. Bạn cũng có thể thêm Owl trong Cài đặt hệ thống > Cài đặt chung > Mục đăng nhập.
+Appearance → Giao diện
+Same as macOS → Theo macOS
+Light → Sáng
+Dark → Tối
+Language → Ngôn ngữ
+Follow new files → Theo dõi tệp mới
+Install Trace notes which app creates which file, for a more complete uninstall later. → Theo dõi cài đặt ghi lại ứng dụng nào tạo tệp nào để sau này gỡ cài đặt triệt để hơn.
+Privacy Settings… → Cài đặt quyền riêng tư…
+Allow… → Cho phép…
+Allowed. Owl can check everything. → Đã cho phép. Owl kiểm tra được mọi nơi.
+Not allowed. Owl works, but cannot look into other apps' containers, Mail or the Trash. → Chưa cho phép. Owl vẫn hoạt động nhưng không xem được côngtenơ của ứng dụng khác, Mail hay Thùng rác.
+{n} seconds → {} giây
+Update every → Cập nhật mỗi
+Owl can notify you while it is open. All alerts are off until you switch them on. → Owl có thể thông báo cho bạn khi đang mở. Mọi cảnh báo đều tắt cho đến khi bạn bật.
+Notifications are off for Owl → Thông báo của Owl đang tắt
+Allow them in System Settings > Notifications to see alerts. → Hãy cho phép trong Cài đặt hệ thống > Thông báo để thấy cảnh báo.
+CPU use stays above → Mức sử dụng CPU luôn trên
+Memory use rises above → Mức sử dụng bộ nhớ vượt quá
+Free disk space falls below → Dung lượng ổ đĩa trống xuống dưới
+CPU temperature rises above → Nhiệt độ CPU vượt quá
+Battery falls below → Pin xuống dưới
+CPU use has been above {s} for a minute. → Mức sử dụng CPU đã trên {} suốt một phút.
+Memory use is {s}. → Mức sử dụng bộ nhớ là {}.
+{s} is available on {}. → Còn {} khả dụng trên {}.
+The CPU is at {s}. → CPU đang ở {}.
+The battery is at {s}. → Pin còn {}.
+Owl never removes these files and folders, or anything inside them. → Owl không bao giờ xóa các tệp và thư mục này, cũng như mọi thứ bên trong.
+Kept files and folders → Tệp và thư mục được giữ lại
+Nothing is excluded → Chưa loại trừ gì
+Add what Owl must never touch, or use Always Keep This in any list → Thêm những gì Owl không được động đến, hoặc dùng Luôn giữ mục này trong bất kỳ danh sách nào
+Choose files or folders Owl must never remove. → Chọn tệp hoặc thư mục mà Owl không bao giờ được xóa.
+Remove from List → Xóa khỏi danh sách
+Removes Owl, its settings, its history, its login item, its protected copies and its privacy permissions, then tells you the result. → Xóa Owl cùng cài đặt, lịch sử, mục đăng nhập, các bản sao được bảo vệ và quyền riêng tư của Owl, rồi báo kết quả cho bạn.
+Uninstall Owl… → Gỡ cài đặt Owl…
+Uninstall Owl → Gỡ cài đặt Owl
+Owl {} → Owl {}
+This removes: → Những mục sẽ bị xóa:
+• the protected copies of system files (needs an administrator) → • các bản sao được bảo vệ của tệp hệ thống (cần quyền quản trị viên)
+{c} can still be undone. That will no longer be possible. Files already in the Trash stay there. → Vẫn còn {} có thể hoàn tác. Sau khi gỡ sẽ không hoàn tác được nữa. Tệp đã ở trong Thùng rác vẫn ở đó.
+Uninstall Owl? → Gỡ cài đặt Owl?
+Owl is gone → Đã gỡ Owl
+Nothing of it is left on this Mac. It closes now. → Không còn gì của Owl trên máy Mac này. Ứng dụng sẽ đóng ngay bây giờ.
+Owl could not check these places, so something may be left there: → Owl không kiểm tra được những nơi này nên có thể vẫn còn sót:
+{c} left → Còn {}
+Owl was not removed → Chưa gỡ được Owl
+Owl is still open. Quit it first → Owl vẫn đang mở. Hãy thoát trước
+Move it to the Trash in Finder → Hãy chuyển vào Thùng rác trong Finder
+macOS created it again → macOS đã tạo lại mục này
+the vault could not be deleted → không xóa được các bản sao được bảo vệ
+Run owl self-uninstall again → Hãy gỡ cài đặt Owl lần nữa
+
+# ---- new versions of Owl
+Check for Updates… → Kiểm tra bản cập nhật…
+Look for new versions → Tìm phiên bản mới
+Owl asks for its latest version. Nothing about you or your Mac is sent. → Owl hỏi phiên bản mới nhất của chính nó. Không thông tin nào về bạn hay máy Mac được gửi đi.
+Never → Không bao giờ
+Every Day → Hằng ngày
+Every Week → Hằng tuần
+Every Month → Hằng tháng
+Time of day → Giờ kiểm tra
+Any Time → Bất kỳ lúc nào
+If the Mac is off or asleep then, Owl looks as soon as it can. → Nếu lúc đó máy Mac đang tắt hoặc ngủ, Owl sẽ kiểm tra ngay khi có thể.
+Install new versions automatically → Tự động cài phiên bản mới
+Owl does this while none of its windows is open, or when you quit it. → Owl cài khi không có cửa sổ nào của Owl đang mở, hoặc khi bạn thoát Owl.
+Update… → Cập nhật…
+Update to Owl {} → Cập nhật lên Owl {}
+Owl {} is available → Đã có Owl {}
+It needs macOS {} or later. → Phiên bản này cần macOS {} trở lên.
+Owl is up to date → Owl đang ở phiên bản mới nhất
+Owl {} is the latest version. → Owl {} là phiên bản mới nhất.
+Owl could not look for a new version → Owl không kiểm tra được phiên bản mới
+You have Owl {}. The new version is {s} and comes from {}. Owl checks its signature, replaces this copy and opens again. → Bạn đang dùng Owl {}. Phiên bản mới có dung lượng {}, tải từ {}. Owl kiểm tra chữ ký, thay bản này rồi tự mở lại.
+Afterwards you have to allow Full Disk Access again, since macOS takes each version for a different app. → Sau đó bạn cần cấp lại Quyền truy cập đầy đủ vào ổ đĩa, vì macOS coi mỗi phiên bản là một ứng dụng khác.
+Update and Restart → Cập nhật và mở lại
+Skip This Version → Bỏ qua phiên bản này
+Owl was not updated → Chưa cập nhật được Owl
+The new version is in place. Quit Owl and open it again. → Phiên bản mới đã được cài. Hãy thoát Owl rồi mở lại.
+Wait until it is finished, then try again. → Hãy đợi đến khi hoàn tất rồi thử lại.
+Downloading the new version → Đang tải phiên bản mới
+Installing the new version → Đang cài phiên bản mới
+Owl {} is installed when you quit Owl. → Owl {} sẽ được cài khi bạn thoát Owl.
+Owl has not looked for a new version yet. → Owl chưa kiểm tra phiên bản mới lần nào.
+Last checked: {} → Kiểm tra lần cuối: {}
+Next check: {} → Lần kiểm tra tới: {}
+Owl looks only when you ask. → Owl chỉ kiểm tra khi bạn yêu cầu.
+Look for new versions of Owl? → Tự tìm phiên bản mới của Owl?
+Once a week, Owl would ask {} for its latest version. Nothing about you or your Mac is sent. You can choose another time, or let Owl install new versions by itself, in Settings > Owl. → Mỗi tuần một lần, Owl sẽ hỏi {} về phiên bản mới nhất. Không thông tin nào về bạn hay máy Mac được gửi đi. Bạn có thể chọn lịch khác hoặc để Owl tự cài phiên bản mới trong Cài đặt > Owl.
+Owl was updated to {} → Owl đã được cập nhật lên {}
+Everything you set up is as it was. → Mọi thiết lập của bạn vẫn như cũ.
+macOS takes this version of Owl for a different app, one last time. If you had allowed Full Disk Access, remove Owl from that list and add it again. After that, updates keep it. → macOS coi phiên bản này của Owl là một ứng dụng khác, lần này là lần cuối. Nếu trước đây bạn đã cấp Quyền truy cập đầy đủ vào ổ đĩa, hãy xóa Owl khỏi danh sách đó rồi thêm lại. Sau đó, các bản cập nhật sẽ giữ nguyên quyền này.
+This build of Owl cannot update itself → Bản dựng Owl này không thể tự cập nhật
+The server's answer was not understood → Không hiểu được câu trả lời của máy chủ
+The signature of the new version is not right, so Owl does not use it → Chữ ký của phiên bản mới không đúng nên Owl không dùng bản này
+The download is not the version its author signed. Try again later → Tệp tải về không phải phiên bản đã được tác giả ký. Hãy thử lại sau
+This works only in the Owl app → Chỉ dùng được trong ứng dụng Owl
+This copy was built from its source folder. Build it again there → Bản này được dựng từ thư mục mã nguồn. Hãy dựng lại tại đó
+Drag Owl to the Applications folder first and open it there → Hãy kéo Owl vào thư mục Ứng dụng trước rồi mở từ đó
+Your account may not change {}. Ask an administrator to install the new version → Tài khoản của bạn không được phép thay đổi {}. Hãy nhờ quản trị viên cài phiên bản mới
+Owl is removing or putting back something. Try again when it is done → Owl đang xóa hoặc đưa trở lại tệp. Hãy thử lại khi xong
+The download holds another app or version → Tệp tải về chứa ứng dụng hoặc phiên bản khác
+The new version is damaged: {} → Phiên bản mới bị hỏng: {}
+The new version does not start on this Mac → Phiên bản mới không chạy được trên máy Mac này
+
+# ---- welcome and safety
+Welcome to Owl → Chào mừng bạn đến với Owl
+Owl removes apps and files you no longer need, and shows what your Mac is doing. → Owl gỡ những ứng dụng và tệp bạn không còn cần, và cho bạn biết máy Mac đang làm gì.
+Uninstall completely → Gỡ cài đặt triệt để
+Owl finds everything an app left on your Mac, removes it, and then checks that nothing remains. → Owl tìm mọi thứ một ứng dụng để lại trên máy Mac, xóa đi, rồi kiểm tra để chắc chắn không còn gì.
+You can go back → Bạn luôn quay lại được
+What you remove goes to the Trash. History puts it back exactly as it was. → Những gì bạn xóa được chuyển vào Thùng rác. Lịch sử sẽ đưa chúng trở lại đúng như cũ.
+Full Disk Access, if you like → Quyền truy cập đầy đủ vào ổ đĩa, nếu bạn muốn
+macOS hides other apps' data, Mail and the Trash from Owl until you allow it. Owl works without it and tells you what it could not check. → macOS không cho Owl xem dữ liệu của ứng dụng khác, Mail và Thùng rác cho đến khi bạn cho phép. Không có quyền này Owl vẫn hoạt động và cho bạn biết nơi nào chưa kiểm tra được.
+Full Disk Access is allowed. → Đã có Quyền truy cập đầy đủ vào ổ đĩa.
+Full Disk Access is not allowed yet. macOS applies it the next time Owl opens. → Chưa có Quyền truy cập đầy đủ vào ổ đĩa. macOS áp dụng quyền này khi mở lại Owl.
+Show Owl in Finder → Hiển thị Owl trong Finder
+Open Privacy Settings… → Mở cài đặt quyền riêng tư…
+Open Privacy Settings → Mở cài đặt quyền riêng tư
+Go to Full Disk Access in the list. → Chọn Quyền truy cập đầy đủ vào ổ đĩa trong danh sách.
+Switch Owl on → Bật Owl
+If Owl is not listed, choose + or drag Owl from the Finder into the list. → Nếu chưa thấy Owl, hãy bấm + hoặc kéo Owl từ Finder vào danh sách.
+Open Owl again → Mở lại Owl
+macOS applies the change the next time Owl starts. → macOS áp dụng thay đổi khi Owl khởi động lại.
+Allow Full Disk Access → Cấp Quyền truy cập đầy đủ vào ổ đĩa
+macOS hides other apps' containers, Mail, Safari and the Trash from Owl. With access it can search and check these places too. Without it everything else works, and Owl names each place it could not check. → macOS không cho Owl xem côngtenơ của ứng dụng khác, Mail, Safari và Thùng rác. Khi có quyền, Owl tìm và kiểm tra được cả những nơi này. Không có quyền thì mọi thứ khác vẫn hoạt động, và Owl nêu rõ từng nơi chưa kiểm tra được.
+How Owl keeps your files safe → Owl giữ an toàn cho tệp của bạn như thế nào
+Every removal passes the same checks, and is written down before it happens. → Mỗi lần xóa đều qua cùng các bước kiểm tra và được ghi lại trước khi thực hiện.
+Only known places → Chỉ ở những nơi đã biết
+Owl removes files only from a fixed list of places. macOS, other users, passwords, cloud folders and photo libraries are off limits. → Owl chỉ xóa tệp ở một danh sách nơi cố định. macOS, người dùng khác, mật khẩu, thư mục đám mây và thư viện ảnh luôn được chừa ra.
+Shared files stay → Tệp dùng chung được giữ lại
+What another installed app also uses is kept, and Owl says which app that is. → Những gì ứng dụng khác cũng dùng sẽ được giữ lại, và Owl nói rõ đó là ứng dụng nào.
+Files go to the Trash, system files to a protected folder. Only Erase deletes at once, and it always asks. → Tệp được chuyển vào Thùng rác, tệp hệ thống vào một thư mục được bảo vệ. Chỉ Xóa vĩnh viễn mới xóa ngay, và luôn hỏi trước.
+When unsure, Owl keeps it → Khi không chắc, Owl giữ lại
+Weak evidence is shown but never selected for you. → Những gì chưa đủ chắc chắn vẫn được hiện ra nhưng không bao giờ được chọn sẵn.
+This action is unavailable in the sandbox → Không thể thực hiện thao tác này trong môi trường thử nghiệm
+This profile may be shared with another user or file → Hồ sơ này có thể được dùng chung với người dùng hoặc tệp khác
+The history refers to a path outside this Mac → Lịch sử chứa đường dẫn nằm ngoài máy Mac này
+Check interrupted operations and reveal partially erased files? Review the results in History. → Kiểm tra thao tác bị gián đoạn và hiện các tệp đã xóa dở? Xem kết quả trong Lịch sử.
+Check History → Kiểm tra lịch sử
+its name on disk could not be verified → không xác minh được tên trên ổ đĩa
+Owl could not inspect everything inside. Check access and scan again → Owl không kiểm tra được toàn bộ nội dung. Hãy kiểm tra quyền truy cập và quét lại
+It needs an administrator. Owl uses that only for apps and caches → Cần quyền quản trị. Owl chỉ dùng quyền này cho ứng dụng và bộ nhớ đệm
+its file stayed, so it was left as it was → tệp của mục này vẫn còn nên mục được giữ như cũ
+its file stayed, and it could not be started again: {} → tệp của mục này vẫn còn nhưng không khởi động lại được: {}
+Owl settings are missing. Restore settings.json and try again → Thiếu cài đặt Owl. Hãy khôi phục settings.json và thử lại
+Owl settings are damaged. Restore settings.json and try again → Cài đặt Owl bị hỏng. Hãy khôi phục settings.json và thử lại
+Cannot read Owl settings: {0} → Không đọc được cài đặt Owl: {0}
+The file may be shared or linked → Tệp có thể được dùng chung hoặc có liên kết
+Owl cannot verify ownership or write access → Owl không xác minh được chủ sở hữu hoặc quyền ghi
+No file name → Không có tên tệp
+Missing file attributes → Thiếu thuộc tính tệp
+the tree includes unavailable or protected data → thư mục chứa dữ liệu không khả dụng hoặc được bảo vệ
+Owl cannot verify ownership on this disk → Owl không xác minh được quyền sở hữu trên ổ đĩa này
+it is your home folder or contains it → đây là thư mục Nhà của bạn hoặc chứa thư mục đó
+Owl cannot verify this user's temporary folder → Owl không xác minh được thư mục tạm của người dùng này
+Owl could not verify whether this folder syncs with iCloud → Owl không xác minh được thư mục này có đồng bộ với iCloud hay không
+The recording was not discarded → Bản ghi chưa bị hủy
+The record was kept → Bản ghi đã được giữ lại
+Unknown → Chưa rõ
+macOS confirmed the reset, but lets no app read the list to check it → macOS đã xác nhận đặt lại, nhưng không cho ứng dụng nào đọc danh sách để kiểm tra
+System Settings > Privacy & Security shows what is allowed → Xem những gì được phép trong Cài đặt hệ thống > Quyền riêng tư & Bảo mật
+They were not reset, and macOS lets no app read the list → Chưa được đặt lại, và macOS không cho ứng dụng nào đọc danh sách
+Only the root account can read this folder → Chỉ tài khoản root đọc được thư mục này
+Full Disk Access does not help here; check as administrator if needed → Quyền truy cập đầy đủ vào ổ đĩa không giúp được ở đây; nếu cần hãy kiểm tra bằng quyền quản trị
+@program → chương trình
+@startup item → mục khởi động
+@change → thay đổi
+@more item → mục nữa
+Optimize → Tối ưu
+Optimize {c} → Tối ưu {}
+Checking this Mac → Đang kiểm tra máy Mac này
+Watching what the Mac is doing → Đang theo dõi máy Mac hoạt động
+Optimizing → Đang tối ưu
+Turning off {} → Đang tắt {}
+Stopped before everything was done → Đã dừng khi chưa làm xong tất cả
+The check was stopped → Đã dừng kiểm tra
+Checking takes about ten seconds and changes nothing. → Kiểm tra mất khoảng mười giây và không thay đổi gì.
+In good order → Đang ổn
+Owl does not empty memory or clear caches as a routine: macOS and your apps would only fill them again, and be slower meanwhile. → Owl không giải phóng bộ nhớ hay xóa bộ nhớ đệm định kỳ: macOS và ứng dụng sẽ phải nạp lại từ đầu, và chậm hơn trong lúc đó.
+Measured for 10 seconds. Nothing leaves this Mac. → Đo trong 10 giây. Không dữ liệu nào rời khỏi máy Mac này.
+There is nothing to do, and Owl leaves alone what works. If this Mac is slow only now and then, check again at that moment. → Không cần làm gì, và cái gì đang chạy tốt thì Owl để yên. Nếu máy chỉ thỉnh thoảng mới chậm, hãy kiểm tra lại đúng lúc đó.
+What you feel most comes first. Tick what you want done; nothing happens before you click Optimize. → Điều ảnh hưởng nhiều nhất nằm trên cùng. Hãy chọn những gì bạn muốn làm; chưa có gì thay đổi cho tới khi bạn bấm Tối ưu.
+Something makes this Mac slow or unstable → Có thứ đang làm máy Mac này chậm hoặc kém ổn định
+Some things could run better → Có vài điểm có thể chạy tốt hơn
+Owl found nothing that slows this Mac down → Owl không thấy gì làm chậm máy Mac này
+{c} done → Đã thực hiện {}
+Memory in use: {s} before, {s} now → Bộ nhớ đang dùng: trước {}, giờ {}
+Fast cores: {s} busy before, {s} now → Lõi nhanh: trước bận {}, giờ {}
+Quit {} → Thoát {}
+Remove {} → Xóa {}
+{s} of one core → {} của một lõi
+Memory is short, so apps wait for the disk → Thiếu bộ nhớ nên ứng dụng phải chờ ổ đĩa
+Memory is getting short → Bộ nhớ sắp thiếu
+Enough: {s} of {s} in use, no pressure → Đủ dùng: đang dùng {} trên {}, không bị áp lực
+{s} of {s} in use, {s} moved to the disk → Đang dùng {} trên {}, {} đã chuyển ra ổ đĩa
+{s} between memory and disk → {} qua lại giữa bộ nhớ và ổ đĩa
+ran out once in the last {c} → Hết bộ nhớ một lần trong {} qua
+ran out {n} times in the last {c} → Hết bộ nhớ {} lần trong {} qua
+Quit apps you do not need now. This Mac has also been on for more than a week; a restart empties what has piled up. → Hãy thoát những ứng dụng chưa cần dùng. Máy cũng đã chạy liên tục hơn một tuần; khởi động lại sẽ dọn những gì tích tụ.
+Quit apps you do not need now. Browsers give memory back when you close tabs. → Hãy thoát những ứng dụng chưa cần dùng. Trình duyệt sẽ trả lại bộ nhớ khi bạn đóng bớt thẻ.
+{} keeps the processor busy → {} đang chiếm bộ xử lý
+{c} keep the processor busy → {} đang chiếm bộ xử lý
+{n} of {n} fast cores, measured for 10 seconds → Chiếm {} trên {} lõi nhanh, đo trong 10 giây
+Fast cores {s} busy → Lõi nhanh bận {}
+Fine while it works on something for you, such as a video or a build. If not, it is stuck: quit it and open it again. → Bình thường nếu nó đang làm việc cho bạn, như xuất video hay biên dịch. Nếu không thì nó đã bị kẹt: hãy thoát rồi mở lại.
+Drawing windows takes a lot of work → Việc vẽ cửa sổ đang tốn nhiều sức
+WindowServer uses {s} of one core → WindowServer dùng {} của một lõi
+Close windows you do not need. Reduce Transparency in the display settings for accessibility makes every window cheaper to draw. → Hãy đóng những cửa sổ không cần. Bật Giảm độ trong suốt trong phần Trợ năng > Màn hình giúp mọi cửa sổ nhẹ hơn.
+Open Settings → Mở Cài đặt
+macOS is working in the background → macOS đang làm việc trong nền
+Normal after a restart, an update or many new files. Leave the Mac on and plugged in, and it ends by itself. Stopping it only makes it start again. → Bình thường sau khi khởi động lại, cập nhật hoặc có nhiều tệp mới. Cứ để máy bật và cắm sạc, việc này sẽ tự xong. Nếu dừng ngang, nó sẽ phải làm lại.
+{c} made for Intel Macs → {} dành cho máy Mac Intel
+macOS has to translate it while it runs. A version for Apple silicon is faster and uses less energy; look for one on the developer's website. → macOS phải dịch ứng dụng trong lúc chạy. Bản dành cho Apple silicon nhanh hơn và ít tốn pin hơn; hãy tìm trên trang web của nhà phát triển.
+Processor → Bộ xử lý
+No app holds it up. Fast cores {s} busy, all cores {s} → Không ứng dụng nào chiếm dụng. Lõi nhanh bận {}, toàn bộ {}
+This Mac is hot, so macOS slows it down → Máy đang nóng nên macOS giảm tốc độ
+macOS reports the highest heat level → macOS báo mức nhiệt cao nhất
+macOS reports a high heat level → macOS báo mức nhiệt cao
+Put it on a hard surface, keep the vents free and out of the sun. Quitting what works hardest cools it soonest. → Hãy đặt máy trên mặt phẳng cứng, để thoáng khe tản nhiệt và tránh nắng. Thoát ứng dụng nặng nhất là cách làm mát nhanh nhất.
+Heat → Nhiệt
+Not slowed down by heat → Không bị chậm vì nóng
+Low Power Mode is on → Đang bật Chế độ nguồn điện thấp
+macOS runs the processor slower to save energy → macOS cho bộ xử lý chạy chậm lại để tiết kiệm pin
+Good for a long day on battery. For full speed, turn it off or allow it only on battery. → Hữu ích khi dùng pin cả ngày. Muốn máy chạy hết tốc độ, hãy tắt hoặc chỉ bật khi dùng pin.
+{s} free now → {} trống ngay lúc này
+The startup disk is almost full → Ổ đĩa khởi động gần đầy
+The startup disk is filling up → Ổ đĩa khởi động đang đầy dần
+macOS needs room for memory it moves to the disk and for updates, and the SSD writes slower when full. Keep at least {s} available. → macOS cần chỗ để chuyển bớt bộ nhớ ra ổ đĩa và để cập nhật, còn SSD thì ghi chậm hơn khi đầy. Hãy giữ trống ít nhất {}.
+Clean Up → Dọn dẹp
+Most of the available space is not free yet → Phần lớn dung lượng khả dụng chưa thực sự trống
+macOS still has to delete snapshots and caches to make this room, and that can take a while or fail. If a copy or an update says the disk is full, delete the local snapshots. → macOS còn phải xóa ảnh chụp nhanh và bộ nhớ đệm mới có chỗ này, việc đó có thể mất thời gian hoặc không thành công. Nếu khi sao chép hay cập nhật máy báo đầy ổ đĩa, hãy xóa các ảnh chụp nhanh cục bộ.
+Show Maintenance → Xem Bảo trì
+{s} available, more than the {s} Owl recommends → Còn trống {}, nhiều hơn mức {} Owl khuyên giữ
+{c} without a program → {} không còn chương trình
+What they start is not on this Mac, mostly because the app was deleted → Chương trình chúng khởi động không có trên máy, thường là vì ứng dụng đã bị xóa
+macOS tries to start them in vain, some of them again and again. You can undo removing them in History. → macOS vẫn cố khởi động chúng vô ích, có mục lặp đi lặp lại. Nếu xóa, bạn có thể hoàn tác trong Lịch sử.
+{c} start by themselves → {} tự khởi động
+They use {s} of memory now → Đang dùng {} bộ nhớ
+A new Mac has none of these → Máy Mac mới không có mục nào như vậy
+Turn off what you do not need all the time; the app still works when you open it. Keep what protects the Mac, syncs files or drives a device. → Hãy tắt những gì bạn không cần chạy thường trực; ứng dụng vẫn hoạt động khi bạn mở. Nên giữ những mục bảo vệ máy, đồng bộ tệp hoặc điều khiển thiết bị.
+Show Startup → Xem Khởi động
+Nothing of other developers starts by itself → Không có gì của nhà phát triển khác tự khởi động
+Only {c} in the startup list → Chỉ {} tự khởi động
+macOS crashed and restarted → macOS bị sập và khởi động lại
+once in the last {c} → Một lần trong {} qua
+{n} times in the last {c} → {} lần trong {} qua
+Last on {} → Gần nhất {}
+Mostly a driver, an accessory or damaged files. Check the startup disk, update macOS, and leave out accessories you added lately to see if it stops. → Thường do trình điều khiển, phụ kiện hoặc tệp bị hỏng. Hãy kiểm tra ổ đĩa khởi động, cập nhật macOS và thử rút các phụ kiện mới thêm gần đây.
+{} keeps crashing → {} liên tục bị sập
+{} keeps freezing → {} liên tục bị treo
+{} often uses too much of the processor → {} thường xuyên chiếm quá nhiều bộ xử lý
+macOS recorded it once in the last {c} → macOS ghi nhận một lần trong {} qua
+macOS recorded it {n} times in the last {c} → macOS ghi nhận {} lần trong {} qua
+It is part of macOS. Install the latest macOS update; if it goes on, restart the Mac. → Đây là một phần của macOS. Hãy cài bản cập nhật macOS mới nhất; nếu vẫn còn, hãy khởi động lại máy.
+Update it first. If that does not help, reset or uninstall it in Uninstaller. → Trước hết hãy cập nhật ứng dụng. Nếu không đỡ, hãy đặt lại hoặc gỡ nó trong Gỡ cài đặt.
+Check for Updates → Kiểm tra cập nhật
+Stability → Độ ổn định
+No app crashed or froze again and again in the last {c} → Không ứng dụng nào bị sập hay treo nhiều lần trong {} qua
+could not read {} → không đọc được {}
+memory could not be read → không đọc được bộ nhớ
+the startup disk could not be read → không đọc được ổ đĩa khởi động
+{c} on the page itself → Còn {} ở trang chi tiết
+Memory ran out lately, but is enough now → Bộ nhớ từng hết gần đây, nhưng giờ đủ dùng
+macOS had to end programs to go on. Check again when it is slow: Owl then shows which apps take the most. → macOS đã phải tắt bớt chương trình để chạy tiếp. Hãy kiểm tra lại khi máy chậm: lúc đó Owl sẽ chỉ ra ứng dụng nào dùng nhiều nhất.
+{} works hard in the background → {} đang chạy nặng trong nền
+It runs for the whole Mac, so Owl cannot quit it. If it goes on for long, update or uninstall the app it belongs to. → Nó chạy cho toàn bộ máy nên Owl không thể thoát. Nếu kéo dài, hãy cập nhật hoặc gỡ ứng dụng chứa nó.
+It is not an app but a tool or a service. Update what it belongs to; if you do not know it, look for it in Startup. → Đây không phải ứng dụng mà là công cụ hoặc dịch vụ. Hãy cập nhật phần mềm chứa nó; nếu không biết nó là gì, hãy tìm trong Khởi động.
+it was cancelled → đã bị hủy
+Fine while it works on something for you, such as a video or a build. If not, it is stuck: quit it in Processes. → Bình thường nếu nó đang làm việc cho bạn, như xuất video hay biên dịch. Nếu không, nó bị kẹt: hãy thoát nó trong Quá trình.
+
+# ---- menu bar panel
+Your Mac is doing well → Máy Mac của bạn đang chạy tốt
+Memory, processor and storage have room to spare. → Bộ nhớ, bộ xử lý và dung lượng đều còn dư dả.
+No trouble found so far → Chưa thấy vấn đề gì
+Some readings are missing. → Còn thiếu một vài số liệu.
+Checking… → Đang kiểm tra…
+Storage gets tight, but there is no hurry. → Dung lượng không còn nhiều, nhưng chưa cần vội.
+The processor has a lot to do right now. → Bộ xử lý đang có nhiều việc.
+Memory is short → Bộ nhớ đang thiếu
+Quit apps you do not need now. → Hãy thoát các ứng dụng bạn chưa cần.
+{} uses the most: {s}. → {} đang dùng nhiều nhất: {}.
+The disk is almost full → Ổ đĩa sắp đầy
+Only {s} left. macOS and apps need room to work. → Chỉ còn {}. macOS và ứng dụng cần chỗ trống để hoạt động.
+This Mac is hot and slows itself down → Máy đang nóng và tự chạy chậm lại
+Give it air, and quit what works hard. → Hãy để máy thoáng khí và thoát những gì đang chạy nặng.
+The processor has been busy for a while → Bộ xử lý đã bận một lúc rồi
+Fine while something works for you. → Bình thường nếu có việc đang chạy cho bạn.
+{} uses the most. Fine while it works for you. → {} đang dùng nhiều nhất. Bình thường nếu nó đang làm việc cho bạn.
+Show What Helps → Xem cách xử lý
+Little to do → Đang rảnh
+At work → Đang làm việc
+Very busy → Rất bận
+free of {s} → trống trên {}
+Full in {t} → Đầy sau {}
+{t} left → Còn {}
+Power adapter → Dùng nguồn điện
+Using the most CPU → Dùng nhiều CPU nhất
+Using the most memory → Dùng nhiều bộ nhớ nhất
+More → Thêm
+Hide from Menu Bar… → Ẩn khỏi thanh menu…
+Hide this item from the menu bar? → Ẩn mục này khỏi thanh menu?
+Owl then quits, since nothing of it is left to see. Open Owl again to bring the item back under Settings > Menu Bar. → Owl sẽ thoát, vì không còn gì của nó để bạn thấy. Muốn hiện lại, hãy mở Owl rồi vào Cài đặt > Thanh menu.
+You can bring it back under Settings > Menu Bar. → Bạn có thể hiện lại trong Cài đặt > Thanh menu.
+Hide → Ẩn
+Show Owl in the menu bar → Hiện Owl trên thanh menu
+With it Owl stays open when you close its window. Without it Owl quits then. → Nếu bật, Owl vẫn chạy khi bạn đóng cửa sổ. Nếu tắt, Owl sẽ thoát khi đó.
+
+Together: one click shows everything → Gộp chung: nhấn một lần là thấy tất cả
+Separate: each reading opens its own panel → Tách riêng: nhấn vào thông số nào thì mở bảng chi tiết của thông số đó
+Without any reading, Owl shows its symbol. On a small screen macOS hides items that do not fit beside the menus. → Nếu không chọn thông số nào, Owl hiện con cú. Trên màn hình nhỏ, macOS ẩn các mục không đủ chỗ cạnh menu.
+Back → Quay lại
+Asleep → Đang nghỉ

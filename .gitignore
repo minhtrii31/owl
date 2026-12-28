@@ -1,0 +1,10 @@
+/target
+/dist/*
+!/dist/Owl.dmg
+!/dist/update.json
+/data
+/.toolchain
+/.work
+/reference
+.DS_Store
+__pycache__

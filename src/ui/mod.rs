@@ -1,0 +1,928 @@
+//! The app. Everything here runs on the main thread; work happens in `kit::spawn`.
+mod apps;
+mod cards;
+mod disk;
+#[cfg(debug_assertions)]
+mod drive;
+mod flow;
+mod health;
+pub(crate) mod items;
+mod kit;
+mod mac;
+mod menubar;
+mod outline;
+mod panel;
+mod prefs;
+mod screen;
+mod update;
+mod welcome;
+mod window;
+
+use crate::env::Env;
+use crate::i18n;
+use crate::monitor::{Alerts, Monitor, Shared};
+use crate::settings::Settings;
+use crate::sys::fsevents::Watcher;
+use kit::*;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+/// One page of the main window.
+pub trait Page {
+    fn view(&self) -> View;
+    fn shown(&self) {}
+    fn hidden(&self) {}
+    fn refresh(&self) {}
+    /// Whether looking again means anything. Live pages are always up to date.
+    fn refreshes(&self) -> bool {
+        true
+    }
+    /// Files changed elsewhere; look again when shown next.
+    fn stale(&self) {}
+    fn search(&self, _q: &str) {}
+    /// Files of the selected rows, for Quick Look and Finder.
+    fn paths(&self) -> Vec<PathBuf> {
+        vec![]
+    }
+    /// Readings it needs while visible.
+    fn wants(&self) -> u32 {
+        0
+    }
+    fn tick(&self, _d: &Shared) {}
+    /// The window closes: let go of big data.
+    fn close(&self) {}
+}
+
+/// Is Owl removing itself? Then it must not write anything any more.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Leaving {
+    No,
+    Now,
+    Gone,
+}
+
+pub struct App {
+    env: RefCell<Env>,
+    pub settings: RefCell<Settings>,
+    pub monitor: Arc<Monitor>,
+    alerts: RefCell<Alerts>,
+    pub main: RefCell<Option<Rc<window::Main>>>,
+    prefs: RefCell<Option<Rc<prefs::Prefs>>>,
+    bar: RefCell<menubar::Bar>,
+    follower: RefCell<Option<Watcher>>,
+    leaving: Cell<Leaving>,
+    update: update::Updater,
+}
+
+thread_local! {
+    static APP: OnceCell<Rc<App>> = const { OnceCell::new() };
+}
+
+pub fn app() -> Option<Rc<App>> {
+    APP.with(|a| a.get().cloned())
+}
+
+pub fn env() -> Env {
+    app().map_or_else(Env::current, |a| a.env.borrow().clone())
+}
+
+/// Entries for files, the same in every list and on the map.
+pub fn path_menu(paths: Vec<PathBuf>) -> Vec<Retained<NSMenuItem>> {
+    let (a, b, c) = (paths.clone(), paths.clone(), paths);
+    vec![
+        with_symbol(menu_item("Quick Look", "", quick_look), "eye"),
+        with_symbol(
+            menu_item("Show in Finder", "", move || {
+                a.iter().take(10).for_each(|p| reveal(p))
+            }),
+            "folder",
+        ),
+        with_symbol(
+            menu_item("Copy Path", "", move || {
+                copy_text(
+                    &b.iter()
+                        .map(|p| p.display().to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                )
+            }),
+            "doc.on.doc",
+        ),
+        separator_item(),
+        with_symbol(
+            menu_item("Always Keep This", "", move || {
+                if let Some(a) = app() {
+                    a.add_exclusions(&c);
+                    flow::changed();
+                    if let Some(m) = &*a.main.borrow() {
+                        m.refresh();
+                    }
+                }
+            }),
+            "lock",
+        ),
+    ]
+}
+
+pub fn quick_look() {
+    if let Some(m) = app().and_then(|a| a.main.borrow().clone()) {
+        m.quick_look();
+    }
+}
+
+impl App {
+    /// The window a question belongs to.
+    pub fn front_window(&self) -> Option<Retained<NSWindow>> {
+        let k = NSApplication::sharedApplication(mtm())
+            .keyWindow()
+            .filter(|w| !w.isKindOfClass(objc2::class!(NSPanel)));
+        // Without a key window Owl is not in front; the question still belongs to one of its windows.
+        let w = k
+            .or_else(|| self.main.borrow().as_ref().map(|m| m.window()))
+            .or_else(|| self.prefs.borrow().as_ref().map(|p| p.window()))?;
+        // A sheet asks its own questions.
+        w.isVisible().then(|| w.sheetParent().unwrap_or(w))
+    }
+
+    fn add_exclusions(&self, paths: &[PathBuf]) {
+        let paths = paths
+            .iter()
+            .map(|p| crate::fdops::stored_path(p))
+            .collect::<Result<Vec<_>, _>>();
+        match paths {
+            Ok(paths) => self.change(|s| {
+                for p in paths {
+                    if !s.exclusions.contains(&p) {
+                        s.exclusions.push(p);
+                    }
+                }
+            }),
+            Err(e) => tell("The setting was not saved", &e.to_string()),
+        }
+    }
+
+    pub fn change(&self, f: impl FnOnce(&mut Settings)) {
+        if self.leaving.get() != Leaving::No {
+            return;
+        }
+        match Settings::update(&self.env.borrow(), f) {
+            Ok(s) => *self.settings.borrow_mut() = s,
+            Err(e) => tell("The setting was not saved", &e),
+        }
+        self.env.borrow_mut().reload_exclusions();
+        self.apply();
+    }
+
+    /// Brings menu bar, appearance and sampling in line with the settings.
+    pub fn apply(&self) {
+        let s = self.settings.borrow().clone();
+        // SAFETY: AppKit constants.
+        let look = unsafe {
+            match s.appearance.as_str() {
+                "light" => NSAppearance::appearanceNamed(NSAppearanceNameAqua),
+                "dark" => NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua),
+                _ => None,
+            }
+        };
+        NSApplication::sharedApplication(mtm()).setAppearance(look.as_deref());
+        self.bar.borrow_mut().sync(&s.menu_items, s.menu_split);
+        self.retune();
+    }
+
+    /// Measures only what is visible or watched, and only as often as useful.
+    pub fn retune(&self) {
+        let s = self.settings.borrow();
+        let bar = self.bar.borrow();
+        let page = self
+            .main
+            .borrow()
+            .as_ref()
+            .filter(|m| m.visible())
+            .and_then(|m| m.page())
+            .map_or(0, |p| p.wants());
+        let looking = page != 0 || bar.open();
+        let want = page | bar.wants() | Alerts::wants(&s);
+        let every = if looking {
+            Duration::from_secs(if want & crate::monitor::PROCS != 0 {
+                2
+            } else {
+                1
+            })
+        } else if bar.is_empty() && !s.alerts.values().any(|a| a.on) {
+            Duration::from_secs(120)
+        } else {
+            Duration::from_secs(u64::from(s.background_interval.clamp(2, 60)))
+        };
+        self.monitor.set(want, every);
+    }
+
+    /// Owl is about to remove itself: nothing may be written from here on.
+    pub fn leave(&self) {
+        self.leaving.set(Leaving::Now);
+        *self.follower.borrow_mut() = None;
+    }
+
+    /// It was not removed after all, so everything goes on.
+    pub fn stay(&self) {
+        self.leaving.set(Leaving::No);
+        self.watch_new_files();
+    }
+
+    /// Its files are gone. Only the result is still shown; quitting now saves nothing.
+    pub fn gone(&self) {
+        self.leaving.set(Leaving::Gone);
+        self.monitor.stop();
+        let m = self.main.borrow_mut().take();
+        if let Some(m) = m {
+            m.window().orderOut(None);
+            m.release();
+        }
+    }
+
+    fn tick(&self) {
+        if self.leaving.get() != Leaving::No {
+            return;
+        }
+        let told = {
+            let Ok(d) = self.monitor.data.lock() else {
+                return;
+            };
+            if let Some(p) = self
+                .main
+                .borrow()
+                .as_ref()
+                .filter(|m| m.visible())
+                .and_then(|m| m.page())
+            {
+                p.tick(&d);
+            }
+            self.bar.borrow().tick(&d);
+            self.alerts
+                .borrow_mut()
+                .check(&self.settings.borrow(), &d.now)
+        };
+        for (_, t) in told.into_iter().filter(|_| self.env.borrow().live) {
+            crate::sys::notify::send("Owl", &i18n::tr(&t));
+        }
+        // The window was closed while something was still being removed.
+        let idle = self.main.borrow().as_ref().is_some_and(|m| m.closed());
+        if idle {
+            self.closed();
+        }
+    }
+
+    pub fn show(&self) -> Rc<window::Main> {
+        let a = NSApplication::sharedApplication(mtm());
+        a.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        let old = self.main.borrow().clone();
+        let m = old.unwrap_or_else(|| {
+            let m = window::Main::new();
+            *self.main.borrow_mut() = Some(m.clone());
+            m
+        });
+        m.front();
+        a.activate();
+        self.retune();
+        m
+    }
+
+    /// Speaks another language from now on: the menus, the window, the settings and the menu bar.
+    pub fn respeak(&self) {
+        if flow::busy() {
+            tell(
+                "The language changes the next time Owl opens",
+                "Owl is still removing or putting back files.",
+            );
+            return;
+        }
+        speak(&self.settings.borrow().language);
+        NSApplication::sharedApplication(mtm()).setMainMenu(Some(&main_menu()));
+        let old = std::mem::take(&mut *self.bar.borrow_mut());
+        old.clear();
+        self.apply();
+        if self.main.borrow().is_some() {
+            self.start_over();
+        }
+        let p = self.prefs.borrow_mut().take();
+        if let Some(p) = p {
+            p.leave();
+        }
+        self.preferences();
+    }
+
+    /// Builds the window again.
+    pub fn start_over(&self) {
+        let m = self.main.borrow_mut().take();
+        if let Some(m) = m {
+            m.save();
+            m.window().orderOut(None);
+            m.release();
+        }
+        self.show();
+    }
+
+    pub fn go(&self, page: &str) {
+        self.show().go(page);
+    }
+
+    pub fn showing(&self, page: &str) -> bool {
+        self.main
+            .borrow()
+            .as_ref()
+            .is_some_and(|m| m.visible() && m.now() == page)
+    }
+
+    /// Takes an item out of the menu bar, and says how it comes back before it is gone.
+    pub fn hide_item(&self, key: &str) {
+        let s = self.settings.borrow().clone();
+        // The item with everything takes all readings with it.
+        let left: Vec<String> = s
+            .menu_items
+            .iter()
+            .filter(|k| key != "owl" && *k != key && *k != "owl")
+            .cloned()
+            .collect();
+        let last = left.is_empty();
+        let ends = last
+            && self.main.borrow().is_none()
+            && self.prefs.borrow().is_none()
+            && !s.trace
+            && !s.alerts.values().any(|a| a.on);
+        NSApplication::sharedApplication(mtm()).activate();
+        ask(
+            "Hide this item from the menu bar?",
+            if ends {
+                "Owl then quits, since nothing of it is left to see. Open Owl again to bring the item back under Settings > Menu Bar."
+            } else {
+                "You can bring it back under Settings > Menu Bar."
+            },
+            &["Hide", "Cancel"],
+            false,
+            move |i| {
+                if let Some(a) = app().filter(|_| i == 0) {
+                    a.change(|s| s.menu_items.clone_from(&left));
+                    if ends {
+                        quit_unless_shown();
+                    }
+                }
+            },
+        );
+    }
+
+    /// The main window closed.
+    fn closed(&self) {
+        let busy = flow::busy();
+        if !busy {
+            let m = self.main.borrow_mut().take();
+            if let Some(m) = m {
+                m.release();
+            }
+        }
+        let s = self.settings.borrow();
+        let stays = !s.menu_items.is_empty() || s.trace || s.alerts.values().any(|a| a.on);
+        let a = NSApplication::sharedApplication(mtm());
+        if !stays && !busy {
+            quit_unless_shown();
+        } else if self.prefs.borrow().is_none() {
+            a.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        }
+        drop(s);
+        self.retune();
+        // Hands memory that is no longer needed back to macOS.
+        later(1.0, || {
+            // SAFETY: a plain libmalloc call; null means all zones.
+            unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+        });
+    }
+
+    /// Something that changed files is done. When its windows were closed meanwhile, nothing else
+    /// would notice that Owl has no reason to stay.
+    fn finished(&self) {
+        let shown = self.main.borrow().as_ref().is_some_and(|m| !m.closed());
+        if !shown
+            && !flow::busy()
+            && self.prefs.borrow().is_none()
+            && self.leaving.get() == Leaving::No
+        {
+            self.closed();
+        }
+    }
+
+    pub fn preferences(&self) {
+        let a = NSApplication::sharedApplication(mtm());
+        a.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        let old = self.prefs.borrow().clone();
+        let p = old.unwrap_or_else(|| {
+            let p = prefs::Prefs::new();
+            *self.prefs.borrow_mut() = Some(p.clone());
+            p
+        });
+        p.front();
+        a.activate();
+    }
+
+    fn prefs_closed(&self) {
+        self.prefs.borrow_mut().take();
+        if self.main.borrow().is_none() && !self.settings.borrow().menu_items.is_empty() {
+            NSApplication::sharedApplication(mtm())
+                .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        }
+    }
+
+    pub fn follow(&self, on: bool) {
+        let e = self.env.borrow().clone();
+        if on && !self.settings.borrow().trace {
+            crate::trace::start_following(&e);
+        }
+        self.change(|s| s.trace = on);
+        self.watch_new_files();
+    }
+
+    fn watch_new_files(&self) {
+        *self.follower.borrow_mut() = None;
+        if !self.settings.borrow().trace || self.leaving.get() != Leaving::No {
+            return;
+        }
+        let e = self.env.borrow().clone();
+        spawn(
+            move || Arc::new(crate::trace::Follower::new(&e)).watch(),
+            |w| {
+                if let Some(a) = app()
+                    && a.leaving.get() == Leaving::No
+                {
+                    *a.follower.borrow_mut() = w;
+                }
+            },
+        );
+    }
+
+    pub fn files_changed(&self) {
+        if let Some(m) = &*self.main.borrow() {
+            m.stale();
+        }
+    }
+
+    pub fn disk_changed(&self, ev: Vec<crate::sys::fsevents::Event>) {
+        let d = self.main.borrow().as_ref().and_then(|m| m.disk());
+        if let Some(d) = d {
+            d.changed(ev);
+        }
+    }
+
+    /// Apps dropped on the window or the Dock icon.
+    pub fn open_apps(&self, v: Vec<PathBuf>) {
+        let v: Vec<PathBuf> = v.into_iter().filter(|p| crate::safety::is_app(p)).collect();
+        if v.is_empty() {
+            tell(
+                "Only apps can be dropped here",
+                "Drop an app to see everything that belongs to it.",
+            );
+            return;
+        }
+        let m = self.show();
+        m.go("apps");
+        m.show_apps(v);
+    }
+}
+
+/// Ends Owl in a moment, unless a window has opened or work has begun by then.
+fn quit_unless_shown() {
+    later(0.1, || {
+        let shown = app().is_some_and(|a| a.main.borrow().is_some());
+        if !shown && !flow::busy() {
+            NSApplication::sharedApplication(mtm()).terminate(None);
+        }
+    });
+}
+
+unsafe extern "C" {
+    fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OwlDelegate"]
+    #[ivars = ()]
+    struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    unsafe impl NSApplicationDelegate for Delegate {
+        #[unsafe(method(applicationDidFinishLaunching:))]
+        fn ready(&self, _n: &NSNotification) {
+            start();
+        }
+
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn reopen(&self, _a: &NSApplication, _visible: bool) -> bool {
+            if let Some(a) = app() {
+                a.show();
+            }
+            false
+        }
+
+        #[unsafe(method(application:openURLs:))]
+        fn open(&self, _a: &NSApplication, urls: &NSArray<NSURL>) {
+            let v: Vec<PathBuf> = urls
+                .iter()
+                .filter_map(|u| u.path())
+                .map(|p| p.to_string().into())
+                .collect();
+            on_main(move || {
+                if let Some(a) = app() {
+                    a.open_apps(v);
+                }
+            });
+        }
+
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn may_quit(&self, _a: &NSApplication) -> NSApplicationTerminateReply {
+            if flow::busy() {
+                if let Some(a) = app() {
+                    // Shows where the work was started.
+                    let only_settings = a.main.borrow().is_none() && a.prefs.borrow().is_some();
+                    if only_settings {
+                        a.preferences();
+                    } else {
+                        a.show();
+                    }
+                }
+                tell(
+                    "Owl is still working",
+                    "Cancel the task or wait until it is finished, then quit.",
+                );
+                return NSApplicationTerminateReply::TerminateCancel;
+            }
+            NSApplicationTerminateReply::TerminateNow
+        }
+
+        #[unsafe(method(applicationWillTerminate:))]
+        fn quitting(&self, _n: &NSNotification) {
+            if let Some(a) = app() {
+                if a.leaving.get() == Leaving::Gone {
+                    // Leaves without saving anything, as the Close button does.
+                    std::process::exit(0);
+                }
+                if let Some(m) = &*a.main.borrow() {
+                    m.save();
+                }
+                a.monitor.stop();
+                // Saves how far it has followed.
+                *a.follower.borrow_mut() = None;
+                update::quitting();
+            }
+        }
+
+        #[unsafe(method(applicationSupportsSecureRestorableState:))]
+        fn secure(&self, _a: &NSApplication) -> bool {
+            true
+        }
+    }
+);
+
+/// macOS says in the launch event whether it opened the app at login.
+fn opened_at_login() -> bool {
+    const PROPERTY: u32 = u32::from_be_bytes(*b"prdt");
+    const LOGIN: u32 = u32::from_be_bytes(*b"lgit");
+    let e = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent();
+    // SAFETY: a getter that takes a four-character code; the crate hides it behind another framework.
+    let d: Option<Retained<NSAppleEventDescriptor>> =
+        e.and_then(|e| unsafe { msg_send![&*e, paramDescriptorForKeyword: PROPERTY] });
+    d.is_some_and(|d| d.enumCodeValue() == LOGIN)
+}
+
+fn start() {
+    let e = Env::current();
+    let after = crate::selfupdate::arrived(&e);
+    let s = Settings::load(&e);
+    let monitor = Monitor::start(&e, |_| {
+        on_main(|| {
+            if let Some(a) = app() {
+                a.tick();
+            }
+        });
+    });
+    let a = Rc::new(App {
+        env: RefCell::new(e.clone()),
+        settings: RefCell::new(s.clone()),
+        monitor,
+        alerts: RefCell::default(),
+        main: RefCell::default(),
+        prefs: RefCell::default(),
+        bar: RefCell::default(),
+        follower: RefCell::default(),
+        leaving: Cell::new(Leaving::No),
+        update: Default::default(),
+    });
+    APP.with(|c| c.set(a.clone())).ok();
+    NSApplication::sharedApplication(mtm()).setMainMenu(Some(&main_menu()));
+    a.apply();
+    a.watch_new_files();
+    let quiet = opened_at_login() || after.as_ref().is_some_and(|a| a.quiet);
+    if quiet && !s.menu_items.is_empty() {
+        NSApplication::sharedApplication(mtm())
+            .setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    } else {
+        a.show();
+        if !s.welcomed {
+            welcome::first();
+        }
+    }
+    update::start(after, !quiet && s.welcomed);
+    spawn(
+        move || crate::journal::all(&e).into_iter().find(|o| o.unsettled()),
+        |v| {
+            if let Some(o) = v {
+                let text = "Check interrupted operations and reveal partially erased files? Review the results in History.";
+                ask(
+                    &format!("\"{}\" was interrupted", o.head.title),
+                    text,
+                    &["Check History", "Later"],
+                    false,
+                    |i| {
+                        if i == 0 {
+                            let e = env();
+                            spawn(
+                                move || crate::journal::recover(&e),
+                                |_| {
+                                    if let Some(a) = app() {
+                                        a.go("history");
+                                    }
+                                },
+                            );
+                        }
+                    },
+                );
+            }
+        },
+    );
+    #[cfg(debug_assertions)]
+    drive::start();
+}
+
+fn submenu(bar: &NSMenu, title: &str, items: &[Retained<NSMenuItem>]) -> Retained<NSMenu> {
+    let m = NSMenu::initWithTitle(NSMenu::alloc(mtm()), &ns(&i18n::tr(title)));
+    items.iter().for_each(|i| m.addItem(i));
+    let i = NSMenuItem::new(mtm());
+    i.setTitle(&ns(&i18n::tr(title)));
+    i.setSubmenu(Some(&m));
+    bar.addItem(&i);
+    m
+}
+
+fn on_window(f: impl Fn(&Rc<window::Main>) + 'static) -> impl Fn() + 'static {
+    move || {
+        let m = app().and_then(|a| a.main.borrow().clone());
+        if let Some(m) = m {
+            f(&m);
+        }
+    }
+}
+
+fn if_window(f: impl Fn(&Rc<window::Main>) -> bool + 'static) -> Option<Box<dyn Fn() -> bool>> {
+    Some(Box::new(move || {
+        app()
+            .and_then(|a| a.main.borrow().clone())
+            .is_some_and(|m| m.visible() && f(&m))
+    }))
+}
+
+fn main_menu() -> Retained<NSMenu> {
+    let a = NSApplication::sharedApplication(mtm());
+    let bar = NSMenu::new(mtm());
+    let sep = separator_item;
+    let services = NSMenu::new(mtm());
+    let si = NSMenuItem::new(mtm());
+    si.setTitle(&ns(&i18n::tr("Services")));
+    si.setSubmenu(Some(&services));
+    a.setServicesMenu(Some(&services));
+    let alt = |i: Retained<NSMenuItem>, m: NSEventModifierFlags| {
+        i.setKeyEquivalentModifierMask(m);
+        i
+    };
+    use NSEventModifierFlags as M;
+    submenu(
+        &bar,
+        "Owl",
+        &[
+            standard_item("About Owl", sel!(orderFrontStandardAboutPanel:), ""),
+            item_if(
+                "Check for Updates…",
+                "",
+                || update::check(true),
+                Some(Box::new(|| crate::selfupdate::usable(&env()))),
+            ),
+            sep(),
+            menu_item("Settings…", ",", || {
+                if let Some(a) = app() {
+                    a.preferences();
+                }
+            }),
+            sep(),
+            si,
+            sep(),
+            standard_item("Hide Owl", sel!(hide:), "h"),
+            alt(
+                standard_item("Hide Others", sel!(hideOtherApplications:), "h"),
+                M::Command | M::Option,
+            ),
+            standard_item("Show All", sel!(unhideAllApplications:), ""),
+            sep(),
+            standard_item("Quit Owl", sel!(terminate:), "q"),
+        ],
+    );
+    submenu(
+        &bar,
+        "File",
+        &[
+            menu_item("Uninstall App…", "o", || {
+                if let Some(a) = app() {
+                    a.show();
+                }
+                choose(
+                    "Choose",
+                    "Choose an app to see everything that belongs to it.",
+                    true,
+                    true,
+                    |v| {
+                        if let Some(a) = app() {
+                            a.open_apps(v);
+                        }
+                    },
+                );
+            }),
+            sep(),
+            item_if(
+                "Quick Look",
+                "y",
+                quick_look,
+                if_window(|m| !m.paths().is_empty()),
+            ),
+            item_if(
+                "Show in Finder",
+                "\r",
+                on_window(|m| m.paths().iter().take(10).for_each(|p| reveal(p))),
+                if_window(|m| !m.paths().is_empty()),
+            ),
+            sep(),
+            standard_item("Close Window", sel!(performClose:), "w"),
+        ],
+    );
+    submenu(
+        &bar,
+        "Edit",
+        &[
+            standard_item("Undo", sel!(undo:), "z"),
+            alt(
+                standard_item("Redo", sel!(redo:), "z"),
+                M::Command | M::Shift,
+            ),
+            sep(),
+            standard_item("Cut", sel!(cut:), "x"),
+            standard_item("Copy", sel!(copy:), "c"),
+            standard_item("Paste", sel!(paste:), "v"),
+            standard_item("Select All", sel!(selectAll:), "a"),
+            sep(),
+            item_if("Find…", "f", on_window(|m| m.find()), if_window(|_| true)),
+        ],
+    );
+    let mut view: Vec<Retained<NSMenuItem>> = window::PAGES
+        .iter()
+        .enumerate()
+        .map(|(n, p)| {
+            let id = p.id;
+            let key = if n < 9 {
+                (n + 1).to_string()
+            } else {
+                String::new()
+            };
+            with_symbol(
+                menu_item(p.title, &key, move || {
+                    if let Some(a) = app() {
+                        a.go(id);
+                    }
+                }),
+                p.symbol,
+            )
+        })
+        .collect();
+    view.extend([
+        sep(),
+        item_if(
+            "Look Again",
+            "r",
+            on_window(|m| m.refresh()),
+            if_window(|m| m.refreshes()),
+        ),
+        alt(
+            standard_item("Show or Hide Sidebar", sel!(toggleSidebar:), "s"),
+            M::Command | M::Control,
+        ),
+        alt(
+            standard_item("Enter Full Screen", sel!(toggleFullScreen:), "f"),
+            M::Command | M::Control,
+        ),
+    ]);
+    submenu(&bar, "View", &view);
+    let w = submenu(
+        &bar,
+        "Window",
+        &[
+            standard_item("Minimize", sel!(performMiniaturize:), "m"),
+            standard_item("Zoom", sel!(performZoom:), ""),
+            sep(),
+            alt(
+                menu_item("Owl", "0", || {
+                    if let Some(a) = app() {
+                        a.show();
+                    }
+                }),
+                M::Command,
+            ),
+            sep(),
+            standard_item("Bring All to Front", sel!(arrangeInFront:), ""),
+        ],
+    );
+    a.setWindowsMenu(Some(&w));
+    let h = submenu(
+        &bar,
+        "Help",
+        &[
+            menu_item("How Owl Keeps Your Files Safe", "", welcome::safety),
+            menu_item("Allow Full Disk Access…", "", welcome::show),
+        ],
+    );
+    a.setHelpMenu(Some(&h));
+    bar
+}
+
+/// Takes the language from the setting, or from macOS.
+fn speak(setting: &str) {
+    let mac: Vec<String> = NSLocale::preferredLanguages()
+        .iter()
+        .map(|l| l.to_string())
+        .collect();
+    let l = i18n::pick(setting, &mac);
+    i18n::set(l);
+    i18n::share(l);
+}
+
+/// Panels that belong to macOS follow Owl's language. Like an argument of the program, this is in
+/// force for this run only and is never written anywhere.
+fn own_look(language: &str) {
+    if language == "system" {
+        return;
+    }
+    let d = NSUserDefaults::standardUserDefaults();
+    // SAFETY: a Foundation constant.
+    let name = unsafe { NSArgumentDomain };
+    let all = NSMutableDictionary::<NSString, AnyObject>::new();
+    all.addEntriesFromDictionary(&d.volatileDomainForName(name));
+    let l = NSArray::from_retained_slice(&[ns(if i18n::is_vi() { "vi" } else { "en" })]);
+    all.insert(&*ns("AppleLanguages"), l.as_ref());
+    // SAFETY: a dictionary of property list values.
+    unsafe { d.setVolatileDomain_forName(&all, name) };
+}
+
+pub fn run() -> u8 {
+    let Some(m) = objc2::MainThreadMarker::new() else {
+        return 1;
+    };
+    // Owl restores its own window. Without this macOS would keep a second copy in ~/Library and,
+    // after a crash, ask whether to use it. These defaults live in memory only.
+    let yes: Retained<AnyObject> = Retained::into_super(Retained::into_super(
+        Retained::into_super(NSNumber::new_bool(true)),
+    ));
+    let no: Retained<AnyObject> = Retained::into_super(Retained::into_super(Retained::into_super(
+        NSNumber::new_bool(false),
+    )));
+    let d = NSDictionary::from_retained_objects(
+        &[
+            &*ns("ApplePersistenceIgnoreState"),
+            &*ns("NSQuitAlwaysKeepsWindows"),
+        ],
+        &[yes, no],
+    );
+    // SAFETY: a dictionary of strings and numbers, as documented.
+    unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&d) };
+    let first = Settings::load(&Env::current());
+    speak(&first.language);
+    own_look(&first.language);
+    let a = NSApplication::sharedApplication(m);
+    let d = Delegate::alloc(m).set_ivars(());
+    // SAFETY: plain init of NSObject; the delegate lives until the app ends.
+    let d: Retained<Delegate> = unsafe { msg_send![super(d), init] };
+    a.setDelegate(Some(ProtocolObject::from_ref(&*d)));
+    let _: &AnyObject = &d;
+    a.run();
+    0
+}

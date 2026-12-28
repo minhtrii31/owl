@@ -1,0 +1,626 @@
+//! The Settings window.
+use super::kit::*;
+use super::outline::{Icon, List, Row};
+use super::{app, env, flow, update};
+use crate::fsutil;
+use crate::i18n::{self, tr};
+use crate::settings::{ALERTS, MENU_ITEMS};
+use crate::{ops, selfremove, selfupdate};
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2::{MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OwlPrefsDelegate"]
+    #[ivars = ()]
+    struct Closer;
+
+    unsafe impl NSObjectProtocol for Closer {}
+
+    unsafe impl NSWindowDelegate for Closer {
+        #[unsafe(method(windowWillClose:))]
+        fn close(&self, _n: &NSNotification) {
+            on_main(|| {
+                if let Some(a) = app() {
+                    a.prefs_closed();
+                }
+            });
+        }
+    }
+);
+
+pub struct Prefs {
+    win: Retained<NSWindow>,
+    /// To open it at one page.
+    pub tabs: Retained<NSTabViewController>,
+}
+
+const WIDTH: f64 = 520.0;
+
+fn pane(views: &[&NSView]) -> View {
+    let col = column(views, 10.0);
+    col.setEdgeInsets(NSEdgeInsets {
+        top: 22.0,
+        left: 26.0,
+        bottom: 24.0,
+        right: 26.0,
+    });
+    let v = NSView::new(mtm());
+    fill(&col, &v, [0.0; 4]);
+    width(&v, WIDTH);
+    v
+}
+
+/// A label on the left and a control on the right, as in System Settings.
+fn field(title: &str, about: &str, c: &NSView) -> Retained<NSStackView> {
+    let t = label(title, Style::Body);
+    let words = column(&[&t], 2.0);
+    if !about.is_empty() {
+        words.addArrangedSubview(&para(about, Style::Small, 320.0));
+    }
+    let sp = spacer();
+    let r = row(&[&words, &sp, c], 12.0);
+    width(&r, WIDTH - 52.0);
+    r
+}
+
+fn switch(name: &str, on_now: bool, f: impl Fn(bool, &NSSwitch) + 'static) -> Retained<NSSwitch> {
+    let s = NSSwitch::new(mtm());
+    s.setState(if on_now {
+        NSControlStateValueOn
+    } else {
+        NSControlStateValueOff
+    });
+    s.setAccessibilityLabel(Some(&ns(&tr(name))));
+    s.setAccessibilityIdentifier(Some(&ns(name)));
+    let me = objc2::rc::Weak::from_retained(&s);
+    on(&s, move || {
+        if let Some(s) = me.load() {
+            f(s.state() == NSControlStateValueOn, &s);
+        }
+    });
+    s
+}
+
+fn change(f: impl FnOnce(&mut crate::settings::Settings)) {
+    if let Some(a) = app() {
+        a.change(f);
+    }
+}
+
+fn general() -> View {
+    let s = app()
+        .map(|a| a.settings.borrow().clone())
+        .unwrap_or_default();
+    let login = switch(
+        "Open Owl at login",
+        crate::sys::loginitem_self::enabled(&env()),
+        |on, sw| {
+            if let Err(e) = crate::sys::loginitem_self::set(&env(), on) {
+                sw.setState(if on {
+                    NSControlStateValueOff
+                } else {
+                    NSControlStateValueOn
+                });
+                tell(
+                    "The login item was not changed",
+                    &format!(
+                        "{e}. You can also add Owl in System Settings > General > Login Items."
+                    ),
+                );
+            }
+        },
+    );
+    const LOOKS: &[&str] = &["system", "light", "dark"];
+    let look = popup(
+        &["Same as macOS", "Light", "Dark"],
+        LOOKS.iter().position(|l| *l == s.appearance).unwrap_or(0),
+        "Appearance",
+        |i| change(|s| s.appearance = LOOKS[i.min(2)].into()),
+    );
+    let langs: Vec<&str> = i18n::CHOICES.iter().map(|c| c.1).collect();
+    let language = popup(
+        &langs,
+        i18n::CHOICES
+            .iter()
+            .position(|c| c.0 == s.language)
+            .unwrap_or(0),
+        "Language",
+        |i| {
+            let to = i18n::CHOICES[i.min(i18n::CHOICES.len() - 1)].0;
+            if let Some(a) = app() {
+                a.change(|s| s.language = to.into());
+                on_main(|| {
+                    if let Some(a) = app() {
+                        a.respeak();
+                    }
+                });
+            }
+        },
+    );
+    let trace = switch("Follow new files", s.trace, |on, _| {
+        if let Some(a) = app() {
+            a.follow(on);
+        }
+    });
+    let fda = env().full_disk_access();
+    let access = button(
+        if fda {
+            "Privacy Settings…"
+        } else {
+            "Allow…"
+        },
+        super::welcome::show,
+    );
+    pane(&[
+        &field(
+            "Open Owl at login",
+            "Only the menu bar items appear, not the window.",
+            &login,
+        ),
+        &line(),
+        &field("Appearance", "", &look),
+        &line(),
+        &field("Language", "", &language),
+        &line(),
+        &field(
+            "Follow new files",
+            "Install Trace notes which app creates which file, for a more complete uninstall later.",
+            &trace,
+        ),
+        &line(),
+        &field(
+            "Full Disk Access",
+            if fda {
+                "Allowed. Owl can check everything."
+            } else {
+                "Not allowed. Owl works, but cannot look into other apps' containers, Mail or the Trash."
+            },
+            &access,
+        ),
+    ])
+}
+
+/// How the readings stand in the menu bar.
+const HOW: &[&str] = &[
+    "Together: one click shows everything",
+    "Separate: each reading opens its own panel",
+];
+
+fn bar() -> View {
+    let s = app()
+        .map(|a| a.settings.borrow().clone())
+        .unwrap_or_default();
+    let on = !s.menu_items.is_empty();
+    let boxes: Rc<RefCell<Vec<Retained<NSButton>>>> = Rc::default();
+    let c = boxes.clone();
+    let how = radios(HOW, usize::from(s.menu_split), move |i| {
+        change(move |s| {
+            s.menu_split = i == 1;
+            // Without readings there would be nothing to stand on its own.
+            if i == 1 && s.menu_items.len() < 2 {
+                s.menu_items = ["owl", "cpu", "memory"].map(str::to_owned).to_vec();
+            }
+        });
+        let now = app().map(|a| a.settings.borrow().menu_items.clone());
+        for (b, m) in c
+            .borrow()
+            .iter()
+            .zip(MENU_ITEMS.iter().filter(|m| m.0 != "owl"))
+        {
+            let on = now.iter().flatten().any(|k| k == m.0);
+            b.setState(isize::from(on));
+        }
+    });
+    let (b, h) = (boxes.clone(), how.clone());
+    let owl = checkbox("Show Owl in the menu bar", on, move |on| {
+        for b in b.borrow().iter() {
+            b.setEnabled(on);
+            if !on {
+                b.setState(NSControlStateValueOff);
+            }
+        }
+        h.iter().for_each(|h| h.setEnabled(on));
+        change(move |s| s.menu_items = if on { vec!["owl".into()] } else { vec![] });
+    });
+    let mut v: Vec<Retained<NSButton>> = Vec::new();
+    for (k, t) in MENU_ITEMS.iter().filter(|m| m.0 != "owl") {
+        let k = (*k).to_owned();
+        let c = checkbox(t, s.menu_items.contains(&k), move |on| {
+            let k = k.clone();
+            change(move |s| {
+                s.menu_items.retain(|m| *m != k && m != "owl");
+                if on {
+                    s.menu_items.push(k);
+                }
+                s.menu_items.push("owl".into());
+                s.menu_items
+                    .sort_by_key(|m| MENU_ITEMS.iter().position(|x| x.0 == m));
+            });
+        });
+        c.setEnabled(on);
+        v.push(c);
+    }
+    how.iter().for_each(|h| h.setEnabled(on));
+    boxes.borrow_mut().clone_from(&v);
+    let note = para(
+        "Without any reading, Owl shows its symbol. On a small screen macOS hides items that do not fit beside the menus.",
+        Style::Small,
+        WIDTH - 52.0,
+    );
+    const EVERY: &[u32] = &[2, 3, 5, 10, 30];
+    let every = popup(
+        &[
+            "2 seconds",
+            "3 seconds",
+            "5 seconds",
+            "10 seconds",
+            "30 seconds",
+        ],
+        EVERY
+            .iter()
+            .position(|e| *e == s.background_interval)
+            .unwrap_or(1),
+        "Update every",
+        |i| change(|s| s.background_interval = EVERY[i.min(4)]),
+    );
+    let above = line();
+    let mut all: Vec<&NSView> = vec![&owl];
+    all.extend(how.iter().map(|b| &***b as &NSView));
+    all.push(&above);
+    all.extend(v.iter().map(|b| &***b as &NSView));
+    all.push(&note);
+    let l = line();
+    let f = field("Update every", "", &every);
+    all.push(&l);
+    all.push(&f);
+    pane(&all)
+}
+
+fn alerts() -> View {
+    let s = app()
+        .map(|a| a.settings.borrow().clone())
+        .unwrap_or_default();
+    let intro = para(
+        "Owl can notify you while it is open. All alerts are off until you switch them on.",
+        Style::Small,
+        WIDTH - 52.0,
+    );
+    let mut rows: Vec<Retained<NSStackView>> = Vec::new();
+    for (k, title, unit, _) in ALERTS {
+        let Some(a) = s.alerts.get(*k) else { continue };
+        let key = (*k).to_owned();
+        let sw = switch(title, a.on, move |on, _| {
+            let k = key.clone();
+            change(move |s| {
+                if let Some(a) = s.alerts.get_mut(&k) {
+                    a.on = on;
+                }
+            });
+            if on && env().live {
+                // macOS asks the user once, and only because an alert was just switched on.
+                crate::sys::notify::request(|ok| {
+                    if !ok {
+                        on_main(|| {
+                            tell(
+                                "Notifications are off for Owl",
+                                "Allow them in System Settings > Notifications to see alerts.",
+                            )
+                        });
+                    }
+                });
+            }
+        });
+        let f = NSTextField::textFieldWithString(&ns(&format!("{:.0}", a.limit)), mtm());
+        f.setAlignment(NSTextAlignment::Right);
+        f.setAccessibilityLabel(Some(&ns(&format!("{}, {unit}", tr(title)))));
+        f.setAccessibilityIdentifier(Some(&ns(&format!("limit {k}"))));
+        width(&f, 52.0);
+        let (me, key, was) = (objc2::rc::Weak::from_retained(&f), (*k).to_owned(), a.limit);
+        on(&f, move || {
+            let Some(f) = me.load() else { return };
+            match f
+                .stringValue()
+                .to_string()
+                .trim()
+                .replace(',', ".")
+                .parse::<f64>()
+            {
+                Ok(n) if n > 0.0 && n < 100_000.0 => {
+                    let k = key.clone();
+                    change(move |s| {
+                        if let Some(a) = s.alerts.get_mut(&k) {
+                            a.limit = n;
+                        }
+                    });
+                }
+                _ => f.setStringValue(&ns(&format!("{was:.0}"))),
+            }
+        });
+        let u = label(unit, Style::Body);
+        width(&u, 24.0);
+        let c = row(&[&f, &u, &sw], 6.0);
+        rows.push(field(title, "", &c));
+    }
+    let mut all: Vec<&NSView> = vec![&intro];
+    all.extend(rows.iter().map(|r| &***r as &NSView));
+    pane(&all)
+}
+
+fn exclusions() -> View {
+    let intro = para(
+        "Owl never removes these files and folders, or anything inside them.",
+        Style::Small,
+        WIDTH - 52.0,
+    );
+    let l = List::new("Kept files and folders", "", &[], true);
+    l.scroll.setBorderType(NSBorderType::LineBorder);
+    height(&l.scroll, 200.0);
+    width(&l.scroll, WIDTH - 52.0);
+    let fill_in = |l: &List| {
+        let e = env();
+        let v = app()
+            .map(|a| a.settings.borrow().exclusions.clone())
+            .unwrap_or_default();
+        let mut rows: Vec<Row> = v
+            .iter()
+            .map(|p| Row {
+                icon: Icon::File(p.clone()),
+                path: Some(p.clone()),
+                ..Row::new(p.to_string_lossy(), e.pretty(p))
+            })
+            .collect();
+        if rows.is_empty() {
+            rows.push(Row {
+                fixed: true,
+                icon: Icon::Plain("lock.open".into()),
+                sub: "Add what Owl must never touch, or use Always Keep This in any list".into(),
+                words: true,
+                ..Row::new("", "Nothing is excluded")
+            });
+        }
+        l.set(rows);
+    };
+    fill_in(&l);
+    let a = l.clone();
+    let add = button("Add…", move || {
+        let a = a.clone();
+        choose(
+            "Keep",
+            "Choose files or folders Owl must never remove.",
+            true,
+            true,
+            move |v| {
+                if let Some(app) = app() {
+                    app.add_exclusions(&v);
+                }
+                flow::changed();
+                fill_in(&a);
+            },
+        );
+    });
+    let b = l.clone();
+    let del = button("Remove from List", move || {
+        let v = b.paths();
+        change(|s| s.exclusions.retain(|p| !v.contains(p)));
+        flow::changed();
+        fill_in(&b);
+    });
+    let r = row(&[&add, &del], 8.0);
+    pane(&[&intro, &l.scroll, &r])
+}
+
+fn owl() -> View {
+    let text = para(
+        "Removes Owl, its settings, its history, its login item, its protected copies and its privacy permissions, then tells you the result.",
+        Style::Small,
+        300.0,
+    );
+    let go = button("Uninstall Owl…", remove_owl);
+    let words = column(&[&label("Uninstall Owl", Style::Body), &text], 2.0);
+    let sp = spacer();
+    let r = row(&[&words, &sp, &go], 12.0);
+    width(&r, WIDTH - 52.0);
+    let s = app()
+        .map(|a| a.settings.borrow().clone())
+        .unwrap_or_default();
+    let v = label(&format!("Owl {}", selfupdate::VERSION), Style::Head);
+    let (status, next, check) = update::lines();
+    let state = column(&[&v, &status, &next], 2.0);
+    let sp = spacer();
+    let top = row(&[&state, &sp, &check], 12.0);
+    width(&top, WIDTH - 52.0);
+    // The hours of the day, after "at any time".
+    let hours: Vec<String> = std::iter::once("Any Time".to_owned())
+        .chain((0..24).map(|h| format!("{h:02}:00")))
+        .collect();
+    let hours: Vec<&str> = hours.iter().map(String::as_str).collect();
+    let hour = popup(
+        &hours,
+        s.update_hour.map_or(0, |h| h.min(23) as usize + 1),
+        "Time of day",
+        |i| {
+            change(|s| s.update_hour = i.checked_sub(1).map(|h| h as u32));
+            update::refresh();
+        },
+    );
+    let by_itself = switch(
+        "Install new versions automatically",
+        s.update_install,
+        |on, _| {
+            change(|s| s.update_install = on);
+            update::refresh();
+        },
+    );
+    let now = selfupdate::EVERY
+        .iter()
+        .position(|e| e.0 == s.update_check)
+        .unwrap_or(0);
+    let (h, b) = (hour.clone(), by_itself.clone());
+    let names: Vec<&str> = selfupdate::EVERY.iter().map(|e| e.1).collect();
+    let every = popup(&names, now, "Look for new versions", move |i| {
+        h.setEnabled(i > 0);
+        b.setEnabled(i > 0);
+        change(|s| s.update_check = selfupdate::EVERY[i.min(3)].0.into());
+        update::refresh();
+    });
+    // One edge for both menus.
+    width(&every, 150.0);
+    width(&hour, 150.0);
+    let usable = selfupdate::usable(&env());
+    check.setEnabled(usable);
+    every.setEnabled(usable);
+    hour.setEnabled(usable && now > 0);
+    by_itself.setEnabled(usable && now > 0);
+    let every = field(
+        "Look for new versions",
+        "Owl asks for its latest version. Nothing about you or your Mac is sent.",
+        &every,
+    );
+    let hour = field(
+        "Time of day",
+        "If the Mac is off or asleep then, Owl looks as soon as it can.",
+        &hour,
+    );
+    let by_itself = field(
+        "Install new versions automatically",
+        "Owl does this while none of its windows is open, or when you quit it.",
+        &by_itself,
+    );
+    pane(&[&top, &line(), &every, &hour, &by_itself, &line(), &r])
+}
+
+fn remove_owl() {
+    let e = env();
+    let p = selfremove::plan(&e);
+    let mut text = format!(
+        "This removes:\n{}",
+        p.paths
+            .iter()
+            .map(|p| format!("• {}", e.pretty(p)))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    if p.vault || ops::has_vault(&e) {
+        text += "\n• the protected copies of system files (needs an administrator)";
+    }
+    if p.undoable > 0 {
+        text += &format!(
+            "\n\n{} can still be undone. That will no longer be possible. Files already in the Trash stay there.",
+            fsutil::count(p.undoable, "operation")
+        );
+    }
+    ask(
+        "Uninstall Owl?",
+        &text,
+        &["Uninstall Owl", "Cancel"],
+        true,
+        |i| {
+            if i != 0 {
+                return;
+            }
+            let e = env();
+            if let Some(a) = app() {
+                a.leave();
+            }
+            flow::change(
+                move || selfremove::run(&e),
+                |r| {
+                    let (title, text) = match r {
+                        Ok(r) if r.left.is_empty() && !r.unchecked.is_empty() => (
+                            "Owl is gone".to_owned(),
+                            format!(
+                                "Owl could not check these places, so something may be left there:\n{}",
+                                r.unchecked
+                                    .iter()
+                                    .map(|l| format!("• {}", l.what))
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            ),
+                        ),
+                        Ok(r) if r.left.is_empty() => (
+                            "Owl is gone".to_owned(),
+                            "Nothing of it is left on this Mac. It closes now.".to_owned(),
+                        ),
+                        Ok(r) => (
+                            format!("{} left", fsutil::count(r.left.len(), "item")),
+                            r.left
+                                .iter()
+                                .map(|l| format!("{}\n{}. {}.", l.what, l.why, l.action))
+                                .collect::<Vec<_>>()
+                                .join("\n\n"),
+                        ),
+                        Err(w) => {
+                            if let Some(a) = app() {
+                                a.stay();
+                            }
+                            tell("Owl was not removed", &w);
+                            return;
+                        }
+                    };
+                    if let Some(a) = app() {
+                        a.gone();
+                    }
+                    // Leaves without saving anything, so nothing is written again.
+                    ask(&title, &text, &["Close"], false, |_| std::process::exit(0));
+                },
+            );
+        },
+    );
+}
+
+impl Prefs {
+    pub fn new() -> Rc<Self> {
+        let tabs = NSTabViewController::new(mtm());
+        tabs.setTabStyle(NSTabViewControllerTabStyle::Toolbar);
+        let add = |title: &str, sym: &str, v: View| {
+            let c = NSViewController::new(mtm());
+            c.setTitle(Some(&ns(&tr(title))));
+            v.layoutSubtreeIfNeeded();
+            c.setPreferredContentSize(v.fittingSize());
+            c.setView(&v);
+            let i = NSTabViewItem::tabViewItemWithViewController(&c);
+            i.setLabel(&ns(&tr(title)));
+            i.setImage(symbol(sym).as_deref());
+            tabs.addTabViewItem(&i);
+        };
+        add("General", "gearshape", general());
+        add("Menu Bar", "menubar.rectangle", bar());
+        add("Alerts", "bell", alerts());
+        add("Exclusions", "lock", exclusions());
+        add("Owl", "info.circle", owl());
+        let win = NSWindow::windowWithContentViewController(&tabs);
+        win.setStyleMask(NSWindowStyleMask::Titled | NSWindowStyleMask::Closable);
+        win.setToolbarStyle(NSWindowToolbarStyle::Preference);
+        win.setRestorable(false);
+        // SAFETY: held by Rust until it closes.
+        unsafe { win.setReleasedWhenClosed(false) };
+        let d = Closer::alloc(mtm()).set_ivars(());
+        // SAFETY: plain init of NSObject.
+        let d: Retained<Closer> = unsafe { msg_send![super(d), init] };
+        win.setDelegate(Some(ProtocolObject::from_ref(&*d)));
+        keep(&win, &d);
+        win.center();
+        Rc::new(Self { win, tabs })
+    }
+
+    pub fn window(&self) -> Retained<NSWindow> {
+        self.win.clone()
+    }
+
+    /// Closes without telling the app, which opens it again in another language.
+    pub fn leave(&self) {
+        self.win.setDelegate(None);
+        self.win.close();
+    }
+
+    pub fn front(&self) {
+        self.win.makeKeyAndOrderFront(None);
+    }
+}

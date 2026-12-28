@@ -1,0 +1,1298 @@
+//! Pages about the running Mac: Overview, Processes, Startup, Maintenance, Updates and History.
+use super::cards::{self, Card};
+use super::flow::{self, RemoveButton};
+use super::kit::*;
+use super::outline::{Icon, List, Row, col};
+use super::screen::{self, Note, Screen};
+use super::{Page, app, env};
+use crate::fsutil::{self, Ctl, human, human_mem};
+use crate::i18n::tr;
+use crate::journal::{self, Mode, Operation, State, Step};
+use crate::monitor::{self, Group, Snap};
+use crate::startup::{self, Entry, Kind};
+use crate::updates::{self, Candidate, Source, Update};
+use crate::{maintenance, ops};
+use objc2::rc::Retained;
+use objc2_app_kit::*;
+use objc2_foundation::*;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+
+type Me<T> = Rc<RefCell<Weak<T>>>;
+
+/// A click handler for a page that does not exist yet when its buttons are made.
+fn act<T: 'static>(me: &Me<T>, f: impl Fn(Rc<T>) + 'static) -> impl Fn() + 'static {
+    let me = me.clone();
+    move || {
+        let p = me.borrow().upgrade();
+        if let Some(p) = p {
+            f(p);
+        }
+    }
+}
+
+// ---- Overview ----
+
+pub struct Overview {
+    view: View,
+    grid: Retained<cards::Grid>,
+    cards: Vec<Card>,
+}
+
+impl Overview {
+    pub fn new() -> Rc<Self> {
+        let cards: Vec<Card> = cards::ALL.iter().map(|k| Card::new(*k, false)).collect();
+        let grid = cards::grid(&cards);
+        let scroll = scrolling(&grid);
+        let view = NSView::new(mtm());
+        fill(&scroll, &view, [0.0; 4]);
+        Rc::new(Self { view, grid, cards })
+    }
+}
+
+impl Page for Overview {
+    fn view(&self) -> View {
+        self.view.clone()
+    }
+    fn refreshes(&self) -> bool {
+        false
+    }
+    fn wants(&self) -> u32 {
+        monitor::ALL & !monitor::PROCS
+    }
+    fn tick(&self, d: &monitor::Shared) {
+        let mut moved = false;
+        for c in &self.cards {
+            let hide = !c.show(d);
+            moved |= c.view.isHidden() != hide || c.grew();
+            c.view.setHidden(hide);
+        }
+        if moved {
+            self.grid.setNeedsLayout(true);
+        }
+    }
+}
+
+// ---- Processes ----
+
+pub struct Processes {
+    view: View,
+    list: List,
+    text: Retained<NSTextField>,
+    quit: Retained<NSButton>,
+    force: Retained<NSButton>,
+    groups: RefCell<Vec<Group>>,
+}
+
+impl Processes {
+    pub fn new() -> Rc<Self> {
+        let list = List::new(
+            "Running apps and processes",
+            "Name",
+            &[
+                col("CPU", 70.0, true),
+                col("Memory", 80.0, true),
+                col("Disk", 90.0, true),
+                col("Processes", 84.0, true),
+            ],
+            false,
+        );
+        list.sort(1, false);
+        let me = Me::<Self>::default();
+        let quit = button("Quit", act(&me, |p| p.end(false)));
+        let force = button("Force Quit…", act(&me, |p| p.end(true)));
+        let text = label("", Style::Body);
+        let bar = screen::bar(&text, &[&force, &quit]);
+        let s = Screen::new(None, &list.scroll, Some(&bar));
+        let p = Rc::new(Self {
+            view: s.view.clone(),
+            list,
+            text,
+            quit,
+            force,
+            groups: RefCell::default(),
+        });
+        *me.borrow_mut() = Rc::downgrade(&p);
+        p.list.on_select(act_with(&me, |p, _| p.enable()));
+        p.enable();
+        p
+    }
+
+    fn chosen(&self) -> Option<Group> {
+        let r = self.list.selected().into_iter().next()?;
+        let g = self.groups.borrow();
+        if let Some(pid) = r
+            .key
+            .strip_prefix("pid ")
+            .and_then(|p| p.parse::<i32>().ok())
+        {
+            let (g, p) = g
+                .iter()
+                .find_map(|g| Some((g, g.procs.iter().find(|p| p.pid == pid)?)))?;
+            // One process of an app is ended on its own, not the whole app.
+            return Some(Group {
+                name: format!("{} ({})", p.name, g.name),
+                app: None,
+                procs: vec![p.clone()],
+                ..Default::default()
+            });
+        }
+        g.iter().find(|g| key(g) == r.key).cloned()
+    }
+
+    fn enable(&self) {
+        let on = self.chosen().is_some();
+        for b in [&self.quit, &self.force] {
+            b.setEnabled(on);
+            b.setHidden(!on);
+        }
+    }
+
+    fn end(&self, force: bool) {
+        let Some(g) = self.chosen() else { return };
+        let go = move |g: Group| {
+            let (e, name) = (env(), g.name.clone());
+            spawn(
+                move || monitor::end(&e, &g, force),
+                move |r| {
+                    if let Err(w) = r {
+                        tell(&format!("{name} did not quit"), &format!("{w}."));
+                    }
+                },
+            );
+        };
+        if force {
+            ask(
+                &format!("Force {} to quit?", g.name),
+                "It ends at once. Unsaved changes are lost.",
+                &["Force Quit", "Cancel"],
+                true,
+                move |i| {
+                    if i == 0 {
+                        go(g.clone());
+                    }
+                },
+            );
+        } else {
+            go(g);
+        }
+    }
+}
+
+/// Like `act`, for handlers that also get a value.
+fn act_with<T: 'static, V: 'static>(
+    me: &Me<T>,
+    f: impl Fn(Rc<T>, V) + 'static,
+) -> impl Fn(V) + 'static {
+    let me = me.clone();
+    move |v| {
+        let p = me.borrow().upgrade();
+        if let Some(p) = p {
+            f(p, v);
+        }
+    }
+}
+
+thread_local! {
+    static WANTED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Opens the Processes page with this one selected.
+pub fn show_process(g: &Group) {
+    WANTED.set(Some(key(g)));
+    if let Some(a) = app() {
+        a.go("processes");
+    }
+}
+
+fn key(g: &Group) -> String {
+    g.app.as_ref().map_or_else(
+        || format!("{} {}", g.name, g.procs.first().map_or(0, |p| p.uid)),
+        |a| a.display().to_string(),
+    )
+}
+
+impl Page for Processes {
+    fn view(&self) -> View {
+        self.view.clone()
+    }
+    fn refreshes(&self) -> bool {
+        false
+    }
+    fn wants(&self) -> u32 {
+        monitor::PROCS
+    }
+    fn tick(&self, d: &monitor::Shared) {
+        let s: &Snap = &d.now;
+        if s.groups.is_empty() {
+            return;
+        }
+        let rate = |b: u64| {
+            if b == 0 {
+                "–".into()
+            } else {
+                format!("{}/s", human(b))
+            }
+        };
+        let rows = s
+            .groups
+            .iter()
+            .map(|g| {
+                let kid = |p: &monitor::Proc| Row {
+                    cols: vec![
+                        format!("{:.1}%", p.cpu),
+                        human_mem(p.mem),
+                        rate(p.disk),
+                        format!("PID {}", p.pid),
+                    ],
+                    order: vec![0.0, p.cpu, p.mem as f64, p.disk as f64, f64::from(p.pid)],
+                    path: p.path.clone(),
+                    ..Row::new(format!("pid {}", p.pid), p.name.clone())
+                };
+                Row {
+                    icon: g
+                        .app
+                        .clone()
+                        .map_or_else(|| Icon::Symbol("terminal".into()), Icon::File),
+                    cols: vec![
+                        format!("{:.1}%", g.cpu),
+                        human_mem(g.mem),
+                        rate(g.disk),
+                        g.procs.len().to_string(),
+                    ],
+                    order: vec![
+                        0.0,
+                        g.cpu,
+                        g.mem as f64,
+                        g.disk as f64,
+                        g.procs.len() as f64,
+                    ],
+                    path: g
+                        .app
+                        .clone()
+                        .or_else(|| g.procs.first().and_then(|p| p.path.clone())),
+                    kids: if g.procs.len() > 1 {
+                        g.procs.iter().map(kid).collect()
+                    } else {
+                        vec![]
+                    },
+                    ..Row::new(key(g), g.name.clone())
+                }
+            })
+            .collect();
+        *self.groups.borrow_mut() = s.groups.clone();
+        self.list.set(rows);
+        if let Some(k) = WANTED.take() {
+            self.list.select(&k);
+        }
+        let n: usize = s.groups.iter().map(|g| g.procs.len()).sum();
+        set(
+            &self.text,
+            &format!(
+                "CPU {:.0}%  ·  Memory {} of {}  ·  {}",
+                s.cpu,
+                human_mem(s.memory.used),
+                human_mem(s.memory.total),
+                fsutil::count(n, "process")
+            ),
+        );
+        self.enable();
+    }
+    fn search(&self, q: &str) {
+        self.list.filter(q);
+    }
+    fn paths(&self) -> Vec<PathBuf> {
+        self.list.paths()
+    }
+}
+
+// ---- Startup ----
+
+pub struct Startup {
+    screen: Rc<Screen>,
+    list: List,
+    text: Retained<NSTextField>,
+    toggle: Retained<NSButton>,
+    remove: RemoveButton,
+    all: RefCell<Vec<Entry>>,
+    fresh: Cell<bool>,
+    me: Me<Self>,
+}
+
+impl Startup {
+    pub fn new() -> Rc<Self> {
+        let list = List::new(
+            "Items that start by themselves",
+            "Name",
+            &[col("Status", 120.0, false)],
+            false,
+        );
+        let me = Me::<Self>::default();
+        let toggle = button("Turn Off", act(&me, |p| p.flip()));
+        let m = me.clone();
+        let remove = RemoveButton::new(move |mode| {
+            let p = m.borrow().upgrade();
+            if let Some(p) = p {
+                p.delete(mode);
+            }
+        });
+        let text = label("", Style::Body);
+        let [a, b, c] = remove.views();
+        let bar = screen::bar(&text, &[&toggle, a, b, c]);
+        let screen = Screen::new(None, &list.scroll, Some(&bar));
+        let p = Rc::new(Self {
+            screen,
+            list,
+            text,
+            toggle,
+            remove,
+            all: RefCell::default(),
+            fresh: Cell::new(false),
+            me: me.clone(),
+        });
+        *me.borrow_mut() = Rc::downgrade(&p);
+        p.list.on_select(act_with(&me, |p, _| p.enable()));
+        p.enable();
+        p
+    }
+
+    fn load(&self) {
+        let Some(me) = self
+            .me
+            .borrow()
+            .upgrade()
+            .filter(|_| !self.screen.is_changing())
+        else {
+            return;
+        };
+        self.fresh.set(true);
+        if self.all.borrow().is_empty() {
+            self.screen.wait("Reading login and background items");
+        }
+        let e = env();
+        spawn(
+            move || startup::list(&e),
+            move |v| {
+                *me.all.borrow_mut() = v;
+                if !me.screen.is_changing() {
+                    me.draw();
+                }
+            },
+        );
+    }
+
+    fn draw(&self) {
+        let all = self.all.borrow();
+        if all.is_empty() {
+            self.screen.note(Note {
+                symbol: "power",
+                title: "Nothing starts by itself",
+                text: "Apps you add to your login items and background programs show up here.",
+                buttons: vec![],
+                ..Default::default()
+            });
+            return;
+        }
+        self.screen.ready();
+        let e = env();
+        let mut rows: Vec<Row> = Vec::new();
+        for x in all.iter() {
+            let t = x.kind.title();
+            if rows.last().is_none_or(|r| r.title != t) {
+                rows.push(Row {
+                    strong: true,
+                    words: true,
+                    open: true,
+                    icon: Icon::Symbol("power".into()),
+                    ..Row::new(t, t)
+                });
+            }
+            let sub = match (&x.broken, &x.owner) {
+                (Some(b), _) => b.clone(),
+                (_, Some(_)) => x.label.clone(),
+                _ => format!(
+                    "{}{}",
+                    x.label,
+                    x.program
+                        .as_ref()
+                        .map(|p| format!("  ·  {}", e.pretty(p)))
+                        .unwrap_or_default()
+                ),
+            };
+            let icon = match (&x.broken, &x.owner) {
+                (Some(_), _) => Icon::Warn("exclamationmark.triangle".into()),
+                (_, Some(o)) => Icon::File(o.clone()),
+                _ => Icon::Symbol("gearshape".into()),
+            };
+            if let Some(r) = rows.last_mut() {
+                r.kids.push(Row {
+                    sub,
+                    icon,
+                    cols: vec![x.status().into()],
+                    path: x.plist.clone().or(x.program.clone()),
+                    ..Row::new(x.key(), x.name.clone())
+                });
+            }
+        }
+        let bad = all.iter().filter(|x| x.broken.is_some()).count();
+        self.list.set(rows);
+        set(
+            &self.text,
+            &if bad > 0 {
+                format!("{}, {bad} broken", fsutil::count(all.len(), "item"))
+            } else {
+                fsutil::count(all.len(), "item")
+            },
+        );
+        drop(all);
+        self.enable();
+    }
+
+    fn chosen(&self) -> Option<Entry> {
+        let k = self.list.selected().into_iter().next()?.key;
+        self.all.borrow().iter().find(|e| e.key() == k).cloned()
+    }
+
+    fn enable(&self) {
+        let c = self.chosen();
+        let on = c.as_ref().is_none_or(|c| c.enabled);
+        retitle(&self.toggle, if on { "Turn Off" } else { "Turn On" });
+        self.toggle
+            .setEnabled(c.as_ref().is_some_and(Entry::switchable));
+        // Says why a button is off.
+        let tip = c.as_ref().filter(|c| !c.switchable()).map(|_| {
+            ns(&tr(
+                "Its app or System Settings > General > Login Items can switch it",
+            ))
+        });
+        self.toggle.setToolTip(tip.as_deref());
+        self.toggle.setHidden(c.is_none());
+        self.remove.enable(c.is_some_and(|c| c.removable()), false);
+    }
+
+    fn flip(&self) {
+        let (Some(c), Some(me)) = (self.chosen(), self.me.borrow().upgrade()) else {
+            return;
+        };
+        if c.kind == Kind::LoginItem {
+            // macOS knows no login item that is off: it is on the list or not.
+            return self.delete(Mode::Recoverable);
+        }
+        self.toggle.setEnabled(false);
+        self.remove.view.setEnabled(false);
+        let e = env();
+        let name = c.name.clone();
+        flow::change(
+            move || {
+                if c.enabled {
+                    startup::disable(&e, &c)
+                        .failed
+                        .first()
+                        .map_or(Ok(()), |f| Err(f.why.clone()))
+                } else {
+                    startup::enable(&e, &c)
+                }
+            },
+            move |r| {
+                me.load();
+                flow::changed();
+                if let Err(w) = r {
+                    tell(&format!("{name} was not changed"), &format!("{w}."));
+                }
+            },
+        );
+    }
+
+    fn delete(&self, mode: Mode) {
+        let (Some(c), Some(me)) = (self.chosen(), self.me.borrow().upgrade()) else {
+            return;
+        };
+        let go = move |c: Entry| {
+            let (e, me) = (env(), me.clone());
+            me.screen.change(&format!("Removing {}", c.name), None);
+            let s = me.screen.clone();
+            flow::change(
+                move || startup::remove(&e, &c, mode),
+                move |r| flow::done(&s, &r, mode, Rc::new(move || me.load())),
+            );
+        };
+        let login = c.kind == Kind::LoginItem;
+        let mode = if login { Mode::Recoverable } else { mode };
+        let root = c.plist.as_deref().is_some_and(crate::safety::needs_root);
+        let text = if login && c.program.is_none() {
+            "It is taken off the list of apps that open at login. You cannot undo this."
+        } else if login {
+            "It no longer opens at login. The app itself stays. You can undo this in History."
+        } else if mode == Mode::Erase {
+            "It is stopped and its file is deleted at once. You cannot undo this."
+        } else if root {
+            "It is stopped and its file goes to a protected folder. An administrator password is needed. You can undo this in History."
+        } else {
+            "It is stopped and its file goes to the Trash. You can undo this in History."
+        };
+        ask(
+            &format!("Remove {}?", c.name),
+            text,
+            &[
+                if mode == Mode::Erase {
+                    "Erase"
+                } else {
+                    "Remove"
+                },
+                "Cancel",
+            ],
+            mode == Mode::Erase,
+            move |i| {
+                if i == 0 {
+                    go(c.clone());
+                }
+            },
+        );
+    }
+}
+
+impl Page for Startup {
+    fn view(&self) -> View {
+        self.screen.view.clone()
+    }
+    fn shown(&self) {
+        if !self.fresh.get() {
+            self.load();
+        }
+    }
+    fn refresh(&self) {
+        self.load();
+    }
+    fn stale(&self) {
+        // The result of a removal stays until the user is done with it.
+        if self.screen.is_ready() || self.all.borrow().is_empty() {
+            self.fresh.set(false);
+        }
+    }
+    fn search(&self, q: &str) {
+        self.list.filter(q);
+    }
+    fn paths(&self) -> Vec<PathBuf> {
+        self.list.paths()
+    }
+}
+
+// ---- Maintenance ----
+
+pub struct Maintenance {
+    view: View,
+}
+
+impl Maintenance {
+    pub fn new() -> Rc<Self> {
+        let intro = para(
+            "These tasks still have a real effect on this version of macOS. None of them is needed regularly. Use one when you see the problem it is for.",
+            Style::Small,
+            620.0,
+        );
+        let col = column(&[&intro], 14.0);
+        col.setEdgeInsets(NSEdgeInsets {
+            top: 18.0,
+            left: 20.0,
+            bottom: 20.0,
+            right: 20.0,
+        });
+        let mut rows = Vec::new();
+        for t in maintenance::TASKS {
+            let icon = mark(t.symbol, 20.0);
+            width(&icon, 32.0);
+            let name = label(t.title, Style::Head);
+            let result = para("", Style::Small, 460.0);
+            result.setHidden(true);
+            result.setTextColor(Some(&NSColor::labelColor()));
+            let when = para(t.when, Style::Small, 460.0);
+            let effect = para(
+                &format!(
+                    "{}{}",
+                    t.effect,
+                    if t.root {
+                        " Needs an administrator."
+                    } else {
+                        ""
+                    }
+                ),
+                Style::Small,
+                460.0,
+            );
+            let words = column(&[&name, &when, &effect, &result], 3.0);
+            let spin = NSProgressIndicator::new(mtm());
+            spin.setStyle(NSProgressIndicatorStyle::Spinning);
+            spin.setControlSize(NSControlSize::Small);
+            spin.setDisplayedWhenStopped(false);
+            let btn = button(t.button, || {});
+            let weak = objc2::rc::Weak::from_retained(&btn);
+            let (s, r) = (spin.clone(), result.clone());
+            on(&btn, move || {
+                let Some(b) = weak.load() else { return };
+                let (s, r) = (s.clone(), r.clone());
+                let e = env();
+                let go = move || {
+                    b.setEnabled(false);
+                    // SAFETY: no sender is needed.
+                    unsafe { s.startAnimation(None) };
+                    let (b, s, r, e) = (b.clone(), s.clone(), r.clone(), e.clone());
+                    flow::change(
+                        move || maintenance::run(&e, t.task, &Ctl::default()),
+                        move |o| {
+                            b.setEnabled(true);
+                            // SAFETY: no sender is needed.
+                            unsafe { s.stopAnimation(None) };
+                            let text = match o {
+                                Ok(t) => t,
+                                Err(w) => format!("{} {}.", tr("This did not work."), tr(&w)),
+                            };
+                            set(&r, &text);
+                            r.setHidden(false);
+                            announce(&text);
+                        },
+                    );
+                };
+                if t.key == "snapshots" || t.key == "spotlight" {
+                    ask(
+                        &format!("{}?", tr(t.title)),
+                        t.effect,
+                        &[t.button, "Cancel"],
+                        t.key == "snapshots",
+                        move |i| {
+                            if i == 0 {
+                                go();
+                            }
+                        },
+                    );
+                } else {
+                    go();
+                }
+            });
+            btn.setAccessibilityLabel(Some(&ns(&format!("{}: {}", tr(t.button), tr(t.title)))));
+            btn.setAccessibilityIdentifier(Some(&ns(&format!("task {}", t.key))));
+            let sp = spacer();
+            let r = row(&[&icon, &words, &sp, &spin, &btn], 12.0);
+            rows.push(r);
+        }
+        let p = cards::grouped(&rows);
+        col.addArrangedSubview(&p);
+        stretch(&p, &col, 20.0);
+        let scroll = scrolling(&col);
+        let view = NSView::new(mtm());
+        fill(&scroll, &view, [0.0; 4]);
+        Rc::new(Self { view })
+    }
+}
+
+impl Page for Maintenance {
+    fn view(&self) -> View {
+        self.view.clone()
+    }
+    fn refreshes(&self) -> bool {
+        false
+    }
+}
+
+// ---- Updates ----
+
+pub struct Updates {
+    screen: Rc<Screen>,
+    list: List,
+    text: Retained<NSTextField>,
+    install: Retained<NSButton>,
+    /// Asks for the versions, once it says which servers that contacts.
+    ask: Retained<NSButton>,
+    can: RefCell<Vec<Candidate>>,
+    found: RefCell<Vec<Update>>,
+    asked: Cell<bool>,
+    me: Me<Self>,
+}
+
+impl Updates {
+    pub fn new() -> Rc<Self> {
+        let list = List::new(
+            "Apps and their updates",
+            "App",
+            &[
+                col("Installed", 120.0, false),
+                col("Available", 160.0, false),
+            ],
+            false,
+        );
+        let me = Me::<Self>::default();
+        let install = button("Update", act(&me, |p| p.go()));
+        let text = label("", Style::Body);
+        let ask = button("Check Now", act(&me, |p| p.check()));
+        let about = icon_button(
+            "info.circle",
+            "What is contacted",
+            act(&me, |p| p.explain()),
+        );
+        let bar = screen::bar(&text, &[&about, &ask, &install]);
+        let screen = Screen::new(None, &list.scroll, Some(&bar));
+        let p = Rc::new(Self {
+            screen,
+            list,
+            text,
+            install,
+            ask,
+            can: RefCell::default(),
+            found: RefCell::default(),
+            asked: Cell::new(false),
+            me: me.clone(),
+        });
+        *me.borrow_mut() = Rc::downgrade(&p);
+        p.list.on_select(act_with(&me, |p, _| p.enable()));
+        p
+    }
+
+    fn start(&self) {
+        let Some(me) = self.me.borrow().upgrade() else {
+            return;
+        };
+        self.asked.set(true);
+        self.screen.wait("Reading which apps can be checked");
+        let e = env();
+        spawn(move || updates::candidates(&e), move |c| me.offer(c));
+    }
+
+    fn offer(&self, c: Vec<Candidate>) {
+        if c.is_empty() {
+            self.screen.note(Note { symbol: "arrow.down.app", title: "No apps to check", text: "Owl can check apps installed with Homebrew and apps that publish their own update feed. App Store apps update in the App Store.", buttons: vec![], ..Default::default() });
+            return;
+        }
+        *self.can.borrow_mut() = c;
+        self.found.borrow_mut().clear();
+        self.screen.ready();
+        self.draw();
+    }
+
+    /// Names every server and what it is asked about.
+    fn explain(&self) {
+        let c = self.can.borrow();
+        let hosts = updates::hosts(&c);
+        let mut text = format!(
+            "Owl looks for app updates only when you ask. If you check now, it contacts {} to ask for the latest version of {}. Nothing about you or your Mac is sent.{}",
+            if hosts.len() == 1 {
+                "this server"
+            } else {
+                "these servers"
+            },
+            fsutil::count(c.len(), "app"),
+            if c.iter().any(|c| matches!(c.source, Source::Sparkle(_))) {
+                " An app's own feed may pass the question on to another address."
+            } else {
+                ""
+            }
+        );
+        for h in &hosts {
+            let of: Vec<&str> = c
+                .iter()
+                .filter(|c| match &c.source {
+                    Source::Homebrew(_) => h == "formulae.brew.sh",
+                    Source::Sparkle(u) => updates::host(u) == *h,
+                })
+                .map(|c| c.app.name.as_str())
+                .collect();
+            text += &format!("\n\n{h}\n{}", of.join(", "));
+        }
+        tell("What is contacted", &text);
+    }
+
+    fn check(&self) {
+        let Some(me) = self.me.borrow().upgrade() else {
+            return;
+        };
+        let c = self.can.borrow().clone();
+        let ctl = Ctl::default();
+        let e = env();
+        self.screen.work("Asking for the latest versions", &ctl);
+        spawn(
+            move || {
+                let u = updates::check(&e, &c, &ctl);
+                (u, ctl.stopped())
+            },
+            move |(u, stopped)| {
+                me.screen.ready();
+                if !stopped {
+                    *me.found.borrow_mut() = u;
+                }
+                me.draw();
+            },
+        );
+    }
+
+    /// The apps that can be checked, before anything was asked.
+    fn waiting(&self) {
+        let c = self.can.borrow();
+        self.list.set(
+            c.iter()
+                .map(|c| Row {
+                    icon: Icon::File(c.app.path.clone()),
+                    sub: origin(&c.source),
+                    cols: vec![c.app.version.clone(), tr("Not checked")],
+                    raw: true,
+                    path: Some(c.app.path.clone()),
+                    ..Row::new(c.app.path.to_string_lossy(), c.app.name.clone())
+                })
+                .collect(),
+        );
+        let hosts = updates::hosts(&c);
+        set(
+            &self.text,
+            &match &hosts[..] {
+                [one] => format!("Checking contacts {one}"),
+                all => format!("Checking contacts {}", fsutil::count(all.len(), "server")),
+            },
+        );
+        retitle(&self.ask, "Check Now");
+        self.ask.setKeyEquivalent(&ns("\r"));
+        prime(&self.ask);
+        drop(c);
+        self.enable();
+    }
+
+    fn draw(&self) {
+        if self.found.borrow().is_empty() {
+            return self.waiting();
+        }
+        retitle(&self.ask, "Check Again");
+        self.ask.setKeyEquivalent(&ns(""));
+        self.ask.setBezelColor(None);
+        let f = self.found.borrow();
+        let mut rows: Vec<Row> = f
+            .iter()
+            .map(|u| Row {
+                icon: Icon::File(u.app.path.clone()),
+                sub: origin(&u.source),
+                cols: vec![
+                    u.app.version.clone(),
+                    match (&u.newer, &u.error) {
+                        (Some(v), _) => v.clone(),
+                        (_, Some(_)) => tr("Not checked"),
+                        _ => tr("Up to date"),
+                    },
+                ],
+                raw: true,
+                order: vec![],
+                path: Some(u.app.path.clone()),
+                ..Row::new(u.app.path.to_string_lossy(), u.app.name.clone())
+            })
+            .collect();
+        rows.sort_by_key(|r| {
+            !f.iter()
+                .any(|u| u.newer.is_some() && u.app.path.to_string_lossy() == r.key)
+        });
+        for (r, u) in rows.iter_mut().filter_map(|r| {
+            f.iter()
+                .find(|u| u.app.path.to_string_lossy() == r.key)
+                .map(|u| (r, u))
+        }) {
+            if let Some(e) = &u.error {
+                r.sub = format!("Could not be checked: {e}");
+            }
+        }
+        self.list.set(rows);
+        let n = f.iter().filter(|u| u.newer.is_some()).count();
+        let bad = f.iter().filter(|u| u.error.is_some()).count();
+        let mut t = match n {
+            0 if bad == 0 => "Everything is up to date".into(),
+            0 => "No updates found".into(),
+            n => format!("{} available", fsutil::count(n, "update")),
+        };
+        if bad > 0 {
+            t += &format!("  ·  {} could not be checked", fsutil::count(bad, "app"));
+        }
+        set(&self.text, &t);
+        drop(f);
+        self.enable();
+    }
+
+    fn chosen(&self) -> Option<Update> {
+        let k = self.list.selected().into_iter().next()?.key;
+        self.found
+            .borrow()
+            .iter()
+            .find(|u| u.app.path.to_string_lossy() == k && u.newer.is_some())
+            .cloned()
+    }
+
+    fn enable(&self) {
+        let c = self.chosen();
+        self.install.setEnabled(c.is_some());
+        self.install.setHidden(c.is_none());
+        retitle(
+            &self.install,
+            match c.as_ref().map(|c| &c.source) {
+                Some(Source::Sparkle(_)) => "Open App to Update",
+                _ => "Update",
+            },
+        );
+    }
+
+    fn go(&self) {
+        let (Some(u), Some(me)) = (self.chosen(), self.me.borrow().upgrade()) else {
+            return;
+        };
+        let v = u.newer.clone().unwrap_or_default();
+        let text = match &u.source {
+            Source::Homebrew(_) => format!(
+                "Homebrew downloads version {v} and replaces the app. Quit {} first.",
+                u.app.name
+            ),
+            Source::Sparkle(_) => format!(
+                "Owl opens {}, which installs version {v} with its own updater.",
+                u.app.name
+            ),
+        };
+        ask(
+            &format!("Update {}?", u.app.name),
+            &text,
+            &["Update", "Cancel"],
+            false,
+            move |i| {
+                if i != 0 {
+                    return;
+                }
+                let (e, mut u, me) = (env(), u.clone(), me.clone());
+                me.screen.change(&format!("Updating {}", u.app.name), None);
+                super::flow::change(
+                    move || (updates::install(&e, &mut u), u),
+                    move |(r, u)| {
+                        me.screen.ready();
+                        for f in me.found.borrow_mut().iter_mut() {
+                            if f.app.path == u.app.path {
+                                *f = u.clone();
+                            }
+                        }
+                        super::flow::changed();
+                        match r {
+                            Ok(s) => tell("Done", &s),
+                            Err(w) => tell("The update did not work", &w),
+                        }
+                        me.draw();
+                    },
+                );
+            },
+        );
+    }
+}
+
+/// Where the versions of an app come from.
+fn origin(s: &Source) -> String {
+    match s {
+        Source::Homebrew(t) => format!("Homebrew cask {t}"),
+        Source::Sparkle(s) => format!("Feed at {}", updates::host(s)),
+    }
+}
+
+impl Page for Updates {
+    fn view(&self) -> View {
+        self.screen.view.clone()
+    }
+    fn shown(&self) {
+        if !self.asked.get() {
+            self.start();
+        }
+    }
+    fn refresh(&self) {
+        if !self.screen.is_busy() {
+            self.start();
+        }
+    }
+    fn search(&self, q: &str) {
+        self.list.filter(q);
+    }
+    fn paths(&self) -> Vec<PathBuf> {
+        self.list.paths()
+    }
+}
+
+// ---- History ----
+
+pub struct History {
+    screen: Rc<Screen>,
+    list: List,
+    text: Retained<NSTextField>,
+    undo: Retained<NSButton>,
+    vault: Retained<NSButton>,
+    /// Each with the number of files that can no longer be put back.
+    all: RefCell<Vec<(Operation, usize)>>,
+    /// The result of an undo is on screen and stays until the user is done with it.
+    hold: Cell<bool>,
+    me: Me<Self>,
+}
+
+impl History {
+    pub fn new() -> Rc<Self> {
+        let list = List::new(
+            "What Owl did",
+            "Operation",
+            &[
+                col("Result", 230.0, false),
+                col("Size", 80.0, true),
+                col("When", 160.0, false),
+            ],
+            false,
+        );
+        let me = Me::<Self>::default();
+        let undo = button("Undo", act(&me, |p| p.go()));
+        let vault = button("Delete Protected Copies…", act(&me, |p| p.empty()));
+        hint(
+            &vault,
+            "System files Owl removed are kept in a protected folder so you can undo",
+        );
+        let text = label("", Style::Body);
+        let bar = screen::bar(&text, &[&vault, &undo]);
+        let screen = Screen::new(None, &list.scroll, Some(&bar));
+        let p = Rc::new(Self {
+            screen,
+            list,
+            text,
+            undo,
+            vault,
+            all: RefCell::default(),
+            hold: Cell::new(false),
+            me: me.clone(),
+        });
+        *me.borrow_mut() = Rc::downgrade(&p);
+        p.list.on_select(act_with(&me, |p, _| p.enable()));
+        let m = me.clone();
+        p.list.on_menu(move |r| {
+            let (Some(p), Some(id)) = (m.borrow().upgrade(), r.key.parse::<u64>().ok()) else {
+                return vec![];
+            };
+            vec![menu_item("Remove from History…", "", move || {
+                let p = p.clone();
+                ask(
+                    "Remove this entry from the history?",
+                    "You can then no longer undo it with Owl. Files in the Trash stay there.",
+                    &["Remove Entry", "Cancel"],
+                    true,
+                    move |i| {
+                        if i == 0 {
+                            if let Err(e) = ops::forget(&env(), id) {
+                                tell("The entry was not removed", &e.to_string());
+                            }
+                            p.load();
+                        }
+                    },
+                );
+            })]
+        });
+        p
+    }
+
+    pub fn load(&self) {
+        let Some(me) = self.me.borrow().upgrade() else {
+            return;
+        };
+        let e = env();
+        spawn(
+            move || {
+                let vault = ops::has_vault(&e);
+                let all = journal::all(&e).into_iter().map(|o| {
+                    let gone = o.emptied(vault);
+                    (o, gone)
+                });
+                (all.collect(), vault)
+            },
+            move |(v, vault)| {
+                *me.all.borrow_mut() = v;
+                me.vault.setHidden(!vault);
+                me.draw();
+            },
+        );
+    }
+
+    fn draw(&self) {
+        if self.screen.is_busy() || self.hold.get() {
+            return;
+        }
+        let all = self.all.borrow();
+        if all.is_empty() {
+            self.screen.note(Note { symbol: "clock.arrow.circlepath", title: "Nothing has been removed yet", text: "Everything Owl removes is listed here, and you can put it back while the files still exist.", buttons: vec![], ..Default::default() });
+            return;
+        }
+        self.screen.ready();
+        let e = env();
+        let rows = all
+            .iter()
+            .map(|(o, gone)| {
+                let sub = if o.done().any(|r| matches!(r.step, Step::Erase { .. })) {
+                    "Erased for good".into()
+                } else if !o.can_undo() {
+                    String::new()
+                } else if *gone > 0 {
+                    format!("{} can no longer be put back", fsutil::count(*gone, "item"))
+                } else {
+                    "Can be undone".into()
+                };
+                Row {
+                    sub,
+                    icon: Icon::Symbol(
+                        match o.head.kind.as_str() {
+                            "uninstall" => "xmark.app",
+                            "reset" => "arrow.counterclockwise",
+                            "clean" => "sparkles",
+                            "projects" => "hammer",
+                            "duplicates" => "doc.on.doc",
+                            "startup" => "power",
+                            _ => "trash",
+                        }
+                        .into(),
+                    ),
+                    cols: vec![
+                        o.status()
+                            .split(", ")
+                            .map(tr)
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        if o.size() > 0 {
+                            human(o.size())
+                        } else {
+                            "–".into()
+                        },
+                        when(o.head.id as i64 / 1000),
+                    ],
+                    order: vec![0.0, 0.0, o.size() as f64, o.head.id as f64],
+                    kids: o
+                        .records
+                        .iter()
+                        .map(|r| {
+                            let icon = match &r.state {
+                                State::Done => Icon::Plain("minus.circle".into()),
+                                State::Undone => Icon::Plain("arrow.uturn.backward.circle".into()),
+                                State::Failed(_) => Icon::Warn("exclamationmark.triangle".into()),
+                                State::Planned => Icon::Plain("circle.dashed".into()),
+                            };
+                            let state = match r.outcome() {
+                                (s, Some(why)) => format!("{}: {}", tr(s), tr(why)),
+                                (s, None) => s.to_owned(),
+                            };
+                            Row {
+                                icon,
+                                words: true,
+                                cols: vec![
+                                    state,
+                                    if r.step.size() > 0 {
+                                        human(r.step.size())
+                                    } else {
+                                        String::new()
+                                    },
+                                ],
+                                order: vec![0.0, 0.0, r.step.size() as f64, o.head.id as f64],
+                                ..Row::new(format!("{}/{}", o.head.id, r.n), r.step.describe(&e))
+                            }
+                        })
+                        .collect(),
+                    words: true,
+                    ..Row::new(o.head.id.to_string(), o.head.title.clone())
+                }
+            })
+            .collect();
+        self.list.set(rows);
+        set(&self.text, &fsutil::count(all.len(), "operation"));
+        drop(all);
+        self.enable();
+    }
+
+    /// The selected operation and how many of its items can still be put back.
+    fn chosen(&self) -> Option<(Operation, usize)> {
+        let k = self.list.selected().into_iter().next()?.key;
+        let id: u64 = k.split('/').next()?.parse().ok()?;
+        let all = self.all.borrow();
+        let (o, gone) = all.iter().find(|(o, _)| o.head.id == id && o.can_undo())?;
+        let n = o
+            .returnable()
+            .filter(|r| r.step.counts())
+            .count()
+            .saturating_sub(*gone);
+        (n > 0).then(|| (o.clone(), n))
+    }
+
+    fn enable(&self) {
+        let c = self.chosen();
+        self.undo.setEnabled(c.is_some());
+        self.undo.setHidden(c.is_none());
+        retitle(
+            &self.undo,
+            &c.map_or_else(
+                || "Undo".into(),
+                |(o, n)| {
+                    if o.returnable()
+                        .all(|r| matches!(r.step, Step::Disable { .. }))
+                    {
+                        "Turn On Again".into()
+                    } else {
+                        format!("Put Back {}", fsutil::count(n, "Item"))
+                    }
+                },
+            ),
+        );
+    }
+
+    fn go(&self) {
+        let (Some((o, _)), Some(me)) = (self.chosen(), self.me.borrow().upgrade()) else {
+            return;
+        };
+        self.hold.set(true);
+        flow::undo(
+            &self.screen,
+            vec![o.head.id],
+            Rc::new(move || {
+                me.hold.set(false);
+                me.screen.ready();
+                me.load();
+            }),
+        );
+    }
+
+    fn empty(&self) {
+        let Some(me) = self.me.borrow().upgrade() else {
+            return;
+        };
+        let text = "They are the system files Owl removed. Afterwards those files cannot be put back. An administrator password is needed.";
+        ask(
+            "Delete the protected copies for good?",
+            text,
+            &["Delete Copies", "Cancel"],
+            true,
+            move |i| {
+                if i == 0 {
+                    let (e, me) = (env(), me.clone());
+                    flow::change(
+                        move || ops::drop_vault(&e, None),
+                        move |r| {
+                            me.load();
+                            if let Err(w) = r {
+                                tell("The copies were not deleted", &w);
+                            }
+                        },
+                    );
+                }
+            },
+        );
+    }
+}
+
+impl Page for History {
+    fn view(&self) -> View {
+        self.screen.view.clone()
+    }
+    fn shown(&self) {
+        self.load();
+    }
+    fn refresh(&self) {
+        self.load();
+    }
+    fn stale(&self) {
+        if app().is_some_and(|a| a.showing("history")) {
+            self.load();
+        }
+    }
+    fn search(&self, q: &str) {
+        self.list.filter(q);
+    }
+}

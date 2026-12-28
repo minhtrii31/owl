@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "27.0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Format, lint and test
+    # The image named after Xcode 27 is the one that runs macOS 27.
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal -c clippy -c rustfmt
+          rustup default stable
+          mkdir -p target/tmp
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo test
+        run: |
+          set -o pipefail
+          TMPDIR="$PWD/target/tmp" cargo test --locked --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/test.log"
+      - name: Name the tests that failed
+        if: failure()
+        run: |
+          test -e "$RUNNER_TEMP/test.log" || exit 0
+          grep -E -A6 "^thread .* panicked at" "$RUNNER_TEMP/test.log" | grep -v "RUST_BACKTRACE" | head -c 6000 |
+            python3 -c 'import sys; print("::error title=Tests failed::" + sys.stdin.read().replace("%", "%25").replace("\n", "%0A"))'
+      - name: Tests of the scripts
+        run: |
+          python3 scripts/test_clean_dev.py
+          python3 scripts/test_fixture_logic.py

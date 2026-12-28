@@ -1,0 +1,753 @@
+//! A page with groups of things that can be removed: Clean, Leftovers,
+//! Projects, Large Files and Duplicates differ only in what they list.
+use super::flow::{self, Job, RemoveButton, Vet};
+use super::kit::*;
+use super::outline::{Check, Icon, List, Row, RowMenu, col};
+use super::screen::{self, Note, Screen};
+use super::{Page, env};
+use crate::env::Env;
+use crate::fsutil::{self, Ctl, human};
+use crate::item::{self, Item};
+use crate::journal::Mode;
+use objc2::rc::Retained;
+use objc2_app_kit::*;
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+
+#[derive(Clone, Default)]
+pub struct Group {
+    pub title: String,
+    pub about: String,
+    pub symbol: String,
+    pub items: Vec<Item>,
+    pub erase_only: bool,
+    pub open: bool,
+    /// The title is in Owl's own words, not the name of a file.
+    pub words: bool,
+}
+
+pub type Scan = Arc<dyn Fn(&Env, &Ctl) -> Vec<Group> + Send + Sync>;
+
+pub struct Spec {
+    /// Name of the operation in the history.
+    pub title: &'static str,
+    pub kind: &'static str,
+    pub busy: &'static str,
+    /// Symbol, title and text when nothing was found.
+    pub none: (&'static str, &'static str, &'static str),
+    pub vet: Option<Vet>,
+    pub keep: Option<Arc<dyn Fn() -> Vec<crate::disk::Dupes> + Send + Sync>>,
+}
+
+pub struct Items {
+    pub screen: Rc<Screen>,
+    pub list: List,
+    spec: Spec,
+    pub scan: RefCell<Option<Scan>>,
+    groups: RefCell<Vec<Group>>,
+    text: Retained<NSTextField>,
+    remove: RemoveButton,
+    fresh: Cell<bool>,
+    me: RefCell<std::rc::Weak<Self>>,
+    /// Adds to the context menu.
+    pub extra: Slot<RowMenu>,
+    /// Shown instead of scanning when there is no `scan` yet.
+    pub start: Slot<dyn Fn()>,
+}
+
+pub fn title_of(e: &Env, i: &Item) -> (String, String) {
+    let p = e.pretty(&i.path);
+    if i.label == fsutil::name(&i.path) || i.label == p {
+        (p, String::new())
+    } else {
+        (i.label.clone(), format!("  ·  {p}"))
+    }
+}
+
+pub fn item_row(e: &Env, i: &Item, key: String) -> Row {
+    let (title, at) = title_of(e, i);
+    let why = match &i.blocked {
+        Some(b) => format!("Stays: {b}"),
+        None => fsutil::sentence(&i.why),
+    };
+    Row {
+        sub: format!("{why}{at}"),
+        icon: Icon::File(i.path.clone()),
+        check: Some(if i.active() { Check::On } else { Check::Off }),
+        fixed: i.blocked.is_some(),
+        cols: vec![i.what.clone(), i.size_text()],
+        order: vec![0.0, 0.0, i.size as f64],
+        path: Some(i.path.clone()),
+        // A label of its own describes the item; otherwise the title is where it is.
+        words: !at.is_empty(),
+        ..Row::new(key, title)
+    }
+}
+
+/// State of a group's checkbox.
+pub fn group_check(i: &[Item]) -> Check {
+    let on = i.iter().filter(|i| i.active()).count();
+    let can = i.iter().filter(|i| i.blocked.is_none()).count();
+    if on == 0 {
+        Check::Off
+    } else if on == can {
+        Check::On
+    } else {
+        Check::Mixed
+    }
+}
+
+impl Items {
+    pub fn new(name: &str, spec: Spec, head: Option<&NSView>) -> Rc<Self> {
+        let list = List::new(
+            name,
+            "Name",
+            &[col("Kind", 170.0, false), col("Size", 80.0, true)],
+            true,
+        );
+        let text = label("", Style::Body);
+        let slot: Rc<RefCell<std::rc::Weak<Self>>> = Rc::default();
+        let s = slot.clone();
+        let remove = RemoveButton::new(move |m| {
+            if let Some(p) = s.borrow().upgrade() {
+                p.go(m);
+            }
+        });
+        let bar = screen::bar(&text, &remove.views());
+        let screen = Screen::new(head, &list.scroll, Some(&bar));
+        screen.keep_head.set(head.is_some());
+        let p = Rc::new(Self {
+            screen,
+            list,
+            spec,
+            scan: RefCell::default(),
+            groups: RefCell::default(),
+            text,
+            remove,
+            fresh: Cell::new(false),
+            me: RefCell::default(),
+            extra: RefCell::default(),
+            start: RefCell::default(),
+        });
+        *slot.borrow_mut() = Rc::downgrade(&p);
+        *p.me.borrow_mut() = Rc::downgrade(&p);
+        let w = Rc::downgrade(&p);
+        p.list.on_check(move |k, on| {
+            if let Some(p) = w.upgrade() {
+                p.check(&k, on);
+            }
+        });
+        let w = Rc::downgrade(&p);
+        p.list.on_menu(move |r| {
+            w.upgrade()
+                .and_then(|p| p.extra.borrow().clone())
+                .map(|f| f(r))
+                .unwrap_or_default()
+        });
+        p
+    }
+
+    fn rc(&self) -> Option<Rc<Self>> {
+        self.me.borrow().upgrade()
+    }
+
+    /// Looks again, throwing away the current list.
+    pub fn rescan(&self) {
+        self.screen.cancel();
+        let (Some(me), scan) = (self.rc(), self.scan.borrow().clone()) else {
+            return;
+        };
+        let Some(scan) = scan else {
+            if let Some(f) = self.start.borrow().clone() {
+                f();
+            }
+            return;
+        };
+        self.fresh.set(true);
+        let ctl = Ctl::default();
+        self.screen.work(self.spec.busy, &ctl);
+        let (e, c) = (env(), ctl.clone());
+        spawn(move || scan(&e, &c), move |g| me.found(g, ctl.stopped()));
+    }
+
+    fn found(&self, g: Vec<Group>, stopped: bool) {
+        if stopped && g.iter().all(|g| g.items.is_empty()) {
+            let me = self.rc();
+            let again = button("Look Again", move || {
+                if let Some(m) = &me {
+                    m.rescan();
+                }
+            });
+            self.screen.note(Note {
+                symbol: "pause.circle",
+                title: "Stopped",
+                buttons: vec![again],
+                ..Default::default()
+            });
+            return;
+        }
+        self.show(g);
+    }
+
+    pub fn show(&self, g: Vec<Group>) {
+        let any = g.iter().any(|g| !g.items.is_empty() || !g.about.is_empty());
+        *self.groups.borrow_mut() = g;
+        if !any {
+            let (symbol, title, text) = self.spec.none;
+            let me = self.rc();
+            let again = button("Look Again", move || {
+                if let Some(m) = &me {
+                    m.rescan();
+                }
+            });
+            self.screen.note(Note {
+                symbol,
+                title,
+                text,
+                buttons: vec![again],
+                ..Default::default()
+            });
+            return;
+        }
+        self.screen.ready();
+        self.draw();
+    }
+
+    /// Exchanges the group that lists this file, and leaves what is selected elsewhere as it is.
+    fn replace(&self, path: &std::path::Path, new: Group) {
+        {
+            let mut all = self.groups.borrow_mut();
+            let Some(old) = all
+                .iter_mut()
+                .find(|g| g.items.iter().any(|i| i.path == path))
+            else {
+                return;
+            };
+            *old = new;
+        }
+        self.draw();
+    }
+
+    fn draw(&self) {
+        let e = env();
+        let g = self.groups.borrow();
+        let one = g.len() == 1 && g[0].title.is_empty();
+        let mut rows = Vec::new();
+        for (n, g) in g.iter().enumerate() {
+            let kids: Vec<Row> = g
+                .items
+                .iter()
+                .map(|i| item_row(&e, i, format!("{n}/{}", i.path.display())))
+                .collect();
+            if one {
+                rows = kids;
+                break;
+            }
+            let bytes: u64 = g.items.iter().map(|i| i.size).sum();
+            let none = g.items.iter().all(|i| i.blocked.is_some());
+            rows.push(Row {
+                sub: g.about.clone(),
+                icon: Icon::Symbol(g.symbol.clone()),
+                check: Some(group_check(&g.items)),
+                fixed: none,
+                strong: true,
+                words: g.words,
+                open: g.open,
+                cols: vec![
+                    if g.items.is_empty() {
+                        String::new()
+                    } else {
+                        fsutil::count(g.items.len(), "item")
+                    },
+                    if g.items.is_empty() {
+                        "–".into()
+                    } else {
+                        human(bytes)
+                    },
+                ],
+                order: vec![0.0, g.items.len() as f64, bytes as f64],
+                kids,
+                ..Row::new(format!("group {n}"), g.title.clone())
+            });
+        }
+        self.list.set(rows);
+        let all: Vec<&Item> = g.iter().flat_map(|g| &g.items).collect();
+        let bytes: u64 = all.iter().map(|i| i.size).sum();
+        set(&self.text, &fsutil::items(all.len(), bytes));
+        let on: Vec<&Item> = all.into_iter().filter(|i| i.active()).collect();
+        let chosen: u64 = on.iter().map(|i| i.size).sum();
+        // The Trash itself can only be erased; it is never mixed with things that can be moved there.
+        let only = g
+            .iter()
+            .any(|g| g.erase_only && g.items.iter().any(Item::active));
+        self.remove.show(on.len(), chosen, only);
+    }
+
+    fn check(&self, key: &str, on: bool) {
+        {
+            let mut g = self.groups.borrow_mut();
+            let mut erase = None;
+            if let Some(n) = key
+                .strip_prefix("group ")
+                .and_then(|n| n.parse::<usize>().ok())
+            {
+                if let Some(g) = g.get_mut(n) {
+                    g.items
+                        .iter_mut()
+                        .filter(|i| i.blocked.is_none())
+                        .for_each(|i| i.selected = on);
+                    erase = Some(g.erase_only);
+                }
+            } else if let Some((n, p)) = key.split_once('/')
+                && let Some(g) = n.parse::<usize>().ok().and_then(|n| g.get_mut(n))
+                && let Some(i) = g.items.iter_mut().find(|i| i.path.to_string_lossy() == p)
+            {
+                i.selected = on && i.blocked.is_none();
+                erase = Some(g.erase_only);
+            }
+            if on && let Some(e) = erase {
+                // Things in the Trash and things on their way there are separate operations.
+                g.iter_mut()
+                    .filter(|g| g.erase_only != e)
+                    .flat_map(|g| &mut g.items)
+                    .for_each(|i| i.selected = false);
+            }
+        }
+        self.draw();
+    }
+
+    fn go(&self, mode: Mode) {
+        let Some(me) = self.rc() else { return };
+        let items: Vec<Item> = self
+            .groups
+            .borrow()
+            .iter()
+            .flat_map(|g| g.items.iter().filter(|i| i.active()).cloned())
+            .collect();
+        let job = Job {
+            title: self.spec.title.into(),
+            kind: self.spec.kind,
+            items,
+            vet: self.spec.vet.clone(),
+            keep_groups: self.spec.keep.as_ref().map_or_else(Vec::new, |k| k()),
+        };
+        flow::remove(&self.screen, job, mode, Rc::new(move || me.rescan()));
+    }
+}
+
+impl Page for Items {
+    fn view(&self) -> View {
+        self.screen.view.clone()
+    }
+    fn shown(&self) {
+        if !self.fresh.get() && !self.screen.is_busy() {
+            self.rescan();
+        }
+    }
+    fn refresh(&self) {
+        if !self.screen.is_busy() {
+            self.rescan();
+        }
+    }
+    fn stale(&self) {
+        if self.screen.is_ready() {
+            self.fresh.set(false);
+        }
+    }
+    fn search(&self, q: &str) {
+        self.list.filter(q);
+    }
+    fn paths(&self) -> Vec<PathBuf> {
+        self.list.paths()
+    }
+}
+
+// ---- the pages ----
+
+pub fn clean() -> Rc<Items> {
+    let p = Items::new(
+        "Things to clean",
+        Spec {
+            title: "Clean up",
+            kind: "clean",
+            busy: "Looking for files you can do without",
+            none: (
+                "checkmark.circle",
+                "Nothing to clean",
+                "Caches and logs will come back as you use your apps.",
+            ),
+            vet: None,
+            keep: None,
+        },
+        None,
+    );
+    *p.scan.borrow_mut() = Some(Arc::new(|e, c| {
+        crate::clean::scan(e, c)
+            .into_iter()
+            .filter(|g| !g.items.is_empty() || g.notice.is_some())
+            .map(|g| Group {
+                title: g.title.into(),
+                about: g.notice.map_or_else(
+                    || g.about.to_owned(),
+                    |n| {
+                        if g.items.is_empty() {
+                            n
+                        } else {
+                            format!("{} {n}", g.about)
+                        }
+                    },
+                ),
+                symbol: g.symbol.into(),
+                items: g.items,
+                erase_only: g.erase_only,
+                open: false,
+                words: true,
+            })
+            .collect()
+    }));
+    p
+}
+
+fn plain(items: Vec<Item>) -> Vec<Group> {
+    vec![Group {
+        items,
+        ..Default::default()
+    }]
+}
+
+/// A plain list, or a group that also says which places are not in it.
+pub(crate) fn listed(e: &Env, title: &str, items: Vec<Item>, unread: &[PathBuf]) -> Vec<Group> {
+    let Some(n) = crate::find::incomplete(e, unread) else {
+        return plain(items);
+    };
+    vec![Group {
+        title: title.into(),
+        about: if items.is_empty() {
+            format!("Nothing found. {n}")
+        } else {
+            n
+        },
+        symbol: "questionmark.folder".into(),
+        items,
+        open: true,
+        words: true,
+        ..Default::default()
+    }]
+}
+
+pub fn leftovers() -> Rc<Items> {
+    let p = Items::new(
+        "Leftovers of removed apps",
+        Spec {
+            title: "Remove leftovers",
+            kind: "leftovers",
+            busy: "Looking for data of apps that are gone",
+            none: (
+                "checkmark.circle",
+                "No leftovers",
+                "Owl found no data that clearly belongs to an app that is gone.",
+            ),
+            vet: None,
+            keep: None,
+        },
+        None,
+    );
+    *p.scan.borrow_mut() = Some(Arc::new(|e, c| {
+        let f = crate::find::leftovers(e, c);
+        let Some(n) = f.notice(e) else {
+            return plain(f.items);
+        };
+        vec![Group {
+            title: "Data of removed apps".into(),
+            about: if f.items.is_empty() {
+                format!("Nothing found. {n}")
+            } else {
+                n
+            },
+            symbol: "questionmark.folder".into(),
+            items: f.items,
+            open: true,
+            words: true,
+            ..Default::default()
+        }]
+    }));
+    p
+}
+
+/// A folder the user can change, shown in the header.
+struct Folder {
+    text: Retained<NSTextField>,
+    path: Rc<RefCell<Option<PathBuf>>>,
+}
+
+fn folder_head(
+    first: &str,
+    more: &[&NSView],
+    changed: impl Fn() + 'static,
+) -> (Retained<NSStackView>, Folder) {
+    let text = label(first, Style::Body);
+    text.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+    yields(&text);
+    let path: Rc<RefCell<Option<PathBuf>>> = Rc::default();
+    let (t, p, changed) = (text.clone(), path.clone(), Rc::new(changed));
+    let pick = button("Choose Folder…", move || {
+        let (t, p, changed) = (t.clone(), p.clone(), changed.clone());
+        choose(
+            "Look Here",
+            "Choose a folder to look in.",
+            false,
+            false,
+            move |v| {
+                if let Some(d) = v.into_iter().next() {
+                    set_name(&t, &env().pretty(&d));
+                    *p.borrow_mut() = Some(d);
+                    changed();
+                }
+            },
+        );
+    });
+    let icon = image_view(symbol("folder").as_deref());
+    let s = spacer();
+    let mut v: Vec<&NSView> = vec![&icon, &text, &pick, &s];
+    v.extend(more);
+    (screen::head(&v), Folder { text, path })
+}
+
+pub fn projects() -> Rc<Items> {
+    let up: Rc<Slot<dyn Fn()>> = Rc::default();
+    let u = up.clone();
+    let (head, folder) = folder_head("Your home folder", &[], move || {
+        if let Some(f) = &*u.borrow() {
+            f();
+        }
+    });
+    let p = Items::new(
+        "Project build files",
+        Spec {
+            title: "Clean projects",
+            kind: "projects",
+            busy: "Looking for build files",
+            none: (
+                "hammer",
+                "No build files",
+                "Owl lists folders such as node_modules or target only when the project can make them again.",
+            ),
+            vet: None,
+            keep: None,
+        },
+        Some(&head),
+    );
+    let scan = |d: Option<PathBuf>| -> Scan {
+        Arc::new(move |e, c| {
+            let (v, unread) = crate::purge::scan_checked(e, d.clone(), c);
+            listed(e, "Project build files", v, &unread)
+        })
+    };
+    *p.scan.borrow_mut() = Some(scan(None));
+    let w = Rc::downgrade(&p);
+    *up.borrow_mut() = Some(Rc::new(move || {
+        if let Some(p) = w.upgrade() {
+            *p.scan.borrow_mut() = Some(scan(folder.path.borrow().clone()));
+            p.rescan();
+        }
+    }));
+    p
+}
+
+pub fn large() -> Rc<Items> {
+    const SIZES: &[(&str, u64)] = &[
+        ("Over 50 MB", 50_000_000),
+        ("Over 100 MB", 100_000_000),
+        ("Over 500 MB", 500_000_000),
+        ("Over 1 GB", 1_000_000_000),
+        ("Over 5 GB", 5_000_000_000),
+    ];
+    const AGES: &[(&str, i64)] = &[
+        ("Used at any time", 0),
+        ("Not used for a month", 30),
+        ("Not used for 6 months", 180),
+        ("Not used for a year", 365),
+    ];
+    let picked: Rc<Cell<(usize, usize)>> = Rc::new(Cell::new((1, 0)));
+    let run: Rc<Slot<dyn Fn()>> = Rc::default();
+    let call = |r: &Rc<Slot<dyn Fn()>>| {
+        let r = r.clone();
+        move || {
+            let f = r.borrow().clone();
+            if let Some(f) = f {
+                f();
+            }
+        }
+    };
+    let (c, q) = (call(&run), picked.clone());
+    let size = popup(
+        &SIZES.iter().map(|s| s.0).collect::<Vec<_>>(),
+        1,
+        "Size",
+        move |i| {
+            q.set((i, q.get().1));
+            c();
+        },
+    );
+    let (c, q) = (call(&run), picked.clone());
+    let age = popup(
+        &AGES.iter().map(|s| s.0).collect::<Vec<_>>(),
+        0,
+        "Last used",
+        move |i| {
+            q.set((q.get().0, i));
+            c();
+        },
+    );
+    let (head, folder) = folder_head("Your home folder", &[&size, &age], call(&run));
+    let p = Items::new(
+        "Large files",
+        Spec {
+            title: "Remove large files",
+            kind: "disk",
+            busy: "Looking for large files",
+            none: (
+                "doc",
+                "No files this large",
+                "Try a smaller size or another folder.",
+            ),
+            vet: None,
+            keep: None,
+        },
+        Some(&head),
+    );
+    let w = Rc::downgrade(&p);
+    let go: Rc<dyn Fn()> = Rc::new(move || {
+        let Some(p) = w.upgrade() else { return };
+        let (s, a) = picked.get();
+        let (min, days, dir) = (SIZES[s].1, AGES[a].1, folder.path.borrow().clone());
+        *p.scan.borrow_mut() = Some(Arc::new(move |e, c| {
+            let d = dir.clone().unwrap_or_else(|| e.home.clone());
+            let (v, unread) = crate::disk::large_checked(e, &d, min, days, c);
+            let mut items: Vec<Item> = v
+                .into_iter()
+                .take(2000)
+                .map(|f| {
+                    let why = f.about();
+                    let mut i = Item::new(f.path, "File", why, crate::safety::Scope::Manual);
+                    i.size = f.size;
+                    i
+                })
+                .collect();
+            item::measure(e, &mut items, c);
+            listed(e, "Large files", items, &unread)
+        }));
+        p.rescan();
+    });
+    *run.borrow_mut() = Some(go.clone());
+    *p.start.borrow_mut() = Some(go);
+    p
+}
+
+pub fn duplicates() -> Rc<Items> {
+    use crate::disk::{self, Dupes};
+    use std::sync::Mutex;
+    let found: Arc<Mutex<Vec<Dupes>>> = Arc::default();
+    let run: Rc<Slot<dyn Fn()>> = Rc::default();
+    let r = run.clone();
+    let (head, folder) = folder_head("No folder chosen", &[], move || {
+        let f = r.borrow().clone();
+        if let Some(f) = f {
+            f();
+        }
+    });
+    let f = found.clone();
+    let vet: Vet = Arc::new(move |items| {
+        let sets = f.lock().map(|d| d.clone()).unwrap_or_default();
+        disk::vet(&env(), &sets, items)
+    });
+    let f2 = found.clone();
+    let keep = Arc::new(move || f2.lock().map(|d| d.clone()).unwrap_or_default());
+    let p = Items::new(
+        "Duplicate files",
+        Spec {
+            title: "Remove duplicates",
+            kind: "duplicates",
+            busy: "Comparing files",
+            none: (
+                "doc.on.doc",
+                "No duplicates",
+                "No two files of 1 MB or more in this folder have the same content.",
+            ),
+            vet: Some(vet),
+            keep: Some(keep),
+        },
+        Some(&head),
+    );
+    let (w, fnd) = (Rc::downgrade(&p), found.clone());
+    let (path, text) = (folder.path.clone(), folder.text.clone());
+    let go: Rc<dyn Fn()> = Rc::new(move || {
+        let (Some(p), Some(d)) = (w.upgrade(), path.borrow().clone()) else {
+            return;
+        };
+        let fnd = fnd.clone();
+        *p.scan.borrow_mut() = Some(Arc::new(move |e, c| {
+            let (mut v, unread) =
+                disk::duplicates_checked(e, std::slice::from_ref(&d), 1_000_000, c);
+            v.truncate(2000);
+            let mut g: Vec<Group> = v.iter().map(|d| copies(e, d)).collect();
+            if !unread.is_empty() {
+                g.extend(listed(e, "Places not compared", vec![], &unread));
+            }
+            if let Ok(mut f) = fnd.lock() {
+                *f = v;
+            }
+            g
+        }));
+        p.rescan();
+    });
+    *run.borrow_mut() = Some(go.clone());
+    let w = Rc::downgrade(&p);
+    *p.start.borrow_mut() = Some(Rc::new(move || {
+        let Some(p) = w.upgrade() else { return };
+        let (path, text, go) = (folder.path.clone(), text.clone(), go.clone());
+        let home = main_button("Compare Home Folder", move || {
+            set(&text, "Your home folder");
+            *path.borrow_mut() = Some(env().home);
+            go();
+        });
+        p.screen.note(Note {
+            symbol: "doc.on.doc",
+            title: "Find files you have twice",
+            text: "Owl compares the full content, not just names. One copy of each file always stays. Files that share storage are marked, because removing them frees no space.",
+            buttons: vec![home],
+            ..Default::default() });
+    }));
+    let (w, fnd) = (Rc::downgrade(&p), found);
+    *p.extra.borrow_mut() = Some(Rc::new(move |r| {
+        let Some(path) = r.path.clone() else {
+            return vec![];
+        };
+        let (fnd, w) = (fnd.clone(), w.clone());
+        vec![menu_item("Keep This Copy Instead", "", move || {
+            let set = fnd.lock().ok().and_then(|mut f| {
+                let d = f.iter_mut().find_map(|d| d.keep(&path).then_some(d))?;
+                Some(copies(&env(), d))
+            });
+            if let (Some(p), Some(g)) = (w.upgrade(), set) {
+                p.replace(&path, g);
+            }
+        })]
+    }));
+    p
+}
+
+/// One set of duplicates as a group: the copy that stays in its title, the others in it.
+fn copies(e: &Env, d: &crate::disk::Dupes) -> Group {
+    Group {
+        title: fsutil::name(&d.files[0].path),
+        about: format!("Stays: {}", e.pretty(&d.files[0].path)),
+        symbol: "doc.on.doc".into(),
+        items: crate::disk::duplicate_items(e, d),
+        erase_only: false,
+        open: true,
+        words: false,
+    }
+}
