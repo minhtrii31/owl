@@ -167,6 +167,25 @@ pub fn on_main(f: impl FnOnce() + Send + 'static) {
     dispatch2::DispatchQueue::main().exec_async(f);
 }
 
+/// Like `on_main`, but it also runs while a dialog is open that was shown from the main queue.
+/// Such a dialog holds up everything behind it in that queue until it is closed.
+pub fn on_main_always(f: impl FnOnce() + Send + 'static) {
+    use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
+    let Some(l) = CFRunLoop::main() else { return };
+    let f = std::cell::Cell::new(Some(f));
+    let b = RcBlock::new(move || {
+        if let Some(f) = f.take() {
+            autoreleasepool(|_| f());
+        }
+    });
+    // SAFETY: the block is called once, on the main thread, and what it holds may be sent there.
+    unsafe {
+        let modes = kCFRunLoopCommonModes.map(|m| &**m);
+        l.perform_block(modes, Some(&b));
+    }
+    l.wake_up();
+}
+
 /// Runs `work` on its own thread and `done` with the result on the main thread. False when it
 /// could not even start; then `done` is never called.
 pub fn spawn<T: Send + 'static>(

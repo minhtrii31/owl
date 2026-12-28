@@ -398,6 +398,8 @@ fn act(line: &str) -> Result<(), String> {
             unsafe { c.sendAction_to(c.action(), c.target().as_deref()) };
         }
         // hang <seconds>: the main thread does nothing for so long
+        // As work that ends when no window is open any more: asked from the main queue.
+        "question" => on_main(|| tell("Owl was not updated", "")),
         "hang" => std::thread::sleep(std::time::Duration::from_secs(
             rest.parse().map_err(|_| "a number")?,
         )),

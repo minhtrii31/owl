@@ -120,7 +120,8 @@ fn run() {
     };
     let wish = a.settings.borrow().touch_bar_wish();
     let g = Guard::start(&env(), hello, wish, k.here.get(), move |h| {
-        on_main(move || {
+        // An open dialog must not look like an Owl that hangs.
+        on_main_always(move || {
             if let Some(a) = app().filter(|a| a.guard.turn.get() == turn) {
                 a.guard.heard(h);
             }
