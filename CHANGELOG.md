@@ -2,6 +2,12 @@
 
 All notable changes to Owl. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Fixed
+- Install Trace no longer keeps a processor core busy for a long time when many files change at once.
+- Files that were there long before an app arrived are no longer listed under it.
+
 ## [1.1.3] - 2026-12-28
 
 ### Changed

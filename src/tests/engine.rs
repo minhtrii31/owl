@@ -1640,6 +1640,83 @@ fn following_ties_files_to_an_installation() {
 }
 
 #[test]
+fn following_does_not_keep_asking_who_writes() {
+    use crate::sys::fsevents::{CREATED, Event, MODIFIED, MUST_SCAN};
+    let f = Fx::new();
+    trace::start_following(&f.env);
+    let t = trace::Follower::new(&f.env);
+    let event = |p: &Path, flags| Event {
+        path: p.into(),
+        flags,
+        id: 7,
+    };
+    let asked = || trace::QUESTIONS.with(std::cell::Cell::get);
+    // Many new files that change all the time, written by nobody Owl can see.
+    let busy: Vec<_> = (0..20)
+        .map(|i| f.h(&format!("Library/Caches/busy{i}/x")))
+        .collect();
+    let before = asked();
+    for _ in 0..200 {
+        t.see(busy.iter().map(|p| event(p, CREATED | MODIFIED)).collect());
+    }
+    let n = asked() - before;
+    assert!((1..=5).contains(&n), "{n} questions");
+
+    // The same when macOS keeps saying that it dropped events, with an app that just arrived.
+    let app = f.app("Foo", "com.acme.Foo");
+    let missed = f.h("Library/Preferences/quagga.plist");
+    t.see(vec![event(&app, CREATED)]);
+    let record = f.env.data.join("trace/apps/com.acme.foo.json");
+    let before = asked();
+    t.see(vec![event(&f.env.home, MUST_SCAN)]);
+    let id = crate::fsutil::FileId::of(&record).expect("the app has a record");
+    for _ in 0..200 {
+        t.see(vec![event(&f.env.home, MUST_SCAN)]);
+    }
+    let n = asked() - before;
+    assert!((1..=5).contains(&n), "{n} questions");
+    assert_eq!(
+        crate::fsutil::FileId::of(&record),
+        Some(id),
+        "written again"
+    );
+    let found = trace::load(&f.env, "com.acme.Foo").unwrap().entries;
+    assert!(found.iter().any(|e| e.path == missed), "{found:?}");
+}
+
+#[test]
+fn following_sees_which_app_writes() {
+    use crate::sys::fsevents::{CREATED, Event, MODIFIED, MUST_SCAN};
+    for flags in [CREATED | MODIFIED, MUST_SCAN] {
+        let f = Fx::new();
+        trace::start_following(&f.env);
+        let t = trace::Follower::new(&f.env);
+        let app = f.app("Foo", "com.acme.Foo");
+        let exe = app.join("Contents/MacOS/Foo");
+        fs::copy("/bin/sleep", &exe).unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        let new = f.h("Library/Preferences/quagga.plist");
+        let mut child = std::process::Command::new(&exe)
+            .arg("30")
+            .stdout(fs::File::create(&new).unwrap())
+            .spawn()
+            .unwrap();
+        t.see(vec![Event {
+            path: new.clone(),
+            flags,
+            id: 7,
+        }]);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let found = trace::load(&f.env, "com.acme.Foo")
+            .expect("a record")
+            .entries;
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((&found[0].path, found[0].how), (&new, trace::How::Observed));
+    }
+}
+
+#[test]
 fn a_recorded_folder_other_apps_use_stays() {
     let f = Fx::new();
     trace::begin(&f.env).unwrap();

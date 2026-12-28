@@ -210,7 +210,13 @@ fn attribute(env: &Env, new_apps: &[PathBuf], fresh: &[PathBuf], since: i64) -> 
         .map(|i| crate::find::provenance(env, i, &others).map(|p| p.0))
         .collect();
     let mut unclaimed = Vec::new();
-    for p in fresh.iter().filter(|p| trackable(env, p)) {
+    let fresh: Vec<&Path> = fresh
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|p| trackable(env, p))
+        .collect();
+    let writers = writers(&fresh);
+    for p in fresh {
         let n = name(p);
         let mut best: Option<(usize, How, String)> = None;
         for (k, id) in ids.iter().enumerate() {
@@ -218,10 +224,10 @@ fn attribute(env: &Env, new_apps: &[PathBuf], fresh: &[PathBuf], since: i64) -> 
                 Some(Verdict::Shared(_)) => None,
                 Some(Verdict::Mine(Certainty::Certain, w)) => Some((How::Named, w)),
                 v => {
-                    let writer = writer(p).filter(|w| w.starts_with(&id.app.path));
+                    let writer = writers.get(p).filter(|w| w.starts_with(&id.app.path));
                     let same = marks[k].is_some() && fsutil::provenance(p) == marks[k];
                     match (writer, same, v) {
-                        (Some(w), ..) => Some((How::Observed, name(&w))),
+                        (Some(w), ..) => Some((How::Observed, name(w))),
                         (_, true, _) => Some((How::SameSoftware, "macOS provenance id".into())),
                         (_, _, Some(Verdict::Mine(_, w))) => Some((How::Named, w)),
                         // With exactly one new app, timing at least says who to ask about.
@@ -240,38 +246,53 @@ fn attribute(env: &Env, new_apps: &[PathBuf], fresh: &[PathBuf], since: i64) -> 
         }
         match best {
             Some((k, how, by)) => apps[k].entries.push(Trace {
-                path: p.clone(),
+                path: p.into(),
                 how,
                 at: fsutil::now(),
                 by,
                 id: FileId::of(p),
             }),
-            None => unclaimed.push(p.clone()),
+            None => unclaimed.push(p.into()),
         }
     }
     Diff { apps, unclaimed }
 }
 
-/// The app whose process is writing the file right now, when exactly one does.
-fn writer(p: &Path) -> Option<PathBuf> {
-    let mut owners: Vec<PathBuf> = proc::writing(p)
-        .into_iter()
-        .filter(|pid| *pid != std::process::id() as i32)
-        .filter_map(proc::path)
-        .filter_map(|e| {
+/// The app whose process is writing a file right now, for each file where exactly one does.
+fn writers(files: &[&Path]) -> HashMap<PathBuf, PathBuf> {
+    if files.is_empty() {
+        return HashMap::new();
+    }
+    #[cfg(test)]
+    QUESTIONS.with(|q| q.set(q.get() + 1));
+    let mut apps: HashMap<i32, Option<PathBuf>> = HashMap::new();
+    let mut found: HashMap<PathBuf, BTreeSet<PathBuf>> = HashMap::new();
+    for (i, pid) in proc::writing(files) {
+        if pid == std::process::id() as i32 {
+            continue;
+        }
+        let app = apps.entry(pid).or_insert_with(|| {
+            let e = proc::path(pid)?;
             e.ancestors()
                 .filter(|a| is_app(a))
                 .last()
                 .map(Path::to_path_buf)
-        })
-        .collect();
-    owners.sort();
-    owners.dedup();
-    if owners.len() == 1 {
-        owners.pop()
-    } else {
-        None
+        });
+        if let Some(a) = app {
+            found.entry(files[i].into()).or_default().insert(a.clone());
+        }
     }
+    found
+        .into_iter()
+        .filter(|(_, apps)| apps.len() == 1)
+        .filter_map(|(p, mut apps)| apps.pop_first().map(|a| (p, a)))
+        .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often this thread has asked every process for its files.
+    pub static QUESTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn file(env: &Env, id: &str) -> PathBuf {
@@ -314,7 +335,9 @@ pub fn forget(env: &Env, id: &str) -> Result<(), String> {
 }
 
 fn merge(env: &Env, t: &AppTrace) -> Result<(), String> {
-    let mut cur = load(env, &t.id).unwrap_or_else(|| AppTrace {
+    let old = load(env, &t.id);
+    let mut changed = old.as_ref().is_none_or(|o| o.app != t.app);
+    let mut cur = old.unwrap_or_else(|| AppTrace {
         entries: vec![],
         ..t.clone()
     });
@@ -322,11 +345,15 @@ fn merge(env: &Env, t: &AppTrace) -> Result<(), String> {
     for e in &t.entries {
         match cur.entries.iter_mut().find(|x| x.path == e.path) {
             Some(x) if e.how < x.how => *x = e.clone(),
-            Some(_) => {}
+            Some(_) => continue,
             None => cur.entries.push(e.clone()),
         }
+        changed = true;
     }
-    write(&file(env, &t.id), &cur)
+    if changed {
+        write(&file(env, &t.id), &cur)?;
+    }
+    Ok(())
 }
 
 /// What was recorded for this app, as uninstall items.
@@ -413,6 +440,8 @@ struct Follow {
     apps: HashMap<PathBuf, Option<(String, String)>>,
     /// Filed under an app by time alone. Its writer may still show up.
     timed: HashSet<PathBuf>,
+    /// New items whose writer was asked for.
+    asked: HashMap<PathBuf, Asked>,
     /// Apps that arrived, with the time.
     recent: Vec<(PathBuf, i64)>,
     event: u64,
@@ -420,6 +449,31 @@ struct Follow {
     dirty: bool,
     /// Was Owl's data folder there? When it goes, Owl was removed, and nothing may be written again.
     home: bool,
+}
+
+/// When the writer of a new item was first asked for, and when it may be asked for again.
+struct Asked {
+    first: i64,
+    next: i64,
+}
+
+impl Asked {
+    fn new(now: i64) -> Self {
+        Self {
+            first: now,
+            next: now,
+        }
+    }
+
+    /// Is it time to ask? The longer an item stays without a known writer, the longer the
+    /// pauses, so a file that changes all the time is not asked about all the time.
+    fn due(&mut self, now: i64) -> bool {
+        let due = now >= self.next;
+        if due {
+            self.next = now + (now - self.first).max(2);
+        }
+        due
+    }
 }
 
 /// Files that appear this many seconds after an app may belong to its installation.
@@ -475,6 +529,7 @@ impl Follower {
                 known,
                 apps: HashMap::new(),
                 timed: HashSet::new(),
+                asked: HashMap::new(),
                 recent: vec![],
                 event,
                 saved: Instant::now(),
@@ -559,12 +614,49 @@ impl Follower {
                 news.entry(root).or_default().push(&e.path);
             }
         }
+        let now = fsutil::now();
+        let rescan = rescan_needed.then(|| present(env));
+        if let Some(there) = &rescan {
+            // macOS dropped events. What is on the disk tells what went and what came.
+            let gone: Vec<PathBuf> = st.known.difference(there).cloned().collect();
+            for p in gone {
+                st.timed.remove(&p);
+                st.known.remove(&p);
+                st.dirty = true;
+            }
+            for p in there.iter().filter(|p| !st.known.contains(*p)) {
+                if is_app_folder(env, p) || item_root(env, &self.roots, p).as_ref() != Some(p) {
+                    continue;
+                }
+                let paths = news.entry(p.clone()).or_default();
+                // Whoever writes an older file now need not be the one that made it.
+                if fsutil::added(p).is_some_and(|t| now - t < INSTALL_WINDOW) {
+                    paths.push(p);
+                }
+            }
+        }
+        // Who is writing? Only the files themselves can tell, and the latest most likely.
+        st.asked.retain(|_, a| now - a.first < INSTALL_WINDOW);
+        let mut files: Vec<&Path> = vec![];
+        for (root, paths) in &news {
+            let some = paths.iter().rev().filter(|p| p.is_file()).take(8);
+            let some: Vec<&Path> = some.copied().collect();
+            if !some.is_empty()
+                && st
+                    .asked
+                    .entry(root.clone())
+                    .or_insert_with(|| Asked::new(now))
+                    .due(now)
+            {
+                files.extend(some);
+            }
+        }
+        let writers = writers(&files);
         // New files without a known writer, under the apps that had just arrived.
         let mut arrived: BTreeMap<Vec<PathBuf>, Vec<PathBuf>> = BTreeMap::new();
         for (root, paths) in news {
-            // Who is writing? Only the files themselves can tell, and the latest most likely.
-            let files = paths.iter().rev().filter(|p| p.is_file()).take(8);
-            let by = files.filter_map(|p| writer(p)).find_map(|app| {
+            let by = paths.iter().rev().filter_map(|p| writers.get(*p));
+            let by = by.cloned().find_map(|app| {
                 let id = st
                     .apps
                     .entry(app.clone())
@@ -592,7 +684,7 @@ impl Follower {
                 if !near.is_empty() && st.timed.insert(root.clone()) {
                     arrived.entry(near).or_default().push(root.clone());
                 }
-                if fsutil::now() - at < INSTALL_WINDOW {
+                if now - at < INSTALL_WINDOW {
                     continue; // its writer or its app may still show up
                 }
             }
@@ -630,30 +722,6 @@ impl Follower {
                 if let Err(e) = merge(env, t) {
                     eprintln!("Install Trace could not save record: {e}");
                     persist_ok = false;
-                }
-            }
-        }
-        if rescan_needed {
-            // FSEvents dropped events; reconcile both removed and newly created entries from disk.
-            let now_present = present(env);
-            let removed: Vec<PathBuf> = st.known.difference(&now_present).cloned().collect();
-            for r in removed {
-                st.timed.remove(&r);
-                st.known.remove(&r);
-                st.dirty = true;
-            }
-            let added: Vec<PathBuf> = now_present.difference(&st.known).cloned().collect();
-            let recent_apps: Vec<PathBuf> = st.recent.iter().map(|(p, _)| p.clone()).collect();
-            if !added.is_empty() && !recent_apps.is_empty() {
-                for t in attribute(env, &recent_apps, &added, fsutil::now())
-                    .apps
-                    .iter()
-                    .filter(|t| !t.entries.is_empty())
-                {
-                    if let Err(e) = merge(env, t) {
-                        eprintln!("Install Trace could not save rescan record: {e}");
-                        persist_ok = false;
-                    }
                 }
             }
         }
@@ -743,6 +811,17 @@ mod write_tests {
     use crate::tests::fx::Fx;
     use std::fs;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn pauses_between_questions_grow() {
+        let mut a = Asked::new(1000);
+        let asked: Vec<i64> = (0..INSTALL_WINDOW)
+            .step_by(2)
+            .filter(|s| a.due(1000 + s))
+            .collect();
+        assert_eq!(asked[..4], [0, 2, 4, 8]);
+        assert!(asked.len() <= 11, "{asked:?}");
+    }
 
     #[test]
     fn trace_temp_never_overwrites_a_document() {

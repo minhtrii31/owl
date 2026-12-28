@@ -180,25 +180,44 @@ pub fn any_open(open: &[std::path::PathBuf], p: &Path) -> bool {
     open.get(at).is_some_and(|o| o.starts_with(p))
 }
 
-/// Those of `holding` that have the file open for writing. Reading or watching a file says
-/// nothing about who made it.
-pub fn writing(p: &Path) -> Vec<i32> {
+/// Which processes of this user have these files open for writing, by the position of the file.
+/// Reading or watching a file says nothing about who made it. All processes are gone through
+/// once, however many files there are.
+pub fn writing(files: &[&Path]) -> Vec<(usize, i32)> {
     use std::os::unix::fs::MetadataExt;
-    let Ok(m) = std::fs::symlink_metadata(p) else {
-        return Vec::new();
-    };
-    let mut v = holding(p);
-    v.retain(|pid| writes(*pid, m.dev() as u32, m.ino()));
-    v
-}
-
-fn writes(pid: i32, dev: u32, ino: u64) -> bool {
     const FWRITE: u32 = 2;
-    opened(pid, dev, ino, |flags| flags & FWRITE != 0)
+    let mut wanted: HashMap<(u32, u64), Vec<usize>> = HashMap::new();
+    for (i, p) in files.iter().enumerate() {
+        if let Ok(m) = std::fs::symlink_metadata(p) {
+            wanted.entry((m.dev() as u32, m.ino())).or_default().push(i);
+        }
+    }
+    let mut out = Vec::new();
+    if wanted.is_empty() {
+        return out;
+    }
+    for pid in pids() {
+        any_file(pid, |flags, dev, ino| {
+            if flags & FWRITE != 0
+                && let Some(at) = wanted.get(&(dev, ino))
+            {
+                out.extend(at.iter().map(|i| (*i, pid)));
+            }
+            false
+        });
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
 }
 
 /// Whether the process has this file open with flags that fit.
 fn opened(pid: i32, dev: u32, ino: u64, fits: impl Fn(u32) -> bool) -> bool {
+    any_file(pid, |f, d, i| fits(f) && d == dev && i == ino)
+}
+
+/// Whether one of the files the process has open fits, by its flags, device and inode.
+fn any_file(pid: i32, mut fits: impl FnMut(u32, u32, u64) -> bool) -> bool {
     const VNODE_INFO: i32 = 1;
     let each = size_of::<libc::proc_fdinfo>();
     // SAFETY: every buffer is passed with its own size, and proc_fdinfo is plain data.
@@ -221,9 +240,7 @@ fn opened(pid: i32, dev: u32, ino: u64, fits: impl Fn(u32) -> bool) -> bool {
                 let mut b = [0u64; 22];
                 let n = size_of_val(&b) as i32;
                 libc::proc_pidfdinfo(pid, f.proc_fd, VNODE_INFO, b.as_mut_ptr().cast(), n) == n
-                    && fits(b[0] as u32)
-                    && b[3] as u32 == dev
-                    && b[4] == ino
+                    && fits(b[0] as u32, b[3] as u32, b[4])
             })
     }
 }
@@ -388,11 +405,11 @@ mod tests {
         let p = f.env.s("writing");
         let me = std::process::id() as i32;
         let w = std::fs::File::create_new(&p).unwrap();
-        assert_eq!(writing(&p), [me]);
+        assert_eq!(writing(&[&f.env.s("none"), &p, &p]), [(1, me), (2, me)]);
         drop(w);
         let r = std::fs::File::open(&p).unwrap();
         assert_eq!(holding(&p), [me]);
-        assert!(writing(&p).is_empty());
+        assert!(writing(&[&p]).is_empty());
         drop(r);
         let _ = std::fs::remove_file(&p);
         assert!(mine(me) && owner(1) == Some(0));
