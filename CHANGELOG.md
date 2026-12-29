@@ -5,7 +5,7 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 ## [Unreleased]
 
 ### Added
-- Keep Awake, in the bottom row of every panel in the menu bar. One press keeps the Mac awake for as long as the last time; the arrow beside it chooses 30 minutes, one or two hours, or until you switch it off, and whether the display stays on. The button shows the time that is left. It ends by itself when the time is up or the battery is low.
+- Keep Awake, in the bottom row of every panel in the menu bar. One press keeps the Mac awake for as long as the last time; the arrow beside it chooses 30 minutes, one or two hours, or until you switch it off, and whether the display stays on. The button shows the time that is left. A cup in the menu bar shows that it is on. It ends by itself when the time is up or the battery is low.
 - The panels show what was missing: the use of every single core and what every temperature sensor says, by the part of the Mac it is in, whether the fan turns and how fast, the use and temperature of the GPU, what the adapter gives, the health and temperature of the battery, reading and writing of each disk, the apps that use the GPU, the network and the most power, and connected devices. A disk can be ejected from its panel.
 - Choose which groups a panel shows and drag them into your order.
 - The figures in the menu bar can take half the room: with a small name above, without symbols, or as small levels. The temperature can stand beside the use of its chip. You drag them into your order.
@@ -27,6 +27,7 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - The alert for free space watches every disk that you can write to, and tells you again when almost nothing is left. Backup disks are left out.
 - The alert for the temperature of the CPU waits for a minute, and says what the hottest sensor shows and which app works the most.
 - `owl status` shows the hottest sensor beside the temperature of the CPU.
+- A new owl: in glass before the moon as the icon of the app, and in the menu bar as a line of the same weight as the symbols beside it.
 - A click on a figure in the menu bar opens its panel, also when all stand together. Beside them, everything opens as before.
 - When you open a panel, its graphs already know the last minutes.
 - Optimize is new. It says whether memory, heat, disk and battery are normal, or names what is wrong and what helps.

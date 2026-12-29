@@ -768,7 +768,7 @@ impl Prefs {
         add("General", "gearshape", general());
         add("Menu Bar", "menubar.rectangle", bar());
         add("Alerts", "bell", alerts());
-        add("Keep Awake", "eye", awake_pane());
+        add("Keep Awake", "cup.and.saucer", awake_pane());
         add("Exclusions", "lock", exclusions());
         add("Usage", "chart.bar", usage_pane());
         add("Owl", "info.circle", owl());

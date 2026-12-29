@@ -89,7 +89,7 @@ pub struct Part {
 }
 
 /// Stands there while the Mac is kept awake.
-pub const AWAKE: &str = "eye.fill";
+pub const AWAKE: &str = "cup.and.saucer.fill";
 pub const OWL: &str = "owl";
 
 impl Part {
@@ -403,9 +403,9 @@ fn two_digits(t: &str) -> String {
 fn owl() -> Option<Retained<NSImage>> {
     let i = NSImage::initWithData(
         <NSImage as AnyThread>::alloc(),
-        &NSData::with_bytes(&crate::icon::menu_png(44, 1.0)),
+        &NSData::with_bytes(&crate::icon::menu_png(36)),
     )?;
-    i.setSize(size(20.0, 20.0));
+    i.setSize(size(18.0, 18.0));
     i.setTemplate(true);
     Some(i)
 }
@@ -451,7 +451,7 @@ pub fn drawn(parts: &[Part], look: Look) -> Drawn {
         let image = match (p.symbol, look.style) {
             (OWL, _) => owl(),
             // Only a mark beside the rest.
-            (AWAKE, _) => symbol_sized(AWAKE, 10.0),
+            (AWAKE, _) => symbol_sized(AWAKE, 11.0),
             (s, Style::Symbols | Style::Levels) => symbol_sized(s, 13.0),
             _ => None,
         };
