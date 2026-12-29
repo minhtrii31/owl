@@ -267,6 +267,13 @@ fn sensors_of(s: &Snap, names: &[&str]) -> Vec<Row> {
             for c in cells.iter_mut().filter(|c| c.top) {
                 c.top = !std::mem::replace(&mut marked, true);
             }
+            // Beside the cores themselves, their sensors could be taken for them.
+            let label = match name {
+                "Efficiency cores" | "Performance cores" | "CPU" if v.len() > 1 => {
+                    format!("{name}, {} sensors", v.len())
+                }
+                _ => name.to_owned(),
+            };
             Row {
                 // The figure itself says it all of one sensor, or when all sleep.
                 cells: if v.len() > 1 && high.is_some() {
@@ -274,7 +281,7 @@ fn sensors_of(s: &Snap, names: &[&str]) -> Vec<Row> {
                 } else {
                     vec![]
                 },
-                ..small(&format!("sensors {name}"), name, value)
+                ..small(&format!("sensors {name}"), &label, value)
             }
         })
         .collect()
@@ -360,9 +367,24 @@ pub fn blocks(k: Option<Kind>, d: &Shared, see: &See) -> Vec<Block> {
 /// Leaves out single cores and sensors, all charts but the large one, and what is seldom needed.
 fn shorten(v: &mut Vec<Block>) {
     const DETAILS: &[&str] = &["more", "total", "links", "every", "flow", "accessories"];
-    v.retain(|b| !DETAILS.contains(&b.id));
+    /// Disks in the short form.
+    const DISKS: usize = 3;
+    v.retain(|b| !DETAILS.contains(&b.id) && !b.rows.is_empty());
+    // Single lines one after the other need no room between them.
+    let plain = |b: &Block| b.rows.iter().all(|r| r.shape == Shape::Line);
+    let mut kept: Vec<Block> = vec![];
+    for b in v.drain(..) {
+        match kept.last_mut() {
+            Some(last) if plain(last) && plain(&b) => last.rows.extend(b.rows),
+            _ => kept.push(b),
+        }
+    }
+    *v = kept;
     for b in v {
         b.rows.retain(|r| r.shape != Shape::Small);
+        if b.id == "disks" {
+            b.rows.truncate(DISKS);
+        }
         for r in &mut b.rows {
             r.cells.clear();
             if r.shape == Shape::Line {
@@ -460,12 +482,18 @@ fn heat_rows(d: &Shared) -> (Option<Row>, Option<Row>) {
 
 /// Every core, below the use of all cores of its kind.
 fn kinds(s: &Snap) -> Vec<Row> {
+    // Beside each other while they are few. More of them need the whole width.
+    let shape = if s.kinds().iter().any(|k| k.1 > 8) {
+        Shape::Line
+    } else {
+        Shape::Half
+    };
     s.kinds()
         .into_iter()
         .map(|(k, n, p)| {
             let own = s.cores.iter().filter(|c| c.kind == k);
             Row {
-                shape: Shape::Half,
+                shape,
                 cells: own
                     .enumerate()
                     .map(|(n, c)| Cell {
@@ -980,12 +1008,20 @@ fn network(d: &Shared) -> Vec<Block> {
         .net
         .iter()
         .filter_map(|n| {
+            let at = n.address.clone()?;
+            // The long kind of address needs a line of its own.
+            let (value, note) = if at.contains(':') {
+                (String::new(), at)
+            } else {
+                (at, String::new())
+            };
             Some(Row {
                 own_name: true,
+                note,
                 ..row(
                     &format!("link {}", n.name),
                     &format!("{} ({})", n.label, n.name),
-                    n.address.clone()?,
+                    value,
                 )
             })
         })
@@ -1279,6 +1315,36 @@ mod tests {
             brief: false,
             disk: None,
         }
+    }
+
+    #[test]
+    fn many_cores_take_the_whole_width_and_none_is_left_out() {
+        let with = |n: usize| {
+            let core = |i| monitor::Core {
+                kind: if i < 4 { "Efficiency" } else { "Performance" }.into(),
+                percent: 10.0,
+            };
+            kinds(&Snap {
+                cores: (0..n).map(core).collect(),
+                ..Default::default()
+            })
+        };
+        for (n, shape) in [(8, Shape::Half), (12, Shape::Half), (32, Shape::Line)] {
+            let v = with(n);
+            assert!(v.iter().all(|r| r.shape == shape), "{n}");
+            assert_eq!(v.iter().map(|r| r.cells.len()).sum::<usize>(), n);
+        }
+    }
+
+    #[test]
+    fn sensors_are_not_taken_for_cores() {
+        let mut s = Snap::default();
+        s.temperatures.all = (0..7)
+            .map(|n| (format!("pACC MTR Temp Sensor{n}"), 50.0))
+            .collect();
+        let v = sensors_of(&s, &[]);
+        assert_eq!(v[0].name, "Performance cores, 7 sensors");
+        assert_eq!(v[0].cells.len(), 7);
     }
 
     fn find<'a>(v: &'a [Block], id: &str) -> Option<&'a Row> {

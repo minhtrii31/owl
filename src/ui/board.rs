@@ -23,14 +23,14 @@ use std::rc::{Rc, Weak};
 const PAD: f64 = 8.0;
 /// The place of an arrow or symbol in front of a name.
 const SLOT: f64 = 16.0;
-const LINE: f64 = 25.0;
+const LINE: f64 = 22.0;
 /// The columns of rows with a chart: the name, and the figure behind the chart.
 const NAMES: f64 = 112.0;
 const FIGURES: f64 = 86.0;
 /// Apps in a list.
 const MOST: usize = 3;
 /// Between groups. Room tells them apart, without a line.
-const APART: f64 = 14.0;
+const APART: f64 = 10.0;
 
 // ---- colours ----
 
@@ -144,8 +144,8 @@ pub struct Many {
 }
 
 /// The height of a figure alone, and of one with a bar below it.
-const FIGURE: f64 = 17.0;
-const WITH_BAR: f64 = 26.0;
+const FIGURE: f64 = 15.0;
+const WITH_BAR: f64 = 23.0;
 
 define_class!(
     /// Every core or every sensor as a small figure, in columns.
@@ -184,7 +184,7 @@ define_class!(
                 unsafe { ns(&c.value).drawAtPoint_withAttributes(r.origin, Some(&look)) };
                 let Some(part) = c.part else { continue };
                 let line = |w: f64| {
-                    let r = rect(r.origin.x, r.origin.y + 16.0, w.max(BAR), BAR);
+                    let r = rect(r.origin.x, r.origin.y + 15.0, w.max(BAR), BAR);
                     let half = BAR / 2.0;
                     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, half, half).fill();
                 };
@@ -232,7 +232,7 @@ impl Cells {
         t.ivars().tall.set(tall);
         // The last line needs no room below it.
         let lines = cells.len().div_ceil(columns.max(1)) as f64;
-        height(&t, lines * tall - if tall > FIGURE { 7.0 } else { 3.0 });
+        height(&t, lines * tall - if tall > FIGURE { 5.0 } else { 1.0 });
         t.setAccessibilityElement(true);
         // SAFETY: an AppKit constant.
         t.setAccessibilityRole(Some(unsafe { NSAccessibilityStaticTextRole }));
@@ -368,7 +368,7 @@ impl Ranking {
                 yields(&name);
                 let r = row(&[&icon, &name, &spacer(), &value], 7.0);
                 fill(&r, &tap, [0.0, inset, 0.0, PAD]);
-                height(&tap, 25.0);
+                height(&tap, 22.0);
                 view.addArrangedSubview(&tap);
                 stretch(&tap, &view, 0.0);
                 Line {
@@ -508,6 +508,8 @@ struct Build {
     bar: bool,
     plot: bool,
     cells: usize,
+    /// The cells have bars, as cores do.
+    bars: bool,
     does: u8,
     open: bool,
     picked: bool,
@@ -577,6 +579,7 @@ fn build(r: &Row, open: bool) -> Build {
         bar: r.bar.is_some(),
         plot: r.plot.is_some(),
         cells: r.cells.len(),
+        bars: r.cells.iter().any(|c| c.part.is_some()),
         does: match r.does {
             Does::Nothing => 0,
             Does::List(_) => 2,
@@ -779,7 +782,7 @@ impl Board {
                 t.setFont(Some(&f));
                 faint(&t);
                 let r = row(&[&t], 0.0);
-                height(&r, 20.0);
+                height(&r, 18.0);
                 self.add(&r, PAD);
             }
             let mut k = 0;
@@ -798,6 +801,8 @@ impl Board {
                 } else {
                     let two = row(&faces, 0.0);
                     two.setDistribution(NSStackViewDistribution::FillEqually);
+                    // One may be taller, with more cores.
+                    two.setAlignment(NSLayoutAttribute::Top);
                     self.add(&two, 0.0);
                 }
                 for m in &made {
@@ -867,7 +872,7 @@ impl Board {
         }
         for (a, b) in &m.list {
             let r = row(&[&spacer_of(SLOT), a, &spacer(), b], 7.0);
-            height(&r, 21.0);
+            height(&r, 19.0);
             self.add(&r, PAD);
         }
     }
@@ -965,7 +970,18 @@ impl Board {
         }
         let strip = r.shape == Shape::Strip;
         let half = r.shape == Shape::Half;
-        let cells = (w.cells > 0).then(|| Cells::new(&r.cells, if half { 4 } else { 8 }));
+        let cells = (w.cells > 0).then(|| {
+            Cells::new(
+                &r.cells,
+                if half {
+                    4
+                } else if w.bars {
+                    8
+                } else {
+                    10
+                },
+            )
+        });
         let graph = w.plot.then(|| Chart::new(&r.name, !strip && self.panel));
         let inner: View = match r.shape {
             Shape::Strip => {
@@ -1069,15 +1085,15 @@ impl Board {
         let tall = match r.shape {
             Shape::Big => 0.0,
             Shape::Half if w.bar || w.note || w.cells > 0 => 0.0,
-            Shape::Half => 42.0,
-            Shape::Strip => 42.0,
-            Shape::Wide => 36.0,
-            Shape::Small => 22.0,
+            Shape::Half => 36.0,
+            Shape::Strip => 36.0,
+            Shape::Wide => 32.0,
+            Shape::Small => 19.0,
             // The note stands right below the name.
             Shape::Line if w.note => 0.0,
             Shape::Line => LINE,
         };
-        let above = if tall == 0.0 { 4.0 } else { 0.0 };
+        let above = if tall == 0.0 { 2.0 } else { 0.0 };
         let face: View = if r.does == Does::Nothing {
             let v = NSView::new(mtm());
             fill(&inner, &v, [above, PAD, above, PAD]);

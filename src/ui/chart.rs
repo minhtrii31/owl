@@ -160,7 +160,7 @@ impl Chart {
         // SAFETY: plain init of a view.
         let t: Retained<Self> =
             unsafe { msg_send![super(t), initWithFrame: rect(0.0, 0.0, 120.0, 30.0)] };
-        height(&t, if large { 84.0 } else { 32.0 });
+        height(&t, if large { 64.0 } else { 28.0 });
         let dot = Dot::alloc(mtm()).set_ivars(Cell::new(false));
         // SAFETY: plain init of a view.
         let dot: Retained<Dot> =
@@ -442,8 +442,8 @@ pub fn axis() -> Retained<Axis> {
     let a = Axis::alloc(mtm()).set_ivars(Cell::new(None));
     // SAFETY: plain init of a view.
     let a: Retained<Axis> =
-        unsafe { msg_send![super(a), initWithFrame: rect(0.0, 0.0, 120.0, 14.0)] };
-    height(&a, 14.0);
+        unsafe { msg_send![super(a), initWithFrame: rect(0.0, 0.0, 120.0, 13.0)] };
+    height(&a, 13.0);
     a
 }
 

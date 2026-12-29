@@ -1925,3 +1925,6 @@ Hide This Notice → Ẩn thông báo này
 How Long → Trong bao lâu
 Show Details → Hiện chi tiết
 Show Less → Thu gọn
+Efficiency cores, {n} sensors → Nhân tiết kiệm điện, {} cảm biến
+Performance cores, {n} sensors → Nhân hiệu năng cao, {} cảm biến
+CPU, {n} sensors → CPU, {} cảm biến

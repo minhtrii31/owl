@@ -1,5 +1,6 @@
 //! Debug builds only: the readings of a made-up Mac, for looking at every state without having it.
-//! `OWL_PLAY=laptop`, `desktop`, `short` (of memory), `low` (on battery) or `disks`.
+//! `OWL_PLAY=laptop`, `desktop`, `short` (of memory), `low` (on battery), `disks` or
+//! `studio` (as many cores, sensors, fans, disks and devices as there may be).
 use super::*;
 use crate::disk::Volume;
 use crate::sys::battery::Battery;
@@ -62,18 +63,46 @@ fn groups(env: &Env, at: i64) -> Vec<Group> {
 }
 
 pub fn snap(env: &Env, which: &str, at: i64) -> Snap {
-    let laptop = which != "desktop";
+    let studio = which == "studio";
+    let laptop = which != "desktop" && !studio;
     let short = which == "short";
     let low = which == "low";
     let core = |n: i64| Core {
-        kind: if n < 4 { "Efficiency" } else { "Performance" }.into(),
+        kind: match n {
+            0..4 => "Efficiency",
+            4..20 => "Performance",
+            _ => "Super",
+        }
+        .into(),
         percent: wave(at + n * 31, if n < 4 { 38.0 } else { 27.0 }, 26.0, 11.0).clamp(0.0, 100.0),
     };
-    let cores: Vec<Core> = (0..8).map(core).collect();
+    let cores: Vec<Core> = (0..if studio { 32 } else { 8 }).map(core).collect();
     let heat = |mid: f64, by: f64| Some(wave(at, mid, by, 40.0));
     let mut volumes = vec![volume("Macintosh HD", "/", 494, 212, false)];
     if which == "disks" {
         volumes.push(volume("Field Recorder", "/Volumes/Field", 128, 6, true));
+    }
+    if studio {
+        for (n, name) in [
+            "Archive of the Long Winter Tour",
+            "Scratch",
+            "Renders",
+            "Field Recorder",
+            "Library",
+            "Photos",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let n = n as u64;
+            volumes.push(volume(
+                name,
+                &format!("/Volumes/{name}"),
+                1000 * (n + 1),
+                340 * n + 20,
+                n % 2 == 0,
+            ));
+        }
     }
     let drive = |id: u64, path: &str, read: f64| Drive {
         id,
@@ -90,7 +119,7 @@ pub fn snap(env: &Env, which: &str, at: i64) -> Snap {
     let gib = |g: f64| (g * f64::from(1 << 30)) as u64;
     Snap {
         at,
-        cpu: cores.iter().map(|c| c.percent).sum::<f64>() / 8.0,
+        cpu: cores.iter().map(|c| c.percent).sum::<f64>() / cores.len() as f64,
         cores,
         load: [2.41, 2.08, 1.77],
         memory: host::Memory {
@@ -110,16 +139,28 @@ pub fn snap(env: &Env, which: &str, at: i64) -> Snap {
         },
         gpu: Some(wave(at, 30.0, 18.0, 17.0)),
         gpu_memory: Some(870 << 20),
-        net: vec![Net {
-            name: "en0".into(),
-            label: "Wi-Fi".into(),
-            address: Some("192.0.2.10".into()),
-            received: 48_200_000_000,
-            sent: 3_900_000_000,
-            received_here: 2_300_000_000,
-            sent_here: 184_000_000,
-            ..Default::default()
-        }],
+        net: [
+            ("en0", "Wi-Fi", "192.0.2.10"),
+            ("en1", "Ethernet", "192.0.2.11"),
+            (
+                "en8",
+                "Thunderbolt Bridge",
+                "2001:db8:85a3:8d3:1319:8a2e:370:7348",
+            ),
+            ("utun4", "VPN", "198.51.100.7"),
+        ][..if studio { 4 } else { 1 }]
+            .iter()
+            .map(|(name, label, address)| Net {
+                name: (*name).into(),
+                label: (*label).into(),
+                address: Some((*address).into()),
+                received: 48_200_000_000,
+                sent: 3_900_000_000,
+                received_here: 2_300_000_000,
+                sent_here: 184_000_000,
+                ..Default::default()
+            })
+            .collect(),
         down: wave(at, 1.7e6, 1.3e6, 8.0).max(0.0) as u64,
         up: wave(at + 9, 2.1e5, 1.8e5, 14.0).max(0.0) as u64,
         disk_read: drives.iter().map(|d| d.read).sum(),
@@ -142,6 +183,7 @@ pub fn snap(env: &Env, which: &str, at: i64) -> Snap {
                     ("PMU tdie", 8, 52.0),
                     ("PMU tdev", 6, 48.0),
                 ] {
+                    let n = if studio { n * 3 } else { n };
                     v.extend(
                         (0..n).map(|i| (format!("{name}{i}"), wave(at + i * 53, mid, 5.0, 40.0))),
                     );
@@ -160,6 +202,14 @@ pub fn snap(env: &Env, which: &str, at: i64) -> Snap {
                 min: 1200.0,
                 max: 7200.0,
             }]
+        } else if studio {
+            [980.0, 0.0]
+                .map(|rpm| smc::Fan {
+                    rpm,
+                    min: 900.0,
+                    max: 3500.0,
+                })
+                .into()
         } else {
             vec![]
         },
@@ -195,7 +245,12 @@ pub fn snap(env: &Env, which: &str, at: i64) -> Snap {
                 levels: vec![("Battery".into(), 46)],
             },
         ],
-        usb: vec!["USB Audio Interface".into()],
+        usb: (0..if studio { 14 } else { 1 })
+            .map(|n| match n {
+                0 => "USB Audio Interface".into(),
+                n => format!("USB Storage Controller {n}"),
+            })
+            .collect(),
         uptime: 2 * 86_400 + 5 * 3600,
         groups: groups(env, at),
         cpu_ok: true,
