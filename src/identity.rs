@@ -735,3 +735,39 @@ impl Identity {
         })
     }
 }
+
+impl Other {
+    /// The same for a plug-in, which has no program that could be opened.
+    pub fn plugin(p: &Path) -> Option<Self> {
+        let d = info_plist(p)?;
+        let id = text(&d, "CFBundleIdentifier").to_lowercase();
+        let sig = codesign::read(p).unwrap_or_default();
+        let mut inner = Vec::new();
+        nested(&p.join("Contents"), 3, &mut inner);
+        let mut ids = vec![id.clone()];
+        ids.extend(
+            inner
+                .iter()
+                .filter_map(|b| info_plist(b))
+                .map(|n| text(&n, "CFBundleIdentifier").to_lowercase()),
+        );
+        ids.retain(|i| !i.is_empty() && !generic_id(i));
+        let name = p.file_stem()?.to_string_lossy().into_owned();
+        let mut names: Vec<String> = [name.clone(), text(&d, "CFBundleName")]
+            .iter()
+            .map(|n| n.to_lowercase())
+            .filter(|n| n.len() >= 3)
+            .collect();
+        names.sort();
+        names.dedup();
+        Some(Self {
+            path: p.into(),
+            name,
+            id,
+            ids,
+            names,
+            team: sig.team,
+            groups: sig.groups,
+        })
+    }
+}

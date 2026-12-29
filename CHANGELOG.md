@@ -14,6 +14,8 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - For a keychain item that macOS does not let Owl delete, Owl names the entry and the account to look for.
 
 ### Fixed
+- Clean no longer selects caches in which audio plug-ins, copy protection or Spotify may keep something they do not create again. They are listed with the reason.
+- Data of installed audio plug-ins no longer shows up as left over from removed apps.
 - Updates understands versions with a word in front, such as "Build 4205". When two versions are counted in different ways, Owl says that they cannot be compared instead of showing an update.
 - Install Trace no longer lists an app after it was moved to the Trash. Undo brings its record back.
 

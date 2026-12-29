@@ -673,6 +673,9 @@ Temporary files. Apps create them again, so the next launch may be slower. → T
 Caches of sandboxed apps are not included, because Owl has no Full Disk Access. → Chưa gồm bộ nhớ đệm của ứng dụng chạy trong sandbox vì Owl chưa có Quyền truy cập đầy đủ vào ổ đĩa.
 The app recreates it → Ứng dụng sẽ tự tạo lại
 Projects may need their packages installed again → Các dự án có thể phải cài lại gói
+Apps and plug-ins may keep their activation here → Ứng dụng và plugin có thể giữ thông tin kích hoạt ở đây
+Spotify may keep changes here that it does not create again → Spotify có thể giữ ở đây những thay đổi mà nó không tự tạo lại
+The plug-in {} may keep its license here → Plugin {} có thể giữ giấy phép ở đây
 Apps recreate it → Các ứng dụng sẽ tự tạo lại
 Browser and Electron caches → Bộ nhớ đệm trình duyệt và Electron
 Web and graphics caches, and crash reports. Cookies, passwords, history and sign-ins stay. → Bộ nhớ đệm web và đồ họa, cùng báo cáo sự cố. Cookie, mật khẩu, lịch sử và trạng thái đăng nhập được giữ nguyên.

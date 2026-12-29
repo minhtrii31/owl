@@ -1562,7 +1562,8 @@ impl Search<'_> {
 /// Data of apps that are no longer installed. Never preselected.
 pub fn leftovers(env: &Env, ctl: &Ctl) -> Found {
     ctl.say("Reading which apps are installed");
-    let others = crate::identity::others(env, &[]);
+    let mut others = crate::identity::others(env, &[]);
+    others.extend(crate::plugins::installed(env));
     let run = crate::running::Running::scan(env);
     let vendors: std::collections::HashSet<String> = others
         .iter()

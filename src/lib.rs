@@ -27,6 +27,7 @@ pub mod maintenance;
 pub mod monitor;
 pub mod ops;
 pub mod places;
+pub mod plugins;
 pub mod purge;
 pub mod receipts;
 pub mod regs;

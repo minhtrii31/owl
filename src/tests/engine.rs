@@ -1095,6 +1095,105 @@ fn what_projects_run_with_and_device_backups_wait_for_the_user() {
     assert!(!on(backup));
 }
 
+/// An audio plug-in, which has no program of its own.
+fn plugin(f: &Fx, path: &str, id: &str) {
+    let name = name(Path::new(path));
+    f.file(
+        f.env.s(path).join("Contents/Info.plist"),
+        &super::fx::info(name.split('.').next().unwrap(), id),
+    );
+}
+
+#[test]
+fn caches_that_may_hold_a_license_wait_for_the_user() {
+    let f = Fx::new();
+    let big = "x".repeat(20_000);
+    f.app("Mixer", "com.tonesmith.Mixer");
+    let audio = "Library/Audio/Plug-Ins";
+    plugin(
+        &f,
+        &format!("{audio}/Components/Warmth.component"),
+        "com.tonesmith.audio.Warmth",
+    );
+    plugin(
+        &f,
+        &format!("{audio}/VST3/Oakline/Room.vst3"),
+        "com.oakline.Room",
+    );
+    plugin(
+        &f,
+        &format!("Users/tester/{audio}/CLAP/Drift.clap"),
+        "org.driftworks.Drift",
+    );
+    plugin(
+        &f,
+        "Library/Application Support/Avid/Audio/Plug-Ins/Glue.aaxplugin",
+        "com.gluehouse.Glue",
+    );
+    let cache = |n: &str| {
+        f.file(f.env.h(format!("Library/Caches/{n}/data")), &big);
+        f.env.h(format!("Library/Caches/{n}"))
+    };
+    let held = [
+        "com.tonesmith.audio.Warmth",
+        "com.tonesmith.licensing",
+        "com.oakline.Room.helper",
+        "Oakline",
+        "org.driftworks.Drift",
+        "Glue",
+        "com.paceap.eden",
+        "com.spotify.client",
+    ]
+    .map(cache);
+    let plain = [
+        "com.tonesmith.Mixer",
+        "com.acme.Reader",
+        "com.oaklines.Store",
+        "Some Tool",
+    ]
+    .map(cache);
+    let mut v: Vec<Item> = (clean::scan(&f.env, &ctl()).into_iter())
+        .flat_map(|g| g.items)
+        .collect();
+    let at = |v: &[Item], p: &Path| v.iter().find(|i| i.path == p).unwrap().clone();
+    for p in &held {
+        let i = at(&v, p);
+        assert!(!i.selected && i.blocked.is_none(), "{p:?}");
+        assert!(i.why.contains(" may keep "), "{p:?}: {}", i.why);
+    }
+    for p in &plain {
+        assert!(at(&v, p).active(), "{p:?}");
+    }
+    // Choosing everything does not choose them either, and what is not chosen stays.
+    v.iter_mut().for_each(|i| i.select_with_all(true));
+    ops::remove_items(&f.env, "Clean", "clean", &v, Mode::Recoverable, &ctl());
+    assert!(held.iter().all(|p| p.join("data").exists()));
+    assert!(!plain.iter().any(|p| p.exists()));
+}
+
+#[test]
+fn data_of_installed_plugins_is_not_left_over() {
+    let f = Fx::new();
+    let room = "Library/Audio/Plug-Ins/VST3/Oakline/Room.vst3";
+    plugin(&f, room, "com.oakline.Room");
+    let used = [
+        f.h("Library/Preferences/com.oakline.Room.plist"),
+        f.h("Library/Application Support/com.oakline.licenses/key")
+            .parent()
+            .unwrap()
+            .to_path_buf(),
+    ];
+    let gone = f.h("Library/Preferences/com.quietmill.Echo.plist");
+    let listed = || find::leftovers(&f.env, &ctl()).items;
+    let v = listed();
+    let has = |v: &[Item], p: &Path| v.iter().any(|i| i.path == p);
+    assert!(used.iter().all(|p| !has(&v, p)) && has(&v, &gone));
+    // Once the plug-in is gone, so is the reason to keep quiet about its data.
+    fs::remove_dir_all(f.env.s(room)).unwrap();
+    let v = listed();
+    assert!(used.iter().all(|p| has(&v, p)) && has(&v, &gone));
+}
+
 #[test]
 fn chromium_caches_with_the_newer_names_are_found() {
     let f = Fx::new();

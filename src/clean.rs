@@ -388,6 +388,18 @@ pub fn scan(env: &Env, ctl: &Ctl) -> Vec<Group> {
             );
         }
     }
+    let (plugins, apps) = (
+        crate::plugins::installed(env),
+        crate::identity::others(env, &[]),
+    );
+    for i in &mut caches {
+        // "container / folder" for sandboxed apps: either name may tell whose it is.
+        let mut names = i.label.split(" / ");
+        if let Some(why) = names.find_map(|n| crate::plugins::keeps(n, &plugins, &apps)) {
+            i.why = why;
+            i.by_hand = true;
+        }
+    }
     let mut g = group(
         "caches",
         "App caches",
@@ -679,7 +691,7 @@ pub fn scan(env: &Env, ctl: &Ctl) -> Vec<Group> {
             {
                 i.blocked = Some(OPEN.into());
             }
-            i.selected = !g.review && !i.document && i.blocked.is_none();
+            i.selected = !g.review && !i.document && !i.by_hand && i.blocked.is_none();
         }
         // Trivial entries only add noise, except where being there is the point.
         g.items.retain(|i| {
