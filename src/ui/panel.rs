@@ -402,7 +402,7 @@ pub struct Panel {
     card: Retained<super::cards::Plate>,
     /// Tall enough for the readings, or as tall as the screen allows.
     tall: Retained<NSLayoutConstraint>,
-    arrange: RefCell<Option<Rc<Arrange>>>,
+    arrange: RefCell<Option<Arrange>>,
     adjust: Retained<NSButton>,
 }
 

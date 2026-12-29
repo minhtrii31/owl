@@ -17,6 +17,14 @@ pub const MENU_ITEMS: &[(&str, &str)] = &[
     ("network", "Network"),
     ("temperature", "Temperature"),
     ("battery", "Battery"),
+    ("battery_time", "Battery time left"),
+    ("power", "Power"),
+    ("fan", "Fan"),
+    ("gpu_temperature", "GPU temperature"),
+    ("battery_temperature", "Battery temperature"),
+    ("disk_activity", "Reading and writing"),
+    ("accessories", "Accessory battery"),
+    ("devices", "Connected devices"),
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,6 +58,12 @@ pub struct Settings {
     pub menu_items: Vec<String>,
     /// Every reading is an item of its own, instead of all together in one.
     pub menu_split: bool,
+    /// How a figure stands there: "symbols", "names", "plain" or "levels".
+    pub menu_style: String,
+    /// Figures have colours. Otherwise they have that of the menu bar, whatever they say.
+    pub menu_colors: bool,
+    /// The temperatures of CPU and GPU stand beside their use.
+    pub menu_beside: bool,
     pub alerts: BTreeMap<String, Alert>,
     /// "system", "light" or "dark".
     pub appearance: String,
@@ -106,6 +120,9 @@ impl Default for Settings {
             exclusions: Vec::new(),
             menu_items: vec!["owl".into()],
             menu_split: false,
+            menu_style: "symbols".into(),
+            menu_colors: false,
+            menu_beside: false,
             alerts: ALERTS
                 .iter()
                 .map(|(k, _, _, l)| {

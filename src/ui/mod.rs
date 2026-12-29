@@ -6,6 +6,7 @@ mod cards;
 mod disk;
 #[cfg(debug_assertions)]
 mod drive;
+mod figures;
 mod flow;
 mod guard;
 mod health;
@@ -18,6 +19,7 @@ mod panel;
 mod prefs;
 mod readings;
 mod screen;
+mod sorter;
 mod touchbar;
 mod update;
 mod usage;
@@ -233,7 +235,7 @@ impl App {
             }
         };
         NSApplication::sharedApplication(mtm()).setAppearance(look.as_deref());
-        self.bar.borrow_mut().sync(&s.menu_items, s.menu_split);
+        self.bar.borrow_mut().sync(&s);
         self.sync_usage();
         self.retune();
     }

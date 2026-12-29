@@ -1,6 +1,9 @@
 //! The Settings window.
+use super::board::up;
+use super::figures::STYLES;
 use super::kit::*;
 use super::outline::{Icon, List, Row};
+use super::sorter::{Line, Sorter};
 use super::{app, env, flow, update};
 use crate::fsutil;
 use crate::i18n::{self, tr};
@@ -11,7 +14,6 @@ use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::*;
 use objc2_foundation::*;
-use std::cell::RefCell;
 use std::rc::Rc;
 
 define_class!(
@@ -193,17 +195,41 @@ fn general() -> View {
 
 /// How the readings stand in the menu bar.
 const HOW: &[&str] = &[
-    "Together: one click shows everything",
+    "Together: click a figure for its panel, or beside it for everything",
     "Separate: each reading opens its own panel",
 ];
+
+/// Every figure, those that are shown first and in their order.
+fn figures(chosen: &[String]) -> Vec<Line> {
+    let all = || MENU_ITEMS.iter().filter(|m| m.0 != "owl");
+    let shown = chosen.iter().filter_map(|c| all().find(|m| m.0 == c));
+    let rest = all().filter(|m| !chosen.iter().any(|c| c == m.0));
+    shown
+        .map(|m| (m.0, m.1, true))
+        .chain(rest.map(|m| (m.0, m.1, false)))
+        .collect()
+}
+
+fn chosen() -> Vec<String> {
+    app()
+        .map(|a| a.settings.borrow().menu_items.clone())
+        .unwrap_or_default()
+}
 
 fn bar() -> View {
     let s = app()
         .map(|a| a.settings.borrow().clone())
         .unwrap_or_default();
     let on = !s.menu_items.is_empty();
-    let boxes: Rc<RefCell<Vec<Retained<NSButton>>>> = Rc::default();
-    let c = boxes.clone();
+    let list = Sorter::new(&figures(&s.menu_items), |now| {
+        let mut to: Vec<String> = now.iter().filter(|l| l.2).map(|l| l.0.into()).collect();
+        // A list that is only put in order does not bring Owl back to the menu bar.
+        if !to.is_empty() || !chosen().is_empty() {
+            to.push("owl".into());
+        }
+        change(move |s| s.menu_items = to);
+    });
+    let l = list.clone();
     let how = radios(HOW, usize::from(s.menu_split), move |i| {
         change(move |s| {
             s.menu_split = i == 1;
@@ -212,52 +238,24 @@ fn bar() -> View {
                 s.menu_items = ["owl", "cpu", "memory"].map(str::to_owned).to_vec();
             }
         });
-        let now = app().map(|a| a.settings.borrow().menu_items.clone());
-        for (b, m) in c
-            .borrow()
-            .iter()
-            .zip(MENU_ITEMS.iter().filter(|m| m.0 != "owl"))
-        {
-            let on = now.iter().flatten().any(|k| k == m.0);
-            b.setState(isize::from(on));
-        }
+        l.fill(&figures(&chosen()));
     });
-    let (b, h) = (boxes.clone(), how.clone());
-    let owl = checkbox("Show Owl in the menu bar", on, move |on| {
-        for b in b.borrow().iter() {
-            b.setEnabled(on);
-            if !on {
-                b.setState(NSControlStateValueOff);
-            }
-        }
-        h.iter().for_each(|h| h.setEnabled(on));
-        change(move |s| s.menu_items = if on { vec!["owl".into()] } else { vec![] });
-    });
-    let mut v: Vec<Retained<NSButton>> = Vec::new();
-    for (k, t) in MENU_ITEMS.iter().filter(|m| m.0 != "owl") {
-        let k = (*k).to_owned();
-        let c = checkbox(t, s.menu_items.contains(&k), move |on| {
-            let k = k.clone();
-            change(move |s| {
-                s.menu_items.retain(|m| *m != k && m != "owl");
-                if on {
-                    s.menu_items.push(k);
-                }
-                s.menu_items.push("owl".into());
-                s.menu_items
-                    .sort_by_key(|m| MENU_ITEMS.iter().position(|x| x.0 == m));
-            });
-        });
-        c.setEnabled(on);
-        v.push(c);
-    }
-    how.iter().for_each(|h| h.setEnabled(on));
-    boxes.borrow_mut().clone_from(&v);
-    let note = para(
-        "Without any reading, Owl shows its symbol. On a small screen macOS hides items that do not fit beside the menus.",
-        Style::Small,
-        WIDTH - 52.0,
+    let looks: Vec<&str> = STYLES.iter().map(|t| t.1).collect();
+    let look = popup(
+        &looks,
+        STYLES.iter().position(|t| t.0 == s.menu_style).unwrap_or(0),
+        "Look",
+        |i| change(|s| s.menu_style = STYLES[i.min(STYLES.len() - 1)].0.into()),
     );
+    let colors = popup(
+        &["Mono", "Colors"],
+        usize::from(s.menu_colors),
+        "Color",
+        |i| change(|s| s.menu_colors = i == 1),
+    );
+    let beside = switch("Temperature beside CPU and GPU", s.menu_beside, |on, _| {
+        change(move |s| s.menu_beside = on)
+    });
     const EVERY: &[u32] = &[2, 3, 5, 10, 30];
     let every = popup(
         &[
@@ -274,17 +272,55 @@ fn bar() -> View {
         "Update every",
         |i| change(|s| s.background_interval = EVERY[i.min(4)]),
     );
-    let above = line();
-    let mut all: Vec<&NSView> = vec![&owl];
-    all.extend(how.iter().map(|b| &***b as &NSView));
-    all.push(&above);
-    all.extend(v.iter().map(|b| &***b as &NSView));
-    all.push(&note);
-    let l = line();
-    let f = field("Update every", "", &every);
-    all.push(&l);
-    all.push(&f);
+    let (h, l) = (how.clone(), list.clone());
+    let owl = checkbox("Show Owl in the menu bar", on, move |on| {
+        h.iter().for_each(|h| h.setEnabled(on));
+        change(move |s| s.menu_items = if on { vec!["owl".into()] } else { vec![] });
+        l.fill(&figures(&chosen()));
+    });
+    how.iter().for_each(|h| h.setEnabled(on));
+    let scroll = scrolling(&list.view);
+    scroll.setBorderType(NSBorderType::BezelBorder);
+    height(&scroll, 198.0);
+    width(&scroll, WIDTH - 52.0);
+    let note = para(
+        "Tick what you want to see, and drag it into your order. Without any reading, Owl shows its symbol.",
+        Style::Small,
+        WIDTH - 52.0,
+    );
+    let mut all: Vec<Retained<NSView>> = vec![];
+    if on && app().is_some_and(|a| !a.bar.borrow().seen()) {
+        all.push(up(&unseen(WIDTH - 52.0)));
+    }
+    all.push(up(&owl));
+    all.extend(how.iter().map(|b| up(b)));
+    all.push(up(&scroll));
+    all.push(up(&note));
+    all.push(up(&field("Look", "", &look)));
+    all.push(up(&field(
+        "Color",
+        "With colors, a figure turns orange when the battery is low or memory is short.",
+        &colors,
+    )));
+    all.push(up(&field("Temperature beside CPU and GPU", "", &beside)));
+    all.push(up(&field("Update every", "", &every)));
+    let all: Vec<&NSView> = all.iter().map(|v| &**v).collect();
     pane(&all)
+}
+
+/// macOS does not show Owl's item, and where that is changed.
+pub(super) fn unseen(wide: f64) -> Retained<NSStackView> {
+    let words = para(
+        "macOS does not show Owl in the menu bar now. Either there is no room beside the menus, or Owl is switched off in System Settings > Menu Bar.",
+        Style::Body,
+        wide - 200.0,
+    );
+    let go = button("Open Menu Bar Settings", || {
+        open_url("x-apple.systempreferences:com.apple.ControlCenter-Settings.extension");
+    });
+    let r = row(&[&words, &spacer(), &go], 12.0);
+    width(&r, wide);
+    r
 }
 
 /// What the button in the panels does with one press.

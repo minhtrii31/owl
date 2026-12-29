@@ -552,6 +552,15 @@ fn act(line: &str) -> Result<(), String> {
                 );
             }
         }
+        // figure <key>: a click on that figure of the first item
+        "figure" => a.bar.borrow().try_figure(rest).ok_or("no item")?,
+        // vanish: the items are there, but macOS does not show them
+        "vanish" => {
+            for (_, i) in a.bar.borrow().buttons() {
+                i.setVisible(false);
+            }
+        }
+        "seen" => println!("SEEN {}", a.bar.borrow().seen()),
         "unpanel" => a.bar.borrow().try_close(),
         "click" => {
             let i = a

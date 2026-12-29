@@ -8,9 +8,14 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - Keep Awake, in the bottom row of every panel in the menu bar. One press keeps the Mac awake for as long as the last time; the arrow beside it chooses 30 minutes, one or two hours, or until you switch it off, and whether the display stays on. The button shows the time that is left. It ends by itself when the time is up or the battery is low.
 - The panels show what was missing: the use and temperature of the GPU, the hottest core, what the adapter gives, the health and temperature of the battery, reading and writing of each disk, the apps that use the GPU, the network and the most power, and connected devices. A disk can be ejected from its panel.
 - Choose which groups a panel shows and drag them into your order.
+- The figures in the menu bar can take half the room: with a small name above, without symbols, or as small levels. The temperature can stand beside the use of its chip. You drag them into your order.
+- Choose between one colour, as everything else in the menu bar, and colors, which also show when the battery is low or memory is short.
+- New figures: power, fan, battery time left, temperature of GPU and battery, reading and writing, battery of accessories, and connected devices.
+- Owl says so when macOS does not show it in the menu bar, and opens the place where that is changed.
 
 ### Changed
 - The panels in the menu bar are new. Every reading is a row with a bar and its figure, and below it a graph of the last five minutes with its scale. All panels are reached from a row of signs at the top. The Overview page shows the same.
+- A click on a figure in the menu bar opens its panel, also when all stand together. Beside them, everything opens as before.
 - When you open a panel, its graphs already know the last minutes.
 - Optimize is new. It says whether memory, heat, disk and battery are normal, or names what is wrong and what helps.
 - Optimize lists what is running: what you use, what works for you, what is open without being used, and what still runs after its app was closed. You can hide or quit what you do not use, right there.

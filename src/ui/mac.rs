@@ -38,6 +38,10 @@ pub struct Overview {
     view: View,
     grid: Retained<cards::Grid>,
     cards: Vec<Card>,
+    /// Says that macOS does not show Owl in the menu bar.
+    unseen: View,
+    /// Readings in a row at which it was not there. A new item takes a moment to appear.
+    missed: Cell<u32>,
 }
 
 impl Overview {
@@ -46,8 +50,22 @@ impl Overview {
         let grid = cards::grid(&cards);
         let scroll = scrolling(&grid);
         let view = NSView::new(mtm());
-        fill(&scroll, &view, [0.0; 4]);
-        Rc::new(Self { view, grid, cards })
+        let plate = cards::plate(false);
+        let words = super::prefs::unseen(560.0);
+        fill(&words, &plate, [12.0, 16.0, 12.0, 16.0]);
+        let unseen = NSView::new(mtm());
+        fill(&plate, &unseen, [12.0, 20.0, 16.0, 20.0]);
+        unseen.setHidden(true);
+        let all = column(&[&scroll, &unseen], 0.0);
+        stretch(&scroll, &all, 0.0);
+        fill(&all, &view, [0.0; 4]);
+        Rc::new(Self {
+            view,
+            grid,
+            cards,
+            unseen,
+            missed: Cell::new(0),
+        })
     }
 }
 
@@ -67,6 +85,11 @@ impl Page for Overview {
         if moved > 0 {
             self.grid.setNeedsLayout(true);
         }
+        let gone = app()
+            .is_some_and(|a| !a.settings.borrow().menu_items.is_empty() && !a.bar.borrow().seen());
+        self.missed
+            .set(if gone { self.missed.get() + 1 } else { 0 });
+        self.unseen.setHidden(self.missed.get() < 3);
     }
 }
 

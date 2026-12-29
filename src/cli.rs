@@ -2387,6 +2387,18 @@ fn settings(env: &Env, a: &Args) -> u8 {
             "menu.split    {}   (each reading as an item of its own)",
             if s.menu_split { "on" } else { "off" }
         );
+        out!(
+            "menu.style    {}   (symbols, names, plain, levels)",
+            s.menu_style
+        );
+        out!(
+            "menu.colors   {}   (off: always the colour of the menu bar)",
+            if s.menu_colors { "on" } else { "off" }
+        );
+        out!(
+            "menu.beside   {}   (temperature beside CPU and GPU)",
+            if s.menu_beside { "on" } else { "off" }
+        );
         out!("trace         {}", if s.trace { "on" } else { "off" });
         out!(
             "usage         {}   (record app usage locally)",
@@ -2455,6 +2467,11 @@ fn settings(env: &Env, a: &Args) -> u8 {
             }
             Settings::update(env, |s| s.menu_items = l).map(|_| ())
         }
+        ("menu.style", _) if ["symbols", "names", "plain", "levels"].contains(&v.as_str()) => {
+            Settings::update(env, |s| s.menu_style.clone_from(v)).map(|_| ())
+        }
+        ("menu.colors", Some(on)) => Settings::update(env, |s| s.menu_colors = on).map(|_| ()),
+        ("menu.beside", Some(on)) => Settings::update(env, |s| s.menu_beside = on).map(|_| ()),
         ("menu.split", Some(on)) => Settings::update(env, |s| s.menu_split = on).map(|_| ()),
         ("trace", Some(on)) => {
             if on && !s.trace {

@@ -63,6 +63,24 @@ pub fn color(h: Hue) -> Retained<NSColor> {
     }
 }
 
+/// The colour of a kind for figures: they need more contrast than a graph.
+pub fn ink(h: Hue) -> Retained<NSColor> {
+    match h {
+        Hue::Cpu => dynamic([0.0, 0.33, 0.80], [0.45, 0.72, 1.0]),
+        Hue::Gpu => dynamic([0.50, 0.14, 0.68], [0.84, 0.62, 1.0]),
+        Hue::Memory => dynamic([0.0, 0.40, 0.45], [0.38, 0.86, 0.88]),
+        Hue::Battery => dynamic([0.0, 0.42, 0.14], [0.30, 0.86, 0.45]),
+        Hue::Power | Hue::Out => dynamic([0.28, 0.25, 0.72], [0.68, 0.67, 1.0]),
+        Hue::Storage => dynamic([0.32, 0.32, 0.35], [0.80, 0.80, 0.82]),
+        Hue::In => dynamic([0.0, 0.39, 0.58], [0.45, 0.82, 1.0]),
+    }
+}
+
+/// The colour of a figure that says something is wrong.
+pub fn warning() -> Retained<NSColor> {
+    dynamic([0.78, 0.33, 0.0], [1.0, 0.62, 0.18])
+}
+
 /// Words need more contrast than a bar does, above all on light glass.
 fn tone(t: Tone) -> Retained<NSColor> {
     match t {
@@ -1067,7 +1085,7 @@ impl Board {
     }
 }
 
-fn up(v: &NSView) -> View {
+pub fn up(v: &NSView) -> View {
     retain(v)
 }
 

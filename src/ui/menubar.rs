@@ -2,32 +2,19 @@
 //! macOS 27, so it behaves like the system's own items with mouse and keyboard.
 use super::app;
 use super::cards::Kind;
+use super::figures::{self, AWAKE, Drawn, Look, OWL, Part, drawn, kind, parts};
 use super::kit::*;
 use super::panel::{self, Panel};
-use crate::fsutil::human;
 use crate::i18n::tr;
-use crate::monitor::{self, Shared};
-use crate::settings::MENU_ITEMS;
+use crate::monitor::{Shared, Snap};
+use crate::settings::{MENU_ITEMS, Settings};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
-
-fn kind(key: &str) -> Option<Kind> {
-    Some(match key {
-        "cpu" => Kind::Cpu,
-        "gpu" => Kind::Gpu,
-        "memory" => Kind::Memory,
-        "disk" => Kind::Disk,
-        "network" => Kind::Network,
-        "temperature" => Kind::Sensors,
-        "battery" => Kind::Battery,
-        _ => return None,
-    })
-}
 
 struct Item {
     key: String,
@@ -35,13 +22,14 @@ struct Item {
     link: Retained<Link>,
     /// The readings it shows. None: the owl.
     shows: RefCell<Vec<&'static str>>,
-    /// What is drawn now.
-    look: RefCell<Option<Vec<Part>>>,
+    /// What is drawn now, and how.
+    look: RefCell<Option<(Vec<Part>, Look)>>,
 }
 
 #[derive(Default)]
 pub struct Bar {
     items: Vec<Item>,
+    look: Look,
 }
 
 #[derive(Default)]
@@ -50,6 +38,10 @@ pub struct State {
     item: OnceCell<objc2::rc::Weak<NSStatusItem>>,
     panel: RefCell<Option<Rc<Panel>>>,
     ending: Cell<bool>,
+    /// Where each figure stands in the picture, from its left edge.
+    spots: RefCell<Vec<(std::ops::Range<f64>, &'static str)>>,
+    /// How wide the picture is.
+    wide: Cell<f64>,
 }
 
 define_class!(
@@ -96,7 +88,9 @@ impl Link {
     fn open(&self, item: &NSStatusItem) {
         let s = self.ivars();
         let key = s.key.get().map_or("", String::as_str);
-        let p = Rc::new(panel::build(key, kind(key), None));
+        // One figure opens its own panel. Beside the figures, or by keyboard, everything opens.
+        let about = kind(key).or_else(|| kind(self.under_pointer(item)?));
+        let p = Rc::new(panel::build(key, about, None));
         let w = &p.win;
         w.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(self)));
         self.put(&p);
@@ -122,6 +116,26 @@ impl Link {
             });
             let _ = a;
         }
+    }
+
+    /// The figure below the pointer.
+    fn under_pointer(&self, item: &NSStatusItem) -> Option<&'static str> {
+        let b = item.button(mtm())?;
+        let f = b
+            .window()?
+            .convertRectToScreen(b.convertRect_toView(b.bounds(), None));
+        let at = NSEvent::mouseLocation();
+        let inside = (f.origin.y..=f.origin.y + f.size.height).contains(&at.y);
+        self.spot(at.x - f.origin.x, f.size.width)
+            .filter(|_| inside)
+    }
+
+    /// The figure at `x` of a button that is so wide. The picture stands in its middle.
+    fn spot(&self, x: f64, button: f64) -> Option<&'static str> {
+        let s = self.ivars();
+        let x = x - (button - s.wide.get()) / 2.0;
+        let spots = s.spots.borrow();
+        spots.iter().find(|p| p.0.contains(&x)).map(|p| p.1)
     }
 
     fn put(&self, p: &Rc<Panel>) {
@@ -228,6 +242,23 @@ fn place(item: &NSStatusItem, p: &Panel, moves: bool) {
     w.setFrame_display_animate(to, true, moves && !still());
 }
 
+/// Whether an item at this place stands in the menu bar of a screen. One without a place keeps its
+/// window in a corner at the bottom.
+fn placed(f: NSRect) -> bool {
+    NSScreen::screens(mtm()).iter().any(|s| {
+        let s = s.frame();
+        let (x, y) = (
+            f.origin.x + f.size.width / 2.0,
+            f.origin.y + f.size.height / 2.0,
+        );
+        let top = s.origin.y + s.size.height;
+        f.size.width > 0.0
+            && (s.origin.x..s.origin.x + s.size.width).contains(&x)
+            // Above the screen while the menu bar hides itself.
+            && (top - 60.0..top + 60.0).contains(&y)
+    })
+}
+
 /// As tall as a panel gets when its screen is not known.
 const LOW: f64 = 700.0;
 
@@ -273,30 +304,13 @@ pub fn dismiss() {
     }
 }
 
-/// Between a symbol and its figure, and between one reading and the next. The second is clearly
-/// wider, so that it is plain what belongs together, and both are the same everywhere.
-const NEAR: f64 = 4.0;
-const APART: f64 = 11.0;
-const TALL: f64 = 22.0;
-
-/// One reading in the menu bar.
-#[derive(Clone, Debug, PartialEq)]
-struct Part {
-    symbol: &'static str,
-    /// None, one line, or two small ones, each with a sign in front.
-    lines: Vec<(&'static str, String)>,
-}
-
-/// Stands there while the Mac is kept awake.
-const AWAKE: &str = "eye.fill";
-
 /// The items to show and the readings in each. The owl stands there only when nothing else does:
 /// next to figures it says nothing.
 fn plan(chosen: &[String], split: bool) -> Vec<(String, Vec<&'static str>)> {
-    let readings: Vec<&'static str> = MENU_ITEMS
+    // In the order they were chosen.
+    let readings: Vec<&'static str> = chosen
         .iter()
-        .map(|m| m.0)
-        .filter(|k| kind(k).is_some() && chosen.iter().any(|c| c == k))
+        .filter_map(|c| MENU_ITEMS.iter().map(|m| m.0).find(|m| m == c && *m != OWL))
         .collect();
     if chosen.is_empty() {
         vec![]
@@ -307,160 +321,6 @@ fn plan(chosen: &[String], split: bool) -> Vec<(String, Vec<&'static str>)> {
             .collect()
     } else {
         vec![("owl".into(), readings)]
-    }
-}
-
-fn parts(keys: &[&'static str], s: &monitor::Snap) -> Vec<Part> {
-    keys.iter()
-        .filter_map(|key| {
-            let k = kind(key)?;
-            let lines = if *key == "network" {
-                vec![("↑", tr(&rate(s.up))), ("↓", tr(&rate(s.down)))]
-            } else {
-                let t = title(key, s);
-                vec![("", if t.is_empty() { "–".into() } else { tr(&t) })]
-            };
-            Some(Part {
-                symbol: match k {
-                    Kind::Battery => panel::battery_symbol(s),
-                    // The arrows say it already.
-                    Kind::Network => "",
-                    _ => k.symbol(),
-                },
-                lines,
-            })
-        })
-        .collect()
-}
-
-/// Draws readings side by side. A figure gets the room of two digits and stands at its right edge,
-/// so the gaps stay equal and neither they nor the icons beside them move while figures change.
-fn drawn(parts: &[Part]) -> Retained<NSImage> {
-    // SAFETY: a font is the right value for this key.
-    let font = |n: f64| unsafe {
-        NSDictionary::<NSString, AnyObject>::from_slices(&[NSFontAttributeName], &[&*digits(n)])
-    };
-    let (big, small) = (font(12.0), font(9.0));
-    // SAFETY: only strings and the fonts above are used.
-    let wide = |t: &str, f: &NSDictionary<NSString, AnyObject>| unsafe {
-        ns(t).sizeWithAttributes(Some(f))
-    };
-    let mut pictures = vec![];
-    let mut texts = vec![];
-    let mut x = 0.0;
-    for (n, p) in parts.iter().enumerate() {
-        if n > 0 {
-            x += APART;
-        }
-        let sign = match p.symbol {
-            "owl" => owl(),
-            // Only a mark beside the rest.
-            AWAKE => symbol_sized(AWAKE, 10.0),
-            s => symbol_sized(s, 13.0),
-        };
-        if let Some(i) = sign {
-            let z = i.size();
-            pictures.push((i, rect(x, (TALL - z.height) / 2.0, z.width, z.height)));
-            x += z.width;
-            if !p.lines.is_empty() {
-                x += NEAR;
-            }
-        }
-        if let [(_, t)] = &p.lines[..] {
-            let z = wide(t, &big);
-            let room = z.width.max(wide(&two_digits(t), &big).width);
-            texts.push((
-                ns(t),
-                NSPoint::new(x + room - z.width, ((TALL - z.height) / 2.0).round()),
-                big.clone(),
-            ));
-            x += room;
-        } else if !p.lines.is_empty() {
-            let room = wide("888 KB/s", &small).width.ceil();
-            let sign = wide("↓", &small).width + 2.0;
-            for (n, (s, t)) in p.lines.iter().enumerate() {
-                let y = TALL - 11.0 * (n as f64 + 1.0);
-                let w = wide(t, &small).width;
-                texts.push((ns(s), NSPoint::new(x, y), small.clone()));
-                texts.push((ns(t), NSPoint::new(x + sign + room - w, y), small.clone()));
-            }
-            x += sign + room;
-        }
-    }
-    let draw = block2::RcBlock::new(move |_r: NSRect| {
-        for (i, r) in &pictures {
-            i.drawInRect(*r);
-        }
-        for (t, p, f) in &texts {
-            // SAFETY: the attributes hold only a font.
-            unsafe { t.drawAtPoint_withAttributes(*p, Some(f)) };
-        }
-        true.into()
-    });
-    let i = NSImage::imageWithSize_flipped_drawingHandler(size(x.ceil(), TALL), false, &draw);
-    i.setTemplate(true);
-    i
-}
-
-/// "5%" → "88%". Longer figures keep their own width.
-fn two_digits(t: &str) -> String {
-    let n = t.chars().take_while(char::is_ascii_digit).count();
-    if n == 1 { format!("8{t}") } else { t.into() }
-}
-
-fn owl() -> Option<Retained<NSImage>> {
-    let i = NSImage::initWithData(
-        <NSImage as AnyThread>::alloc(),
-        &NSData::with_bytes(&crate::icon::menu_png(44, 1.0)),
-    )?;
-    i.setSize(size(20.0, 20.0));
-    i.setTemplate(true);
-    Some(i)
-}
-
-fn short(b: u64) -> String {
-    human(b).replace(" bytes", " B").replace(' ', "\u{2009}")
-}
-
-/// "1.4 MB/s", never wider than its place.
-fn rate(b: u64) -> String {
-    match b {
-        0..1_000_000 => format!("{} KB/s", b / 1000),
-        1_000_000..9_950_000 => format!("{:.1} MB/s", b as f64 / 1e6),
-        9_950_000..1_000_000_000 => format!("{} MB/s", b / 1_000_000),
-        _ => format!("{:.1} GB/s", b as f64 / 1e9),
-    }
-}
-
-/// What has to be measured for a figure in the menu bar.
-fn figure_wants(key: &str) -> u32 {
-    match key {
-        "gpu" => monitor::GPU,
-        "disk" => monitor::DISKS,
-        "temperature" => monitor::HEAT,
-        "battery" => monitor::BATTERY,
-        _ => 0,
-    }
-}
-
-/// What stands in the menu bar.
-fn title(key: &str, s: &monitor::Snap) -> String {
-    match key {
-        "cpu" if s.cpu_ok => format!("{:.0}%", s.cpu),
-        "gpu" => s.gpu.map(|g| format!("{g:.0}%")).unwrap_or_default(),
-        "memory" if s.memory_ok => format!("{:.0}%", s.mem_percent()),
-        "disk" => s.disk().map(|d| short(d.available)).unwrap_or_default(),
-        "temperature" => s
-            .temperatures
-            .cpu
-            .map(|t| format!("{t:.0}°"))
-            .unwrap_or_default(),
-        "battery" => s
-            .battery
-            .as_ref()
-            .map(|b| format!("{}%", b.percent))
-            .unwrap_or_default(),
-        _ => String::new(),
     }
 }
 
@@ -479,7 +339,11 @@ impl Bar {
         self.items.iter().fold(0, |w, i| {
             let open = i.link.ivars().panel.borrow().clone();
             // Only the figures in the menu bar are measured while the panel is closed.
-            let w = i.shows.borrow().iter().fold(w, |w, k| w | figure_wants(k));
+            let w = i
+                .shows
+                .borrow()
+                .iter()
+                .fold(w, |w, k| w | figures::wants(k));
             open.map_or(w, |p| w | p.wants())
         })
     }
@@ -493,9 +357,10 @@ impl Bar {
     }
 
     /// Adds and removes items to match the settings.
-    pub fn sync(&mut self, chosen: &[String], split: bool) {
+    pub fn sync(&mut self, s: &Settings) {
         let bar = NSStatusBar::systemStatusBar();
-        let plan = plan(chosen, split);
+        let plan = plan(&s.menu_items, s.menu_split);
+        self.look = Look::of(s);
         self.items.retain(|i| {
             let keep = plan.iter().any(|p| p.0 == i.key);
             if !keep {
@@ -540,48 +405,47 @@ impl Bar {
         }
     }
 
-    fn draw(&self, s: &monitor::Snap) {
+    fn draw(&self, s: &Snap) {
         let awake = app().is_some_and(|a| a.awake.borrow().until().is_some());
         for (n, i) in self.items.iter().enumerate() {
-            let mut now = parts(&i.shows.borrow(), s);
+            let mut now = parts(&i.shows.borrow(), s, self.look);
             if awake && n == 0 {
                 if now.is_empty() {
-                    now.push(Part {
-                        symbol: "owl",
-                        lines: vec![],
-                    });
+                    now.push(Part::mark(OWL));
                 }
-                now.push(Part {
-                    symbol: AWAKE,
-                    lines: vec![],
-                });
+                now.push(Part::mark(AWAKE));
             }
             let Some(b) = i.item.button(mtm()) else {
                 continue;
             };
-            if i.look.borrow().as_ref() == Some(&now) {
+            if i.look
+                .borrow()
+                .as_ref()
+                .is_some_and(|l| l.0 == now && l.1 == self.look)
+            {
                 continue;
             }
-            b.setImage(
-                if now.is_empty() {
-                    owl()
-                } else {
-                    Some(drawn(&now))
-                }
-                .as_deref(),
-            );
-            let mut text: Vec<_> = now
-                .iter()
-                .flat_map(|p| &p.lines)
-                .map(|l| format!("{}{}", l.0, l.1))
-                .collect();
-            if awake && n == 0 {
-                text.push(tr("Keep Awake"));
-            }
+            let Drawn { image, spots } = if now.is_empty() {
+                drawn(&[Part::mark(OWL)], self.look)
+            } else {
+                drawn(&now, self.look)
+            };
+            b.setImage(Some(&image));
+            i.link.ivars().wide.set(image.size().width);
+            *i.link.ivars().spots.borrow_mut() = spots;
             // SAFETY: a string is a valid value.
-            unsafe { b.setAccessibilityValue(Some(&ns(&text.join(", ")))) };
-            *i.look.borrow_mut() = Some(now);
+            unsafe { b.setAccessibilityValue(Some(&ns(&figures::spoken(&now)))) };
+            *i.look.borrow_mut() = Some((now, self.look));
         }
+    }
+
+    /// Whether macOS shows every item. It leaves out what does not fit beside the menus, and what is
+    /// switched off in System Settings.
+    pub fn seen(&self) -> bool {
+        self.items.iter().all(|i| {
+            let w = i.item.button(mtm()).and_then(|b| b.window());
+            i.item.isVisible() && w.is_some_and(|w| placed(w.frame()))
+        })
     }
 
     pub fn tick(&self, d: &Shared) {
@@ -603,6 +467,25 @@ impl Bar {
         let p = i.link.ivars().panel.borrow();
         p.as_ref()
             .map(|p| Retained::into_super(Retained::into_super(p.win.clone())))
+    }
+    /// Opens the first item as if the pointer was on a figure, or beside all of them.
+    #[cfg(debug_assertions)]
+    pub fn try_figure(&self, key: &str) -> Option<()> {
+        let i = self.items.first()?;
+        let wide = i.item.button(mtm())?.bounds().size.width;
+        let s = i.link.ivars();
+        let edge = (wide - s.wide.get()) / 2.0;
+        let x = s
+            .spots
+            .borrow()
+            .iter()
+            .find(|p| p.1 == key)
+            .map_or(0.5, |p| edge + (p.0.start + p.0.end) / 2.0);
+        let hit = i.link.spot(x, wide);
+        println!("figure {key}: {hit:?} of {:?}", s.spots.borrow());
+        i.link.open(&i.item);
+        i.link.turn(hit.and_then(kind));
+        Some(())
     }
     #[cfg(debug_assertions)]
     pub fn try_close(&self) {
@@ -628,32 +511,13 @@ mod tests {
         assert_eq!(plan(&all(&["owl"]), false), [("owl".into(), vec![])]);
         assert_eq!(plan(&all(&["owl"]), true), [("owl".into(), vec![])]);
         let v = all(&["memory", "owl", "cpu"]);
-        assert_eq!(plan(&v, false), [("owl".into(), vec!["cpu", "memory"])]);
+        assert_eq!(
+            plan(&v, false),
+            [("owl".into(), vec!["memory", "cpu"])],
+            "in this order"
+        );
         let split = plan(&v, true);
         assert_eq!(split.len(), 2, "no owl beside figures");
-        assert_eq!(split[0], ("cpu".into(), vec!["cpu"]));
-    }
-
-    #[test]
-    fn rates_never_outgrow_their_place() {
-        for (b, t) in [
-            (0, "0 KB/s"),
-            (999_999, "999 KB/s"),
-            (1_400_000, "1.4 MB/s"),
-            (9_949_999, "9.9 MB/s"),
-            (999_999_999, "999 MB/s"),
-            (2_500_000_000, "2.5 GB/s"),
-        ] {
-            assert_eq!(rate(b), t);
-            assert!(t.len() <= "888 KB/s".len());
-        }
-    }
-
-    #[test]
-    fn one_digit_keeps_the_room_of_two() {
-        assert_eq!(two_digits("5%"), "85%");
-        assert_eq!(two_digits("42%"), "42%");
-        assert_eq!(two_digits("100%"), "100%");
-        assert_eq!(two_digits("–"), "–");
+        assert_eq!(split[1], ("cpu".into(), vec!["cpu"]));
     }
 }

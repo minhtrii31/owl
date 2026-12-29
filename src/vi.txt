@@ -1509,9 +1509,7 @@ Hide → Ẩn
 Show Owl in the menu bar → Hiện Owl trên thanh menu
 With it Owl stays open when you close its window. Without it Owl quits then. → Nếu bật, Owl vẫn chạy khi bạn đóng cửa sổ. Nếu tắt, Owl sẽ thoát khi đó.
 
-Together: one click shows everything → Gộp chung: nhấn một lần là thấy tất cả
 Separate: each reading opens its own panel → Tách riêng: nhấn vào thông số nào thì mở bảng chi tiết của thông số đó
-Without any reading, Owl shows its symbol. On a small screen macOS hides items that do not fit beside the menus. → Nếu không chọn thông số nào, Owl hiện con cú. Trên màn hình nhỏ, macOS ẩn các mục không đủ chỗ cạnh menu.
 Back → Quay lại
 Asleep → Đang nghỉ
 
@@ -1826,3 +1824,32 @@ Otherwise only the display sleeps. → Nếu tắt, chỉ màn hình ngủ.
 Stop when the battery is low → Ngừng khi pin yếu
 Owl tells you when this happens. → Owl sẽ báo khi điều này xảy ra.
 The button at the bottom of every panel in the menu bar keeps this Mac awake, and the arrow beside it chooses for how long. Closing the lid still puts the Mac to sleep. → Nút ở dưới cùng mỗi bảng trên thanh menu giữ cho máy thức, mũi tên bên cạnh để chọn bao lâu. Gập máy thì máy vẫn ngủ.
+
+# ---- figures in the menu bar
+Together: click a figure for its panel, or beside it for everything → Gộp chung: bấm vào số nào mở bảng của số đó, bấm chỗ khác mở tất cả
+Tick what you want to see, and drag it into your order. Without any reading, Owl shows its symbol. → Đánh dấu những gì bạn muốn xem và kéo để đổi thứ tự. Khi không chọn gì, Owl hiện biểu tượng của mình.
+Look → Kiểu
+Symbols → Biểu tượng
+Names → Nhãn nhỏ
+Figures only → Chỉ có số
+Levels → Thanh mức
+Color → Màu
+Mono → Đơn sắc
+Colors → Có màu
+With colors, a figure turns orange when the battery is low or memory is short. → Khi có màu, số chuyển cam lúc pin yếu hoặc thiếu bộ nhớ.
+Temperature beside CPU and GPU → Nhiệt độ nằm cạnh CPU và GPU
+macOS does not show Owl in the menu bar now. Either there is no room beside the menus, or Owl is switched off in System Settings > Menu Bar. → macOS hiện không cho thấy Owl trên thanh menu. Có thể không còn chỗ cạnh các menu, hoặc Owl đang tắt trong Cài đặt hệ thống > Thanh menu.
+Open Menu Bar Settings → Mở cài đặt Thanh menu
+Battery time left → Thời gian pin còn lại
+GPU temperature → Nhiệt độ GPU
+Reading and writing → Đọc và ghi
+Accessory battery → Pin phụ kiện
+MEM → RAM
+DISK → Ổ ĐĨA
+BAT → PIN
+BAT °C → PIN °C
+LEFT → CÒN
+POWER → ĐIỆN
+FAN → QUẠT
+ACC → P.KIỆN
+DEV → T.BỊ
