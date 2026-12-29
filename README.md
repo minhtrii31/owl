@@ -113,7 +113,7 @@ The first run downloads Rust into the project folder and changes nothing outside
 
 ## Contributing
 
-Bug reports, ideas, translations and pull requests are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) says how to start.
+Bug reports, ideas, translations and pull requests are welcome. **Help > Report a Problem…** in Owl fills in the form for you and shows you what is in it first. [CONTRIBUTING.md](CONTRIBUTING.md) says how to start.
 
 ## Thanks
 

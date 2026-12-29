@@ -17,6 +17,7 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - When an open app keeps something from being cleaned, Clean offers to quit it and says how much more that frees. The app is asked to quit as from its own menu. If it stays open, everything else can still be cleaned and Owl does not offer it again.
 - Clean regularly: every day or every week, while Owl is open, it moves what Clean selects by itself to the Trash. Off until you choose it, under Settings > General. Lists that need a look are never touched, no app is quit, and every time is in History, where it can be undone.
 - An alert for the moment macOS runs short of memory, which is told again when it becomes critical, and one for a battery that is too hot.
+- Report a Problem, in the Help menu, under Settings > Owl and wherever Owl itself failed. It opens the form on GitHub with the versions and the last messages of Owl filled in. You see all of it first and send it yourself; Owl sends nothing. The messages hold no names of apps and no paths, and stay on your Mac until then.
 - Owl says so when macOS does not show it in the menu bar, and opens the place where that is changed.
 
 ### Changed

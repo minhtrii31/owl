@@ -213,6 +213,7 @@ pub fn sign(well: bool) -> (&'static str, Retained<NSColor>) {
 
 pub fn done(s: &Rc<Screen>, r: &Report, mode: Mode, after: Rc<dyn Fn()>) {
     changed();
+    crate::log::ended(r);
     let verb = if mode == Mode::Erase {
         "Erased"
     } else {
@@ -335,7 +336,7 @@ pub fn change<T: Send + 'static>(
                     if let Some(a) = app() {
                         a.start_over();
                     }
-                    tell(
+                    fail(
                         "Owl ran into a problem",
                         "The task stopped before it finished. History shows what it had already changed.",
                     );

@@ -25,7 +25,7 @@ fn point(sym: &str, title: &str, text: &str) -> Retained<NSStackView> {
 /// What a button does; None closes the sheet.
 type Press = Option<Rc<dyn Fn()>>;
 
-fn sheet(
+pub(super) fn sheet(
     title: &str,
     intro: &str,
     points: &[Retained<NSStackView>],
@@ -94,6 +94,8 @@ fn sheet(
         });
         if n + 1 == buttons.len() {
             b.setKeyEquivalent(&ns("\r"));
+        } else if *name == "Cancel" {
+            b.setKeyEquivalent(&ns("\u{1b}"));
         }
         bs.push(b);
     }
@@ -107,6 +109,15 @@ fn sheet(
     win.setContentSize(v.fittingSize());
     win.setPreventsApplicationTerminationWhenModal(false);
     parent.beginSheet_completionHandler(&win, None);
+}
+
+/// Closes the sheet that is open.
+pub(super) fn close() {
+    if let Some(w) = app().and_then(|a| a.front_window())
+        && let Some(s) = w.attachedSheet()
+    {
+        w.endSheet(&s);
+    }
 }
 
 fn settings() -> Rc<dyn Fn()> {

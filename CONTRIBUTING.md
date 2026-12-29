@@ -4,7 +4,7 @@ Thank you for helping. Issues and pull requests are welcome in English or Vietna
 
 ## Reporting a problem
 
-Use the [bug report form](https://github.com/minhtrii31/owl/issues/new/choose). The output of the matching `owl` command helps a lot. Read it before you post it, since it can name your apps and folders.
+**Help > Report a Problem…** in Owl opens the form with the versions and Owl's last messages filled in. You can also fill in the [form](https://github.com/minhtrii31/owl/issues/new/choose) yourself. The output of the matching `owl` command helps a lot. Read it before you post it, since it can name your apps and folders.
 
 If Owl removed or offered to remove something it should not have, say so in the title. Report security problems [privately](SECURITY.md).
 

@@ -1208,6 +1208,14 @@ This removes: → Những mục sẽ bị xóa:
 • the protected copies of system files (needs an administrator) → • các bản sao được bảo vệ của tệp hệ thống (cần quyền quản trị viên)
 {c} can still be undone. That will no longer be possible. Files already in the Trash stay there. → Vẫn còn {} có thể hoàn tác. Sau khi gỡ sẽ không hoàn tác được nữa. Tệp đã ở trong Thùng rác vẫn ở đó.
 Uninstall Owl? → Gỡ cài đặt Owl?
+Report a Problem → Báo lỗi
+Report a Problem… → Báo lỗi…
+Suggest an Idea… → Góp ý…
+Something is wrong? → Có gì không ổn?
+Opens a form on GitHub. You see what is in it first, and send it yourself. → Mở biểu mẫu trên GitHub. Bạn xem trước nội dung rồi tự gửi.
+Last messages → Thông báo gần đây
+Open the Form → Mở biểu mẫu
+This opens a public form on GitHub with what you see here filled in. Say what happened there, and send it yourself. Owl sends nothing. → Mở biểu mẫu công khai trên GitHub, điền sẵn những gì bạn thấy ở đây. Bạn viết thêm chuyện đã xảy ra rồi tự gửi. Owl không gửi gì.
 Owl is gone → Đã gỡ Owl
 Nothing of it is left on this Mac. It closes now. → Không còn gì của Owl trên máy Mac này. Ứng dụng sẽ đóng ngay bây giờ.
 Owl could not check these places, so something may be left there: → Owl không kiểm tra được những nơi này nên có thể vẫn còn sót:

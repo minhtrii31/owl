@@ -21,6 +21,7 @@ mod panel;
 mod prefs;
 mod readings;
 mod regular;
+mod report;
 mod screen;
 mod sorter;
 mod touchbar;
@@ -187,7 +188,7 @@ impl App {
                     }
                 }
             }),
-            Err(e) => tell("The setting was not saved", &e.to_string()),
+            Err(e) => fail("The setting was not saved", &e.to_string()),
         }
     }
 
@@ -200,7 +201,7 @@ impl App {
                 let old = self.settings.replace(s);
                 self.changed(&old);
             }
-            Err(e) => tell("The setting was not saved", &e),
+            Err(e) => fail("The setting was not saved", &e),
         }
         self.env.borrow_mut().reload_exclusions();
         self.apply();
@@ -1089,6 +1090,9 @@ fn main_menu() -> Retained<NSMenu> {
         &[
             menu_item("How Owl Keeps Your Files Safe", "", welcome::safety),
             menu_item("Allow Full Disk Access…", "", welcome::show),
+            sep(),
+            menu_item("Report a Problem…", "", report::problem),
+            menu_item("Suggest an Idea…", "", report::idea),
         ],
     );
     a.setHelpMenu(Some(&h));
@@ -1144,7 +1148,9 @@ pub fn run() -> u8 {
     );
     // SAFETY: a dictionary of strings and numbers, as documented.
     unsafe { NSUserDefaults::standardUserDefaults().registerDefaults(&d) };
-    let first = Settings::load(&Env::current());
+    let e = Env::current();
+    crate::log::start(&e.data);
+    let first = Settings::load(&e);
     speak(&first.language);
     own_look(&first.language);
     let a = NSApplication::sharedApplication(m);

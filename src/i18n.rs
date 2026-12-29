@@ -243,7 +243,47 @@ pub fn shown(text: &str) -> String {
     t
 }
 
-fn fit(p: &Pattern, s: &str) -> Option<String> {
+/// `text` in English with a mark in place of every name, path and other text that Owl did not write
+/// itself. None: Owl does not know it.
+pub fn shape(s: &str) -> Option<String> {
+    if exact(s).is_some() || reading(s).is_some() || count(s).is_some() {
+        return Some(s.to_owned());
+    }
+    for sep in ["\n\n", "\n"] {
+        if s.contains(sep) {
+            let all: Vec<_> = s
+                .split(sep)
+                .map(|t| shape(t).unwrap_or_else(|| "…".into()))
+                .collect();
+            return Some(all.join(sep));
+        }
+    }
+    let known = table().patterns.iter().find_map(|p| {
+        let (got, _) = gaps(p, s)?;
+        let mut out = p.fixed[0].clone();
+        for ((g, v), next) in p.gaps.iter().zip(got).zip(&p.fixed[1..]) {
+            out += &match g {
+                Gap::Any => "…".to_owned(),
+                Gap::Text => shape(v).unwrap_or_else(|| "…".into()),
+                Gap::Number => number(v).map(|_| v.to_owned())?,
+                Gap::Size => reading(v).map(|_| v.to_owned())?,
+                Gap::Count => count(v).map(|_| v.to_owned())?,
+            };
+            out += next;
+        }
+        Some(out)
+    });
+    known
+        .or_else(|| {
+            s.match_indices(". ")
+                .find_map(|(i, _)| Some(format!("{} {}", shape(&s[..=i])?, shape(&s[i + 2..])?)))
+        })
+        .or_else(|| s.strip_suffix('.').and_then(shape).map(|t| t + "."))
+}
+
+/// What stands in the gaps of a pattern, and whether the text begins with a capital that the
+/// pattern does not have.
+fn gaps<'a>(p: &Pattern, s: &'a str) -> Option<(Vec<&'a str>, bool)> {
     let first = &p.fixed[0];
     let (mut rest, up) = match s.strip_prefix(first.as_str()) {
         Some(r) => (r, false),
@@ -255,7 +295,7 @@ fn fit(p: &Pattern, s: &str) -> Option<String> {
     };
     let last = p.gaps.len() - 1;
     let mut got = Vec::with_capacity(p.gaps.len());
-    for (n, g) in p.gaps.iter().enumerate() {
+    for n in 0..p.gaps.len() {
         let next = &p.fixed[n + 1];
         let (value, after) = if n == last {
             (rest.strip_suffix(next.as_str())?, "")
@@ -266,6 +306,16 @@ fn fit(p: &Pattern, s: &str) -> Option<String> {
         if value.is_empty() {
             return None;
         }
+        got.push(value);
+        rest = after;
+    }
+    Some((got, up))
+}
+
+fn fit(p: &Pattern, s: &str) -> Option<String> {
+    let (values, up) = gaps(p, s)?;
+    let mut got = Vec::with_capacity(values.len());
+    for (g, value) in p.gaps.iter().zip(values) {
         got.push(match g {
             Gap::Any => value.to_owned(),
             Gap::Text => tr(value),
@@ -273,7 +323,6 @@ fn fit(p: &Pattern, s: &str) -> Option<String> {
             Gap::Size => reading(value)?,
             Gap::Count => count(value)?,
         });
-        rest = after;
     }
     let out = fill(p.out, &got);
     Some(if up {

@@ -278,7 +278,7 @@ fn install(r: Release, by_itself: bool) {
             a.update.failed.set(true);
             refresh();
             if !by_itself {
-                tell("Owl was not updated", &failed);
+                fail("Owl was not updated", &failed);
             }
         },
     );

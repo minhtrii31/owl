@@ -42,6 +42,12 @@ body:
     validations:
       required: true
   - type: textarea
+    id: log
+    attributes:
+      label: Last messages
+      description: Filled in by Help > Report a Problem… in Owl. It holds no names of apps and no paths.
+      render: text
+  - type: textarea
     id: output
     attributes:
       label: Output or pictures

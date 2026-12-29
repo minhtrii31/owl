@@ -222,7 +222,7 @@ pub fn spawn_named<T: Send + 'static>(
             let f = WAITING.with_borrow_mut(|w| w.remove(&id));
             match (r, f) {
                 (Ok(v), Some(f)) => f(Box::new(v)),
-                (Err(_), _) => tell(
+                (Err(_), _) => fail(
                     "Owl ran into a problem",
                     "The task stopped before it finished. The history shows anything it had already changed. Try again.",
                 ),
@@ -237,7 +237,7 @@ pub fn spawn_named<T: Send + 'static>(
         .is_err()
     {
         WAITING.with_borrow_mut(|w| w.remove(&id));
-        tell(
+        fail(
             "Owl could not start the task",
             "The Mac is out of resources. Quit some apps and try again.",
         );
@@ -755,6 +755,10 @@ pub fn ask(
         if i > 0 && i + 1 == buttons.len() {
             b.setKeyEquivalent(&ns("\u{1b}"));
         }
+        // What only closes the question answers to Return, too.
+        if buttons.len() == 2 && buttons[1] == "OK" {
+            b.setKeyEquivalent(&ns(if i == 0 { "" } else { "\r" }));
+        }
     }
     let count = buttons.len();
     let answer = move |r: NSModalResponse| done(pressed(r, count));
@@ -767,7 +771,19 @@ pub fn ask(
 }
 
 pub fn tell(title: &str, text: &str) {
+    crate::log::said(title, text);
     ask(title, text, &["OK"], false, |_| {});
+}
+
+/// Like `tell`, for something that should not happen: it can be reported right away.
+pub fn fail(title: &str, text: &str) {
+    crate::log::said(title, text);
+    ask(title, text, &["Report a Problem…", "OK"], false, |i| {
+        if i == 0 {
+            // The question has to go first.
+            later(0.3, super::report::problem);
+        }
+    });
 }
 
 /// Lets the user pick files or folders.

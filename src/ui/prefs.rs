@@ -668,7 +668,23 @@ fn owl() -> View {
         "Owl does this while none of its windows is open, or when you quit it.",
         &by_itself,
     );
-    pane(&[&top, &line(), &every, &hour, &by_itself, &line(), &r])
+    let report = button("Report a Problem…", super::report::problem);
+    let report = field(
+        "Something is wrong?",
+        "Opens a form on GitHub. You see what is in it first, and send it yourself.",
+        &report,
+    );
+    pane(&[
+        &top,
+        &line(),
+        &every,
+        &hour,
+        &by_itself,
+        &line(),
+        &report,
+        &line(),
+        &r,
+    ])
 }
 
 fn remove_owl() {
@@ -735,7 +751,7 @@ fn remove_owl() {
                             if let Some(a) = app() {
                                 a.stay();
                             }
-                            tell("Owl was not removed", &w);
+                            fail("Owl was not removed", &w);
                             return;
                         }
                     };

@@ -37,6 +37,9 @@ pub fn look() {
 
 fn done(r: Option<Report>) {
     refresh();
+    if let Some(r) = &r {
+        crate::log::ended(r);
+    }
     let Some(r) = r.filter(|r| r.done > 0) else {
         return;
     };
