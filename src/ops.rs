@@ -159,7 +159,12 @@ fn recheck(
         .verify(&spot, &|| false)
         .map_err(|e| e.to_string())?;
     if !matches!(it.scope, Scope::Trash | Scope::Uninstall)
-        && let Some((at, what)) = version.precious()
+        && let Some((at, what)) = match it.scope {
+            Scope::Clean => {
+                version.precious_besides(|r| crate::clean::fetched(env, &it.path.join(r)))
+            }
+            _ => version.precious(),
+        }
     {
         return Err(format!("it contains {what}: {}", env.pretty(&at)));
     }

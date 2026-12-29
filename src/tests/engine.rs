@@ -1039,6 +1039,81 @@ fn every_developer_cache_can_go_and_sign_ins_stay() {
 }
 
 #[test]
+fn repositories_a_tool_fetched_go_and_others_stay() {
+    let f = Fx::new();
+    let big = "x".repeat(20_000);
+    let data = "Library/Developer/Xcode/DerivedData";
+    let fetched = [
+        ".cargo/git/checkouts/kit-1a2b/3c4d/.git/HEAD",
+        ".cargo/git/checkouts/kit-1a2b/3c4d/sub/module/.git",
+        ".cache/pre-commit/repo1/.git/HEAD",
+        &format!("{data}/App-x/SourcePackages/checkouts/Kit/.git/HEAD"),
+    ];
+    for p in fetched {
+        f.file(f.env.h(p), &big);
+    }
+    f.file(f.env.h("Library/Caches/Work/repo/.git/HEAD"), &big);
+    let scan = || -> Vec<Item> {
+        clean::scan(&f.env, &ctl())
+            .into_iter()
+            .flat_map(|g| g.items)
+            .collect()
+    };
+    let on = |v: &[Item], p: &str| v.iter().find(|i| i.path == f.env.h(p)).unwrap().active();
+    let v = scan();
+    for p in [".cargo/git/checkouts", ".cache/pre-commit", data] {
+        assert!(on(&v, p), "{p}");
+    }
+    assert!(!on(&v, "Library/Caches/Work"));
+    // One that lies elsewhere in the same folder, or a password database, keeps all of it.
+    f.file(f.env.h(format!("{data}/mine/.git/HEAD")), &big);
+    f.file(f.env.h(".cache/pre-commit/repo1/a.kdbx"), &big);
+    let v2 = scan();
+    assert!(!on(&v2, data) && !on(&v2, ".cache/pre-commit"));
+    let r = ops::remove_items(&f.env, "Clean", "clean", &v, Mode::Recoverable, &ctl());
+    assert_eq!(r.done, 1, "{r:?}");
+    assert!(!f.env.h(".cargo/git/checkouts").exists());
+    assert!(f.env.h(data).exists() && f.env.h(".cache/pre-commit").exists());
+    assert!(f.env.h("Library/Caches/Work/repo/.git/HEAD").exists());
+}
+
+#[test]
+fn what_projects_run_with_and_device_backups_wait_for_the_user() {
+    let f = Fx::new();
+    let big = "x".repeat(20_000);
+    f.file(f.env.h("Library/Caches/pypoetry/virtualenvs/a/x"), &big);
+    f.file(f.env.h("Library/Caches/org.R-project.R/R/renv/x"), &big);
+    let backup = "Library/Application Support/MobileSync/Backup/1";
+    f.file(f.env.h(format!("{backup}/Manifest.db")), &big);
+    let mut v: Vec<Item> = (clean::scan(&f.env, &ctl()).into_iter())
+        .flat_map(|g| g.items)
+        .collect();
+    assert!(v.iter().all(|i| !i.selected));
+    v.iter_mut().for_each(|i| i.select_with_all(true));
+    let on = |p: &str| v.iter().find(|i| i.path == f.env.h(p)).unwrap().selected;
+    assert!(on("Library/Caches/pypoetry") && on("Library/Caches/org.R-project.R"));
+    assert!(!on(backup));
+}
+
+#[test]
+fn chromium_caches_with_the_newer_names_are_found() {
+    let f = Fx::new();
+    let big = "x".repeat(20_000);
+    let nova = "Library/Application Support/Nova";
+    f.file(f.env.h(format!("{nova}/Local State")), "{}");
+    for n in ["Cache.noindex", "Code Cache.noindex", "IndexedDB.noindex"] {
+        f.file(f.env.h(format!("{nova}/{n}/x")), &big);
+    }
+    let v: Vec<Item> = (clean::scan(&f.env, &ctl()).into_iter())
+        .flat_map(|g| g.items)
+        .collect();
+    ops::remove_items(&f.env, "Clean", "clean", &v, Mode::Recoverable, &ctl());
+    let there = |n: &str| f.env.h(format!("{nova}/{n}")).exists();
+    assert!(!there("Cache.noindex") && !there("Code Cache.noindex"));
+    assert!(there("IndexedDB.noindex") && there("Local State"));
+}
+
+#[test]
 fn clean_counts_nothing_twice_and_dates_downloads_by_arrival() {
     let f = Fx::new();
     let big = "x".repeat(20_000);

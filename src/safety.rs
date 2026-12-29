@@ -193,6 +193,11 @@ pub const CHROMIUM_CACHES: &[&str] = &[
     "CachedProfilesData",
 ];
 
+/// Newer versions of Chromium end some of these names with ".noindex".
+pub fn chromium_cache(name: &str) -> bool {
+    CHROMIUM_CACHES.contains(&name.strip_suffix(".noindex").unwrap_or(name))
+}
+
 /// Apple apps people install themselves. Everything else from Apple is off limits.
 const REMOVABLE_APPLE: &[&str] = &[
     "com.apple.dt.xcode",
@@ -933,9 +938,7 @@ fn clean_home(low: &Path, depth: usize, leaf: &str) -> bool {
     };
     under("library/caches")
         || under("library/logs")
-        || (low.starts_with("library/application support")
-            && depth >= 4
-            && CHROMIUM_CACHES.contains(&leaf))
+        || (low.starts_with("library/application support") && depth >= 4 && chromium_cache(leaf))
         || (low.starts_with("library/containers")
             && depth >= 6
             && low.to_string_lossy().contains("/data/library/caches/"))

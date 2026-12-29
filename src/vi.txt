@@ -661,9 +661,10 @@ App caches → Bộ nhớ đệm ứng dụng
 Temporary files. Apps create them again, so the next launch may be slower. → Tệp tạm thời. Ứng dụng sẽ tự tạo lại nên lần mở tới có thể chậm hơn.
 Caches of sandboxed apps are not included, because Owl has no Full Disk Access. → Chưa gồm bộ nhớ đệm của ứng dụng chạy trong sandbox vì Owl chưa có Quyền truy cập đầy đủ vào ổ đĩa.
 The app recreates it → Ứng dụng sẽ tự tạo lại
+Projects may need their packages installed again → Các dự án có thể phải cài lại gói
 Apps recreate it → Các ứng dụng sẽ tự tạo lại
 Browser and Electron caches → Bộ nhớ đệm trình duyệt và Electron
-Web and graphics caches only. Cookies, passwords, history and sign-ins stay. → Chỉ gồm bộ nhớ đệm web và đồ họa. Cookie, mật khẩu, lịch sử và trạng thái đăng nhập được giữ nguyên.
+Web and graphics caches, and crash reports. Cookies, passwords, history and sign-ins stay. → Bộ nhớ đệm web và đồ họa, cùng báo cáo sự cố. Cookie, mật khẩu, lịch sử và trạng thái đăng nhập được giữ nguyên.
 Web cache → Bộ nhớ đệm web
 Loaded again from the web when needed → Tải lại từ web khi cần
 Developer cache → Bộ nhớ đệm lập trình

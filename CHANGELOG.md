@@ -36,6 +36,10 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - In Vietnamese, the reasons why something stays are translated completely.
 - When macOS does not let Owl look into a folder, Owl says so, says what helps, and no longer calls the uninstall complete.
 - After an uninstall, Owl no longer says that something was created again when it had stayed or was new, and says how to delete what you kept.
+- Clean takes Xcode's build data, Cargo's checkouts and pre-commit's hooks also when Git repositories those tools fetched are in there. A repository anywhere else still stays.
+- Clean finds the caches that newer Chromium browsers and Electron apps call `Cache.noindex` and `Code Cache.noindex`.
+- Clean no longer selects the caches of Poetry and R by itself, because projects run with the packages in them.
+- Select all and `--all` leave backups of an iPhone or iPad. You choose those one by one.
 
 ## [1.2.0] - 2026-12-28
 

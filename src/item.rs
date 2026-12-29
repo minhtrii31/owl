@@ -124,7 +124,10 @@ pub fn measure(env: &Env, items: &mut [Item], ctl: &Ctl) {
             let tree = crate::fdops::Spot::exact(&i.path)
                 .and_then(|spot| crate::tree::Tree::read(&spot, &|| ctl.stopped()));
             i.unread = tree.is_err();
-            let precious = tree.as_ref().ok().and_then(|t| t.precious());
+            let precious = tree.as_ref().ok().and_then(|t| match i.scope {
+                Scope::Clean => t.precious_besides(|r| crate::clean::fetched(env, &i.path.join(r))),
+                _ => t.precious(),
+            });
             if let Ok(tree) = tree {
                 i.size = tree.size();
                 i.newest = tree.newest();

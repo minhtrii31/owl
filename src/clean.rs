@@ -3,7 +3,7 @@ use crate::env::Env;
 use crate::fsutil::{self, Ctl, Kind, days_since, name};
 use crate::item::{self, Certainty, Item};
 use crate::running::Running;
-use crate::safety::{CHROMIUM_CACHES, Scope, is_apple};
+use crate::safety::{Scope, chromium_cache, is_apple};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -260,6 +260,31 @@ const HEAVY: &[&str] = &[
     "ollama",
 ];
 
+/// The same for folders where a tool also keeps what projects run with.
+const IN_USE: &[&str] = &["pypoetry", "org.R-project.R"];
+
+/// Where tools check out Git repositories they fetched, each `*` being one folder.
+const CHECKOUTS: &[&str] = &[
+    ".cargo/git/checkouts/*/*",
+    ".cache/pre-commit/*",
+    ".cache/uv/git-v0/checkouts/*/*",
+    "Library/Caches/Homebrew/*",
+    "Library/Developer/Xcode/DerivedData/*/SourcePackages/checkouts/*",
+];
+
+/// Is this in a repository that a tool fetched, and can fetch again? Anywhere else a repository may
+/// be the user's work.
+pub fn fetched(env: &Env, p: &Path) -> bool {
+    let Ok(rel) = p.strip_prefix(&env.home) else {
+        return false;
+    };
+    let parts: Vec<_> = rel.iter().collect();
+    CHECKOUTS.iter().any(|c| {
+        let want: Vec<_> = c.split('/').collect();
+        parts.len() > want.len() && want.iter().zip(&parts).all(|(w, p)| *w == "*" || p == w)
+    })
+}
+
 pub const KEYS: &[&str] = &[
     "caches",
     "web",
@@ -321,7 +346,16 @@ pub fn scan(env: &Env, ctl: &Ctl) -> Vec<Group> {
     let (heavy, mut caches): (Vec<_>, Vec<_>) =
         children(&lib.join("Caches"), "Cache", "The app recreates it")
             .into_iter()
-            .partition(|i| HEAVY.iter().any(|h| i.label.to_lowercase().contains(h)));
+            .map(|mut i| {
+                if IN_USE.contains(&i.label.as_str()) {
+                    i.why = "Projects may need their packages installed again".into();
+                }
+                i
+            })
+            .partition(|i| {
+                IN_USE.contains(&i.label.as_str())
+                    || HEAVY.iter().any(|h| i.label.to_lowercase().contains(h))
+            });
     if fda {
         for c in fsutil::list(&lib.join("Containers"))
             .into_iter()
@@ -377,7 +411,7 @@ pub fn scan(env: &Env, ctl: &Ctl) -> Vec<Group> {
         "web",
         "Browser and Electron caches",
         "globe",
-        "Web and graphics caches only. Cookies, passwords, history and sign-ins stay.",
+        "Web and graphics caches, and crash reports. Cookies, passwords, history and sign-ins stay.",
         false,
         web,
     ));
@@ -706,7 +740,7 @@ fn chromium(env: &Env, dir: &Path, depth: usize, out: &mut Vec<Item>) {
         if is_apple(&n) {
             continue;
         }
-        if CHROMIUM_CACHES.contains(&n.as_str()) {
+        if chromium_cache(&n) {
             let markers = [
                 "Preferences",
                 "Cookies",
@@ -896,18 +930,18 @@ fn devices(env: &Env, fda: bool) -> (Vec<Item>, Option<String>) {
         let n = g("Device Name")
             .or_else(|| g("Display Name"))
             .unwrap_or_else(|| name(&b));
-        v.push(
-            Item::new(
-                b,
-                "Device backup",
-                format!(
-                    "Last updated {} ago; cannot be recreated without the device",
-                    fsutil::count(days as usize, "day")
-                ),
-                Scope::Clean,
-            )
-            .label(format!("Backup of {n}")),
-        );
+        let mut item = Item::new(
+            b,
+            "Device backup",
+            format!(
+                "Last updated {} ago; cannot be recreated without the device",
+                fsutil::count(days as usize, "day")
+            ),
+            Scope::Clean,
+        )
+        .label(format!("Backup of {n}"));
+        item.by_hand = true;
+        v.push(item);
     }
     for d in [
         "Library/iTunes/iPhone Software Updates",

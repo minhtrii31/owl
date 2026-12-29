@@ -164,6 +164,15 @@ impl Tree {
     }
 
     pub fn precious(&self) -> Option<(std::path::PathBuf, &'static str)> {
+        self.precious_besides(|_| false)
+    }
+
+    /// The same, leaving out Git repositories a tool only fetched. `fetched` is given the path in
+    /// this tree.
+    pub fn precious_besides(
+        &self,
+        fetched: impl Fn(&std::path::Path) -> bool,
+    ) -> Option<(std::path::PathBuf, &'static str)> {
         let mut candidate = None;
         let mut stack = vec![(0usize, std::path::PathBuf::new())];
         while let Some((n, rel)) = stack.pop() {
@@ -171,9 +180,11 @@ impl Tree {
                 let name = name.to_string_lossy();
                 let path = rel.join(name.as_ref());
                 if let Some(kind) = fsutil::precious_name(&name) {
-                    candidate = Some((path.clone(), kind));
                     if kind != "a Git repository" {
-                        return candidate;
+                        return Some((path, kind));
+                    }
+                    if !fetched(&path) {
+                        candidate = Some((path.clone(), kind));
                     }
                     if self.0[*child_idx].version.dir() {
                         stack.push((*child_idx, path));

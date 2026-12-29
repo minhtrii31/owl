@@ -2,7 +2,7 @@
 use crate::env::Env;
 use crate::fsutil::name;
 use crate::identity::{info_plist, tokens};
-use crate::safety::CHROMIUM_CACHES;
+use crate::safety::chromium_cache;
 use crate::sys::proc;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -180,7 +180,7 @@ impl Running {
             .skip(start)
             .take(2)
             // "Code Cache" does not belong to an app called Code.
-            .filter(|c| !CHROMIUM_CACHES.contains(&c.as_str()))
+            .filter(|c| !chromium_cache(c))
             .find_map(|c| self.owner(c))
             .map(str::to_owned)
     }
