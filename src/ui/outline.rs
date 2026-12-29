@@ -1052,6 +1052,12 @@ impl List {
     pub fn on_open(&self, f: impl Fn(String) + 'static) {
         *self.src.ivars().events.open.borrow_mut() = Some(Rc::new(f));
     }
+    /// One click is enough, also on what is selected already.
+    pub fn on_press(&self, f: impl Fn(String) + 'static) {
+        self.on_open(f);
+        // SAFETY: the target of the double click answers to it.
+        unsafe { self.view.setAction(Some(objc2::sel!(fire:))) };
+    }
     pub fn on_menu(&self, f: impl Fn(&Row) -> Vec<Retained<NSMenuItem>> + 'static) {
         *self.src.ivars().events.menu.borrow_mut() = Some(Rc::new(f));
     }

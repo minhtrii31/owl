@@ -3,7 +3,7 @@ use super::cards::Kind;
 use super::chart::{self, Axis, Chart};
 use super::kit::*;
 use super::panel::{Tap, faint, glyph};
-use super::readings::{self, Block, By, Does, Hue, Row, See, Shape, Tone};
+use super::readings::{self, Block, By, Does, Hue, Row, Scale, See, Shape, Tone};
 use super::{app, env, mac};
 use crate::fsutil::human_mem;
 use crate::health;
@@ -27,7 +27,7 @@ const LINE: f64 = 22.0;
 /// The columns of rows with a chart: the name, and the figure behind the chart.
 const NAMES: f64 = 84.0;
 const FIGURES: f64 = 86.0;
-/// Apps in a list.
+/// Apps in a list. A page has room for a few more.
 const MOST: usize = 3;
 /// Between groups. Room tells them apart, without a line.
 const APART: f64 = 10.0;
@@ -537,6 +537,8 @@ struct Shown {
     /// What the chart keeps free to its right.
     end: f64,
     strip: bool,
+    /// Name and figure stand at the top of a card.
+    heads: bool,
     cells: Option<Retained<Cells>>,
     /// The cells stand inside of the row, not below it.
     inside: bool,
@@ -557,6 +559,9 @@ fn swatch(h: Hue) -> Retained<NSImageView> {
     v
 }
 
+/// The disk whose activity is shown. The groups of a page share it.
+pub type Chosen = Rc<RefCell<Option<PathBuf>>>;
+
 pub struct Board {
     /// Everything, and what follows the pointer around it.
     pub stage: Retained<chart::Stage>,
@@ -566,15 +571,21 @@ pub struct Board {
     at: Cell<Option<i64>>,
     kind: Option<Kind>,
     panel: bool,
-    /// Only what matters most. On the page, until the user asks for the rest.
-    pub brief: Cell<bool>,
+    /// On a page every group has a box of its own. This is the one shown here.
+    only: Option<&'static str>,
+    /// Its figure stands at the top of the page.
+    leads: bool,
+    /// The figure a card is about. It stands beside the name of the card.
+    pub headline: Retained<NSTextField>,
+    /// What is said about that figure, in front of it.
+    pub aside: Retained<NSTextField>,
     /// The groups as they are built now.
     built: RefCell<Vec<Built>>,
     rows: RefCell<HashMap<String, Shown>>,
     lists: RefCell<Vec<Ranking>>,
     last: RefCell<Vec<Block>>,
     open: RefCell<HashSet<String>>,
-    disk: RefCell<Option<PathBuf>>,
+    disk: Chosen,
     layout: RefCell<Layout>,
     me: Weak<Board>,
 }
@@ -607,6 +618,21 @@ fn build(r: &Row, open: bool) -> Build {
 
 impl Board {
     pub fn new(kind: Option<Kind>, panel: bool) -> Rc<Self> {
+        Self::made(kind, panel, None, false, Rc::default())
+    }
+
+    /// One group of what the panel about this kind says. `leads`: the one the page is about.
+    pub fn section(kind: Kind, only: &'static str, leads: bool, disk: &Chosen) -> Rc<Self> {
+        Self::made(Some(kind), true, Some(only), leads, disk.clone())
+    }
+
+    fn made(
+        kind: Option<Kind>,
+        panel: bool,
+        only: Option<&'static str>,
+        leads: bool,
+        disk: Chosen,
+    ) -> Rc<Self> {
         Rc::new_cyclic(|me: &Weak<Self>| {
             let view = column(&[], 0.0);
             let m = me.clone();
@@ -622,13 +648,16 @@ impl Board {
                 at: Cell::new(None),
                 kind,
                 panel,
-                brief: Cell::new(!panel),
+                only,
+                leads,
+                headline: label("", Style::Body),
+                aside: label("", Style::Small),
                 built: RefCell::default(),
                 rows: RefCell::default(),
                 lists: RefCell::default(),
                 last: RefCell::default(),
                 open: RefCell::default(),
-                disk: RefCell::default(),
+                disk: disk.clone(),
                 layout: RefCell::default(),
                 me: me.clone(),
             }
@@ -678,29 +707,33 @@ impl Board {
         self.layout.borrow_mut().clone_from(l);
     }
 
+    /// What the first group is called. None: there is nothing to show.
+    pub fn name(&self) -> Option<&'static str> {
+        self.last.borrow().first().map(|b| b.name)
+    }
+
+    /// Whether the place for the time is the last thing in it.
+    pub fn timed(&self) -> bool {
+        let last = self.view.arrangedSubviews().lastObject();
+        let axes = self.axes.borrow();
+        last.is_some_and(|v| axes.iter().any(|a| a.isDescendantOf(&v)))
+    }
+
+    /// Its first row has the same name, so that a title would say it twice.
+    pub fn named(&self) -> bool {
+        let last = self.last.borrow();
+        let b = last.first();
+        b.is_some_and(|b| b.rows.first().is_some_and(|r| tr(&r.name) == tr(b.name)))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.last.borrow().is_empty()
     }
 
     /// Every group of this Mac in the user's order, those that are hidden among them.
     pub fn all(&self, d: &Shared) -> Vec<Block> {
-        self.seen(d, self.brief.get())
-    }
-
-    /// Whether there is more to say than the short form does.
-    pub fn has_more(&self, d: &Shared) -> bool {
-        let lines = |brief| -> usize {
-            let all = self.seen(d, brief);
-            let rows = all.iter().flat_map(|b| &b.rows);
-            rows.map(|r| 1 + r.cells.len()).sum()
-        };
-        lines(true) < lines(false)
-    }
-
-    fn seen(&self, d: &Shared, brief: bool) -> Vec<Block> {
         let see = See {
             panel: self.panel,
-            brief,
             disk: self.disk.borrow().clone(),
         };
         readings::ordered(readings::blocks(self.kind, d, &see), &self.layout.borrow())
@@ -719,7 +752,24 @@ impl Board {
     pub fn show(&self, d: &Shared) -> bool {
         let mut all = self.all(d);
         let hidden = self.layout.borrow().hidden.clone();
-        all.retain(|b| !hidden.iter().any(|h| h == b.id));
+        all.retain(|b| match self.only {
+            Some(id) => b.id == id,
+            None => !hidden.iter().any(|h| h == b.id),
+        });
+        if self.leads {
+            // It has the whole width, and its figure stands above it.
+            for r in all.iter_mut().flat_map(|b| &mut b.rows) {
+                if r.shape == Shape::Strip {
+                    r.shape = Shape::Big;
+                }
+                if let Some(p) = r.plot.as_mut().filter(|p| p.scale == Scale::Percent) {
+                    p.scale = Scale::Share;
+                }
+                if r.shape == Shape::Big && r.note.is_empty() {
+                    r.note.clone_from(&r.name);
+                }
+            }
+        }
         let open = self.open.borrow();
         let want: Vec<_> = all
             .iter()
@@ -762,6 +812,8 @@ impl Board {
             v.removeFromSuperview();
         }
         self.axes.take();
+        set_name(&self.headline, "");
+        set_name(&self.aside, "");
         let mut rows = HashMap::new();
         let mut lists = vec![];
         let strip = |r: &Row| r.shape == Shape::Strip;
@@ -791,7 +843,7 @@ impl Board {
                 let gap = if timed { 0.0 } else { APART };
                 self.view.setCustomSpacing_afterView(gap, &v);
             }
-            if b.titled {
+            if b.titled && self.only.is_none() {
                 let t = label(b.name, Style::Small);
                 // SAFETY: an AppKit constant.
                 let f = unsafe { NSFont::systemFontOfSize_weight(11.0, NSFontWeightSemibold) };
@@ -813,7 +865,9 @@ impl Board {
                     .map(|(r, w)| self.make(r, w))
                     .collect();
                 let faces: Vec<&NSView> = made.iter().map(|m| &*m.face).collect();
-                if let [one] = faces[..] {
+                if self.heads(shape) {
+                    // The card shows its figure.
+                } else if let [one] = faces[..] {
                     self.add(one, 0.0);
                 } else {
                     let two = row(&faces, 0.0);
@@ -834,7 +888,8 @@ impl Board {
                 k += these.len();
             }
             if let Some(by) = b.apps {
-                let l = Ranking::new(by, MOST, PAD);
+                let most = if self.only.is_some() { MOST + 2 } else { MOST };
+                let l = Ranking::new(by, most, PAD);
                 self.add(&l.view, 0.0);
                 lists.push(l);
             }
@@ -878,6 +933,9 @@ impl Board {
             let c = self.add(c, PAD);
             self.view.setCustomSpacing_afterView(7.0, &c);
         }
+        if let Some(b) = m.meter.as_ref().filter(|_| m.heads && m.graph.is_none()) {
+            self.add(b, PAD);
+        }
         if let Some(g) = m.graph.as_ref().filter(|_| !m.strip) {
             self.add(g, PAD);
             if self.panel {
@@ -892,6 +950,11 @@ impl Board {
             height(&r, 19.0);
             self.add(&r, PAD);
         }
+    }
+
+    /// Such a row is the headline of a card, not a line of its own.
+    fn heads(&self, s: Shape) -> bool {
+        s == Shape::Big && (!self.panel || self.leads)
     }
 
     /// The row was pressed.
@@ -921,8 +984,17 @@ impl Board {
 
     fn make(&self, r: &Row, w: &Build) -> Shown {
         let name = label("", Style::Body);
-        let note = label("", Style::Small);
-        let value = label("", Style::Body);
+        let heads = self.heads(r.shape);
+        let note = if heads {
+            self.aside.clone()
+        } else {
+            label("", Style::Small)
+        };
+        let value = if heads {
+            self.headline.clone()
+        } else {
+            label("", Style::Body)
+        };
         value.setAlignment(NSTextAlignment::Right);
         let word = label("", Style::Body);
         let dot = image_view(None);
@@ -930,6 +1002,7 @@ impl Board {
         yields(&note);
         faint(&note);
         value.setFont(Some(&*match r.shape {
+            Shape::Big if heads || self.only.is_some() => figure(17.0),
             Shape::Big => figure(26.0),
             Shape::Half | Shape::Strip => figure(15.0),
             _ => digits(13.0),
@@ -981,7 +1054,7 @@ impl Board {
         let strip = r.shape == Shape::Strip;
         let half = matches!(r.shape, Shape::Half | Shape::Pair);
         let words = column(&[&name], 0.0);
-        if w.note && !strip {
+        if w.note && !strip && !heads {
             words.addArrangedSubview(&note);
         }
         let cells = (w.cells > 0).then(|| {
@@ -997,8 +1070,15 @@ impl Board {
                 r.bare,
             )
         });
-        let graph = w.plot.then(|| Chart::new(&r.name, !strip && self.panel));
+        let graph = w.plot.then(|| match (strip, self.panel) {
+            (true, _) => Chart::new(&r.name, false, 28.0),
+            (_, true) if self.leads => Chart::new(&r.name, true, 130.0),
+            (_, true) => Chart::new(&r.name, true, 64.0),
+            // On a card.
+            _ => Chart::new(&r.name, false, 44.0),
+        });
         let inner: View = match r.shape {
+            _ if heads => NSView::new(mtm()),
             Shape::Strip => {
                 width(&words, NAMES);
                 width(&value, FIGURES);
@@ -1021,7 +1101,11 @@ impl Board {
                 name.setFont(Some(&font(Style::Small)));
                 faint(&name);
                 value.setFont(Some(&figure(13.0)));
-                let top = row(&[&name], 4.0);
+                let top = row(&[], 4.0);
+                if let Some(h) = r.hue.filter(|h| matches!(h, Hue::In | Hue::Out)) {
+                    top.addArrangedSubview(&swatch(h));
+                }
+                top.addArrangedSubview(&name);
                 if w.note {
                     let room = spacer();
                     top.addArrangedSubview(&value);
@@ -1083,7 +1167,7 @@ impl Board {
                 for v in [&*name as &NSView, &spacer(), &value] {
                     top.addArrangedSubview(v);
                 }
-                if w.note && self.panel {
+                if w.note {
                     value.setFont(Some(&figure(13.0)));
                     top.addArrangedSubview(&note);
                 }
@@ -1137,7 +1221,8 @@ impl Board {
         let tall = match r.shape {
             Shape::Big | Shape::Half | Shape::Pair => 0.0,
             Shape::Strip => 30.0,
-            Shape::Wide => 32.0,
+            Shape::Wide if w.bar => 32.0,
+            Shape::Wide => LINE,
             Shape::Small => 19.0,
             // The note stands right below the name.
             Shape::Line if w.note => 0.0,
@@ -1200,6 +1285,7 @@ impl Board {
             graph,
             end: r.plot.as_ref().map_or(0.0, chart::beside),
             strip,
+            heads,
             cells,
             inside: half,
             list,

@@ -544,7 +544,7 @@ Memory in use → Bộ nhớ đang dùng
 Power → Công suất
 CPU power → Công suất CPU
 Neural Engine power → Công suất Neural Engine
-{s} of {s} → {} / {}
+{s} of {s} → {} trên {}
 Pressure → Mức áp lực
 App memory → Bộ nhớ ứng dụng
 Wired → Bộ nhớ cố định
@@ -1388,7 +1388,7 @@ Too hot → Quá nóng
 Almost full → Sắp đầy
 Filling up → Đang đầy dần
 Needs service → Cần bảo dưỡng
-{s} of {s} in use → Dùng {} / {}
+{s} of {s} in use → Dùng {} trên {}
 Slowed down by heat → Đang chậm lại vì nóng
 {s} of its capacity when new → Còn {} so với lúc mới
 {s} moved to the disk → {} đã chuyển ra ổ đĩa
@@ -1749,7 +1749,6 @@ Left {s} → Trái {}
 Right {s} → Phải {}
 Case {s} → Hộp {}
 {s} free → Trống {}
-{s} of {s} free → Trống {} / {}
 Connected devices → Thiết bị đang nối
 Purgeable → Có thể thanh lọc
 macOS removes it when room is needed → macOS tự xóa khi cần chỗ
@@ -1920,7 +1919,6 @@ Menu Bar Settings… → Cài đặt thanh menu…
 Hide This Notice → Ẩn thông báo này
 How Long → Trong bao lâu
 Show Details → Hiện chi tiết
-Show Less → Thu gọn
 Efficiency cores, {n} sensors → Nhân tiết kiệm điện, {} cảm biến
 Performance cores, {n} sensors → Nhân hiệu năng cao, {} cảm biến
 CPU, {n} sensors → CPU, {} cảm biến

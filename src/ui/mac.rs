@@ -1,5 +1,6 @@
 //! Pages about the running Mac: Overview, Processes, Startup, Maintenance, Updates and History.
 use super::cards::{self, Card};
+use super::detail::Detail;
 use super::flow::{self, RemoveButton};
 use super::kit::*;
 use super::outline::{Icon, List, Row, col};
@@ -40,6 +41,10 @@ pub struct Overview {
     view: View,
     grid: Retained<cards::Grid>,
     cards: Vec<Card>,
+    /// All cards.
+    all: View,
+    /// The page that was opened with a card.
+    detail: RefCell<Option<Rc<Detail>>>,
     /// Says that macOS does not show Owl in the menu bar.
     unseen: View,
     /// Readings in a row at which it was not there. A new item takes a moment to appear.
@@ -50,12 +55,15 @@ pub struct Overview {
 
 impl Overview {
     pub fn new() -> Rc<Self> {
-        let cards: Vec<Card> = cards::ALL.iter().map(|k| Card::new(*k)).collect();
-        let grid = cards::grid(&cards);
+        let me: Me<Self> = Rc::default();
+        let cards: Vec<Card> = cards::ALL
+            .iter()
+            .map(|k| Card::new(*k, act_with(&me, |p, k| p.open(k))))
+            .collect();
+        let grid = cards::grid(cards.iter().map(|c| &*c.view), false);
         let view = NSView::new(mtm());
         let plate = cards::plate(false);
         let words = super::prefs::unseen(560.0);
-        let me: Me<Self> = Rc::default();
         let close = icon_button("xmark", "Hide This Notice", act(&me, |p| p.dismiss()));
         close.setBordered(false);
         words.addArrangedSubview(&close);
@@ -67,17 +75,57 @@ impl Overview {
         let all = column(&[&unseen, &grid], 0.0);
         stretch(&unseen, &all, 0.0);
         stretch(&grid, &all, 0.0);
-        fill(&scrolling(&all), &view, [0.0; 4]);
+        let scroll = super::board::up(&scrolling(&all));
+        fill(&scroll, &view, [0.0; 4]);
         let p = Rc::new(Self {
             view,
             grid,
             cards,
+            all: scroll,
+            detail: RefCell::default(),
             unseen,
             missed: Cell::new(0),
             read: Cell::new(false),
         });
         *me.borrow_mut() = Rc::downgrade(&p);
         p
+    }
+
+    /// Turns to everything about one kind.
+    fn open(self: Rc<Self>, k: cards::Kind) {
+        let Some(a) = app() else { return };
+        let me = Rc::downgrade(&self);
+        let turn = move |to| match (me.upgrade(), to) {
+            (Some(p), Some(k)) => p.open(k),
+            (Some(p), None) => p.back(),
+            _ => {}
+        };
+        let all: Vec<_> = (self.cards.iter())
+            .filter(|c| c.opens())
+            .map(|c| Some(c.kind))
+            .collect();
+        let d = Rc::new(Detail::new(k, &all, turn));
+        if let Ok(now) = a.monitor.data.lock() {
+            d.show(&now);
+        }
+        fill(&d.view, &self.view, [0.0; 4]);
+        appear(&d.view);
+        self.all.setHidden(true);
+        if let Some(old) = self.detail.replace(Some(d)) {
+            old.view.removeFromSuperview();
+        }
+        // The apps are read only while someone looks.
+        a.retune();
+    }
+
+    /// Back to all cards, which are where they were.
+    fn back(&self) {
+        let Some(d) = self.detail.take() else { return };
+        d.view.removeFromSuperview();
+        self.all.setHidden(false);
+        if let Some(a) = app() {
+            a.redraw();
+        }
     }
 
     fn dismiss(&self) {
@@ -94,9 +142,22 @@ impl Page for Overview {
         false
     }
     fn wants(&self) -> u32 {
-        self.cards.iter().fold(0, |w, c| w | c.wants())
+        match &*self.detail.borrow() {
+            Some(d) => d.wants(),
+            None => self.cards.iter().fold(0, |w, c| w | c.wants()),
+        }
+    }
+    fn hidden(&self) {
+        self.back();
+    }
+    fn again(&self) {
+        self.back();
     }
     fn tick(&self, d: &monitor::Shared) {
+        let open = self.detail.borrow().clone();
+        if let Some(o) = open {
+            return o.show(d);
+        }
         // Every card has to take the new reading.
         let moved = self.cards.iter().filter(|c| c.show(d)).count();
         if moved > 0 {

@@ -55,6 +55,8 @@ impl By {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Scale {
     Percent,
+    /// The same, but it ends sooner while little is used. For a graph that says how high it goes.
+    Share,
     Degrees,
     Watts,
     /// Bytes per second.
@@ -77,6 +79,12 @@ impl Scale {
         let peak = if peak.is_finite() { peak } else { 0.0 };
         match self {
             Scale::Percent => (100.0, "100%".into()),
+            Scale::Share => {
+                // Some room above the line.
+                let t = [25.0, 50.0].into_iter().find(|t| peak * 1.1 < *t);
+                let t = t.unwrap_or(100.0);
+                (t, format!("{t:.0}%"))
+            }
             Scale::Degrees => {
                 let t = if peak > 100.0 { 120.0 } else { 100.0 };
                 (t, format!("{t:.0} °C"))
@@ -93,7 +101,7 @@ impl Scale {
     }
     pub fn say(self, v: f64) -> String {
         match self {
-            Scale::Percent => format!("{v:.0}%"),
+            Scale::Percent | Scale::Share => format!("{v:.0}%"),
             Scale::Degrees => format!("{v:.0} °C"),
             Scale::Watts => format!("{v:.1} W"),
             Scale::Rate => rate(v as u64),
@@ -301,10 +309,8 @@ fn plot(d: &Shared, scale: Scale, lines: &[(Hue, &str)]) -> Option<Plot> {
 /// Where someone looks at it, and what they chose.
 #[derive(Clone, Debug, Default)]
 pub struct See {
-    /// In a panel, where rows can be opened. The page has a list of apps of its own.
+    /// In a panel, which says everything. A card says what matters most.
     pub panel: bool,
-    /// Only what matters most, for a page that shows every kind at once.
-    pub brief: bool,
     /// The disk whose activity is shown.
     pub disk: Option<PathBuf>,
 }
@@ -314,22 +320,49 @@ pub fn wants(k: Option<Kind>, panel: bool) -> u32 {
     use monitor::*;
     match k {
         None => MAC | PROCS,
-        Some(Kind::Cpu) => SENSORS | if panel { PROCS } else { 0 },
+        Some(Kind::Cpu) if panel => SENSORS | PROCS,
+        Some(Kind::Cpu) => 0,
         Some(Kind::Memory) if panel => PROCS,
         Some(Kind::Memory) => 0,
-        Some(Kind::Gpu) => GPU | SENSORS | if panel { By::Gpu.wants() } else { 0 },
-        Some(Kind::Disk) => DISKS | SMART,
+        Some(Kind::Gpu) if panel => GPU | SENSORS | By::Gpu.wants(),
+        Some(Kind::Gpu) => GPU | SENSORS,
+        Some(Kind::Disk) if panel => DISKS | SMART,
+        Some(Kind::Disk) => DISKS,
         Some(Kind::Network) if panel => By::Net.wants(),
         Some(Kind::Network) => 0,
         Some(Kind::Sensors) => SENSORS,
-        Some(Kind::Battery) => BATTERY | SENSORS | DEVICES,
+        Some(Kind::Battery) if panel => BATTERY | SENSORS | DEVICES,
+        Some(Kind::Battery) => BATTERY | SENSORS,
         Some(Kind::Mac) => DEVICES,
+    }
+}
+
+/// The groups of a page about one kind. The first one leads.
+pub fn sections(k: Kind) -> &'static [&'static str] {
+    match k {
+        Kind::Cpu => &["use", "cores", "heat", "apps", "more"],
+        Kind::Gpu => &["use", "heat", "apps", "more"],
+        Kind::Memory => &["use", "parts", "apps"],
+        Kind::Disk => &["activity", "disks", "more"],
+        Kind::Network => &["now", "apps", "total", "links"],
+        Kind::Sensors => &["cpu", "gpu", "every", "battery", "fans"],
+        Kind::Battery => &[
+            "whole",
+            "battery",
+            "energy",
+            "flow",
+            "health",
+            "heat",
+            "accessories",
+        ],
+        Kind::Mac => &["mac"],
     }
 }
 
 /// Every group there is to say, in the order Owl suggests. None: the whole Mac.
 pub fn blocks(k: Option<Kind>, d: &Shared, see: &See) -> Vec<Block> {
     let mut v = match k {
+        Some(k) if !see.panel => card(k, d),
         None => system(d),
         Some(Kind::Cpu) => cpu(d),
         Some(Kind::Gpu) => gpu(d),
@@ -347,54 +380,146 @@ pub fn blocks(k: Option<Kind>, d: &Shared, see: &See) -> Vec<Block> {
                 r.shape = Shape::Strip;
             }
         }
-    } else {
-        for b in &mut v {
-            b.apps = None;
-            b.rows.retain(|r| r.id != "energy");
-            for r in &mut b.rows {
-                r.eject = None;
-                r.does = match std::mem::take(&mut r.does) {
-                    d @ Does::List(_) => d,
-                    d @ Does::Pick(_) => d,
-                    _ => Does::Nothing,
-                };
-            }
-        }
-    }
-    if see.brief {
-        shorten(&mut v);
     }
     v.retain(|b| !b.rows.is_empty() || b.apps.is_some());
     v
 }
 
-/// Leaves out single cores and sensors, all charts but the large one, and what is seldom needed.
-fn shorten(v: &mut Vec<Block>) {
-    const DETAILS: &[&str] = &["more", "total", "links", "every", "flow", "accessories"];
-    /// Disks in the short form.
+/// What a card says: the figure it is about, its graph, and a line or two. A panel says the rest.
+fn card(k: Kind, d: &Shared) -> Vec<Block> {
+    /// Disks on a card.
     const DISKS: usize = 3;
-    v.retain(|b| !DETAILS.contains(&b.id) && !b.rows.is_empty());
-    // Single lines one after the other need no room between them.
-    let plain = |b: &Block| b.rows.iter().all(|r| r.shape == Shape::Line);
-    let mut kept: Vec<Block> = vec![];
-    for b in v.drain(..) {
-        match kept.last_mut() {
-            Some(last) if plain(last) && plain(&b) => last.rows.extend(b.rows),
-            _ => kept.push(b),
-        }
-    }
-    *v = kept;
-    for b in v {
-        b.rows.retain(|r| r.shape != Shape::Small);
-        if b.id == "disks" {
-            b.rows.truncate(DISKS);
-        }
-        for r in &mut b.rows {
-            r.cells.clear();
-            if r.shape == Shape::Line {
-                r.plot = None;
-                r.note.clear();
+    let s = &d.now;
+    let big = |r: Row| Row {
+        shape: Shape::Big,
+        ..r
+    };
+    let pair = |r: Row| Row {
+        shape: Shape::Pair,
+        ..r
+    };
+    let of = |id, rows| block(id, k.title(), false, rows);
+    match k {
+        Kind::Cpu => vec![
+            of("use", vec![big(cpu_row(d))]),
+            of("cores", if s.cpu_ok { bars(s) } else { vec![] }),
+        ],
+        Kind::Gpu => vec![
+            of("use", gpu_row(d).map(big).into_iter().collect()),
+            of(
+                "more",
+                (gpu_memory(s).into_iter().chain(gpu_power(s)))
+                    .map(pair)
+                    .collect(),
+            ),
+        ],
+        Kind::Memory => {
+            let m = &s.memory;
+            let part = |id, name, v: u64| {
+                pair(Row {
+                    bar: Some(v as f64 / m.total.max(1) as f64),
+                    hue: Some(Hue::Memory),
+                    ..row(id, name, human_mem(v))
+                })
+            };
+            let mut v = memory(d);
+            v.truncate(1);
+            if s.memory_ok {
+                v[0].rows[0].note = format!("{} of {}", human_mem(m.used), human_mem(m.total));
+                v.push(of(
+                    "parts",
+                    vec![
+                        part("app", "App memory", m.app),
+                        part("cached", "Cached files", m.cached),
+                    ],
+                ));
             }
+            v
+        }
+        Kind::Disk => {
+            let mut v = disk(d, &See::default());
+            v.truncate(2);
+            v[0].rows.truncate(DISKS);
+            for r in &mut v[0].rows {
+                (r.does, r.picked, r.eject) = (Does::Nothing, false, None);
+            }
+            v[1].rows.iter_mut().for_each(|r| r.shape = Shape::Pair);
+            // The only one needs no name.
+            if let [r] = &mut v[0].rows[..]
+                && let Some(b) = r.bar
+            {
+                let all = s.volumes[0].total;
+                r.shape = Shape::Big;
+                r.note = format!("{} of {}", r.value, human(all));
+                r.value = format!("{:.0}%", b * 100.0);
+            }
+            v
+        }
+        Kind::Network => {
+            let total = network(d).into_iter().flat_map(|b| b.rows);
+            vec![
+                of("now", vec![big(net_row(d))]),
+                of("total", total.filter(|r| r.id == "boot").collect()),
+            ]
+        }
+        Kind::Sensors => {
+            let (cpu, gpu) = heat_rows(d);
+            let first = cpu.map(|r| {
+                big(Row {
+                    note: "CPU".into(),
+                    plot: plot(d, Scale::Degrees, &[(Hue::Cpu, "temperature")]),
+                    ..r
+                })
+            });
+            let still = s.fans.iter().all(|f| f.rpm < 1.0);
+            let fan = (!s.fans.is_empty()).then(|| {
+                let v = if still { STILL.into() } else { fan_note(s) };
+                row("fans", "Fan", v)
+            });
+            let battery = battery_heat(s).map(|v| row("heat battery", "Battery", v));
+            // Two beside each other. The panel has all of them.
+            let others = [gpu, fan, battery].into_iter().flatten().take(2);
+            vec![
+                of("heat", first.into_iter().collect()),
+                of("others", others.map(pair).collect()),
+            ]
+        }
+        Kind::Battery => vec![
+            of("whole", whole(d).map(big).into_iter().collect()),
+            of(
+                "battery",
+                battery_row(d)
+                    .map(|r| Row {
+                        shape: Shape::Wide,
+                        plot: None,
+                        ..r
+                    })
+                    .into_iter()
+                    .collect(),
+            ),
+        ],
+        Kind::Mac => {
+            let on = if s.uptime > 0 {
+                format!("On for {}", monitor::duration(s.uptime))
+            } else {
+                String::new()
+            };
+            let mut v = mac(d).remove(0).rows;
+            let count = v.len();
+            if count > DEVICES {
+                v.truncate(DEVICES - 1);
+                v.push(row("devices", "Connected devices", count.to_string()));
+            } else if count == 0 {
+                v = devices(s);
+            }
+            v.insert(
+                0,
+                big(Row {
+                    note: on,
+                    ..row("on", "On for", String::new())
+                }),
+            );
+            vec![of("mac", v)]
         }
     }
 }
@@ -498,6 +623,21 @@ fn bars(s: &Snap) -> Vec<Row> {
     v
 }
 
+/// Both ways at once: down is the figure, up stands beside it.
+fn net_row(d: &Shared) -> Row {
+    let s = &d.now;
+    let (down, up) = if s.cpu_ok {
+        (format!("↓ {}", rate(s.down)), format!("↑ {}", rate(s.up)))
+    } else {
+        (SOON.into(), String::new())
+    };
+    Row {
+        note: up,
+        plot: plot(d, Scale::Rate, &[(Hue::In, "down"), (Hue::Out, "up")]),
+        ..row("network", "Network", down)
+    }
+}
+
 /// How fast the fans turn, as said beside the temperature.
 fn fan_note(s: &Snap) -> String {
     if s.fans.is_empty() {
@@ -584,26 +724,7 @@ fn system(d: &Shared) -> Vec<Block> {
         plot: plot(d, Scale::Degrees, &[(Hue::Cpu, "temperature")]),
         ..strip(r, Kind::Sensors)
     });
-    let net = Row {
-        note: if s.cpu_ok {
-            format!("↑ {}", rate(s.up))
-        } else {
-            String::new()
-        },
-        plot: plot(d, Scale::Rate, &[(Hue::In, "down"), (Hue::Out, "up")]),
-        ..strip(
-            row(
-                "network",
-                "Network",
-                if s.cpu_ok {
-                    format!("↓ {}", rate(s.down))
-                } else {
-                    SOON.into()
-                },
-            ),
-            Kind::Network,
-        )
-    };
+    let net = strip(net_row(d), Kind::Network);
     let watts = read(s, HEAT, s.system_watts, watts).map(|v| Row {
         plot: plot(d, Scale::Watts, &[(Hue::Power, "power")]),
         ..strip(row("whole", "Power", v), Kind::Battery)
@@ -673,30 +794,6 @@ fn storage(v: &Volume) -> Row {
     }
 }
 
-fn mac_rows(s: &Snap) -> Vec<Row> {
-    let mut v = vec![row(
-        "on",
-        "On for",
-        if s.uptime > 0 {
-            monitor::duration(s.uptime)
-        } else {
-            SOON.into()
-        },
-    )];
-    v.extend(fans(s).into_iter().map(|f| Row {
-        bar: None,
-        note: String::new(),
-        value: if f.note == STILL {
-            STILL.into()
-        } else {
-            f.value.clone()
-        },
-        ..f
-    }));
-    v.extend(devices(s));
-    v
-}
-
 fn devices(s: &Snap) -> Vec<Row> {
     let list = connected(s);
     if !list.is_empty() {
@@ -711,8 +808,24 @@ fn devices(s: &Snap) -> Vec<Row> {
     }
 }
 
+/// Devices on a card.
+const DEVICES: usize = 3;
+
+pub fn more_devices(s: &Snap) -> bool {
+    connected(s).len() > DEVICES
+}
+
+/// Every device that is connected.
 fn mac(d: &Shared) -> Vec<Block> {
-    vec![block("mac", "This Mac", false, mac_rows(&d.now))]
+    let rows = connected(&d.now)
+        .into_iter()
+        .enumerate()
+        .map(|(n, (name, about))| Row {
+            own_name: true,
+            ..row(&format!("device {n}"), &name, about)
+        })
+        .collect();
+    vec![block("mac", "Connected devices", true, rows)]
 }
 
 /// Every device with how it is connected, or how much charge it has left.
@@ -803,25 +916,31 @@ fn cpu(d: &Shared) -> Vec<Block> {
     ]
 }
 
+fn gpu_memory(s: &Snap) -> Option<Row> {
+    read(s, monitor::GPU, s.gpu_memory, human_mem).map(|v| row("gpu memory", "Memory in use", v))
+}
+
+fn gpu_power(s: &Snap) -> Option<Row> {
+    part_power(s, |w| w.gpu).map(|v| row("gpu power", "Power", v))
+}
+
+/// The first of two readings has nothing to compare with.
+fn part_power(s: &Snap, f: fn(&crate::sys::power::Watts) -> f64) -> Option<String> {
+    s.watts
+        .as_ref()
+        .map(|w| watts(f(w)))
+        .or_else(|| (s.asked & HEAT == 0 || s.watts_soon).then(|| SOON.into()))
+}
+
 fn gpu(d: &Shared) -> Vec<Block> {
     let s = &d.now;
     let Some(first) = gpu_row(d) else {
         return vec![];
     };
     let mut more = vec![];
-    more.extend(
-        read(s, monitor::GPU, s.gpu_memory, human_mem)
-            .map(|v| row("gpu memory", "Memory in use", v)),
-    );
-    // The first of two readings has nothing to compare with.
-    let taken = |f: fn(&crate::sys::power::Watts) -> f64| {
-        s.watts
-            .as_ref()
-            .map(|w| watts(f(w)))
-            .or_else(|| (s.asked & HEAT == 0 || s.watts_soon).then(|| SOON.into()))
-    };
-    more.extend(taken(|w| w.gpu).map(|v| row("gpu power", "Power", v)));
-    more.extend(taken(|w| w.ane).map(|v| row("ane power", "Neural Engine power", v)));
+    more.extend(gpu_memory(s));
+    more.extend(gpu_power(s));
+    more.extend(part_power(s, |w| w.ane).map(|v| row("ane power", "Neural Engine power", v)));
     let heat = heat_rows(d).1.map(|r| Row {
         name: "Temperature".into(),
         plot: plot(d, Scale::Degrees, &[(Hue::Gpu, "heat_gpu")]),
@@ -928,11 +1047,11 @@ fn disk(d: &Shared, see: &See) -> Vec<Block> {
             Row {
                 shape: Shape::Wide,
                 own_name: true,
-                note: if see.panel && v.total > 0 {
+                note: if v.total > 0 {
                     let part = used(v) as f64 / v.total as f64 * 100.0;
                     format!("of {}  ·  {part:.0}%", human(v.total))
                 } else {
-                    format!("{} in use", human(used(v)))
+                    String::new()
                 },
                 does: if many {
                     Does::Pick(v.path.clone())
@@ -941,11 +1060,7 @@ fn disk(d: &Shared, see: &See) -> Vec<Block> {
                 },
                 picked: many && this,
                 eject: v.removable.then(|| v.path.clone()),
-                value: if see.panel {
-                    human(used(v))
-                } else {
-                    format!("{} of {} free", human(v.available), human(v.total))
-                },
+                value: human(used(v)),
                 name: v.name.clone(),
                 id: format!("disk {}", v.path.display()),
                 ..storage(v)
@@ -980,11 +1095,7 @@ fn disk(d: &Shared, see: &See) -> Vec<Block> {
         },
     ];
     let mut more = vec![];
-    // The page says it with every disk.
-    more.extend(
-        now.filter(|_| see.panel)
-            .map(|v| row("free", "Free", human(v.available))),
-    );
+    more.extend(now.map(|v| row("free", "Free", human(v.available))));
     if let Some(v) = now.filter(|v| v.purgeable() > 0) {
         more.push(Row {
             note: "macOS removes it when room is needed".into(),
@@ -1203,6 +1314,14 @@ pub fn low(s: &Snap) -> bool {
         .is_some_and(|b| b.percent <= 15 && !b.plugged)
 }
 
+/// What the whole Mac takes.
+fn whole(d: &Shared) -> Option<Row> {
+    read(&d.now, HEAT, d.now.system_watts, watts).map(|v| Row {
+        plot: plot(d, Scale::Watts, &[(Hue::Power, "power")]),
+        ..row("whole", "Whole Mac", v)
+    })
+}
+
 fn power(d: &Shared) -> Vec<Block> {
     let s = &d.now;
     let heat = s
@@ -1216,10 +1335,6 @@ fn power(d: &Shared) -> Vec<Block> {
                 .collect(),
             ..small("heat battery", "Battery temperature", v)
         });
-    let whole = read(s, HEAT, s.system_watts, watts).map(|v| Row {
-        plot: plot(d, Scale::Watts, &[(Hue::Power, "power")]),
-        ..row("whole", "Whole Mac", v)
-    });
     let mut flow = vec![];
     let mut health = vec![];
     if let Some(b) = &s.battery {
@@ -1290,7 +1405,7 @@ fn power(d: &Shared) -> Vec<Block> {
                 .into_iter()
                 .collect(),
         ),
-        block("whole", "Whole Mac", false, whole.into_iter().collect()),
+        block("whole", "Whole Mac", false, whole(d).into_iter().collect()),
         block("flow", "Adapter and Charging", false, flow),
         block("heat", "Temperature", false, heat.into_iter().collect()),
         block("health", "Battery Health", false, health),
@@ -1353,7 +1468,6 @@ mod tests {
     fn panel() -> See {
         See {
             panel: true,
-            brief: false,
             disk: None,
         }
     }
@@ -1438,6 +1552,52 @@ mod tests {
     }
 
     #[test]
+    fn a_card_is_short_and_nothing_on_it_can_be_opened() {
+        let mut s = Snap {
+            cpu_ok: true,
+            memory_ok: true,
+            asked: u32::MAX,
+            gpu: Some(20.0),
+            system_watts: Some(9.0),
+            uptime: 7200,
+            ..Default::default()
+        };
+        s.temperatures.cpu = Some(54.0);
+        s.temperatures.gpu = Some(44.0);
+        s.memory.total = 16 << 30;
+        s.memory.used = 11 << 30;
+        s.usb = vec!["Desk Hub".into()];
+        s.volumes = (0..9)
+            .map(|n| Volume {
+                path: format!("/Volumes/{n}").into(),
+                removable: true,
+                total: 10,
+                ..Default::default()
+            })
+            .collect();
+        let d = shared(s);
+        for k in ALL.into_iter().flatten() {
+            let v = blocks(Some(k), &d, &See::default());
+            let rows: Vec<_> = v.iter().flat_map(|b| &b.rows).collect();
+            assert!((1..=5).contains(&rows.len()), "{k:?} {}", rows.len());
+            assert!(v.iter().all(|b| b.apps.is_none()), "{k:?}");
+            for r in rows {
+                assert_eq!(r.does, Does::Nothing, "{k:?} {}", r.id);
+                assert!(r.eject.is_none(), "{k:?} {}", r.id);
+            }
+        }
+        for k in ALL.into_iter().flatten() {
+            for b in blocks(Some(k), &d, &panel()) {
+                assert!(sections(k).contains(&b.id), "{k:?} {}", b.id);
+            }
+        }
+        let v = blocks(Some(Kind::Battery), &d, &See::default());
+        assert_eq!(v[0].rows[0].value, "9.0 W");
+        let v = blocks(Some(Kind::Mac), &d, &panel());
+        assert_eq!(v[0].rows[0].name, "Desk Hub");
+    }
+
+    #[test]
     fn sensors_are_not_taken_for_cores() {
         let mut s = Snap::default();
         s.temperatures.all = (0..7)
@@ -1469,10 +1629,19 @@ mod tests {
         for (peak, top) in [(3.0, "5 W"), (7.6, "10 W"), (11.0, "20 W"), (21.0, "50 W")] {
             assert_eq!(Scale::Watts.top(peak).1, top);
         }
+        for (peak, top) in [(3.0, 25.0), (31.0, 50.0), (49.0, 100.0), (100.0, 100.0)] {
+            assert_eq!(Scale::Share.top(peak).0, top);
+        }
         assert_eq!(Scale::Rate.top(3.2e6).1, "5 MB/s");
         assert_eq!(Scale::Rate.top(0.0).1, "100 KB/s");
         assert_eq!(Scale::Degrees.top(104.0).1, "120 °C");
-        for s in [Scale::Percent, Scale::Degrees, Scale::Watts, Scale::Rate] {
+        for s in [
+            Scale::Percent,
+            Scale::Share,
+            Scale::Degrees,
+            Scale::Watts,
+            Scale::Rate,
+        ] {
             for peak in [0.0, 1.0, 99.9, 1e9, f64::NAN, f64::NEG_INFINITY] {
                 let t = s.top(peak).0;
                 assert!(t.is_finite() && t > 0.0, "{s:?} {peak}: {t}");

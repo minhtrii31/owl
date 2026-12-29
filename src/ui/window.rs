@@ -534,6 +534,14 @@ impl Main {
                 m.open(k);
             }
         });
+        let w = Rc::downgrade(&m);
+        m.side.on_press(move |k| {
+            if let Some(m) = w.upgrade().filter(|m| m.now.get() == k)
+                && let Some(p) = m.page()
+            {
+                p.again();
+            }
+        });
         m.go(if PAGES.iter().any(|p| p.id == s.page) {
             &s.page
         } else {

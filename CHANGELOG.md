@@ -23,7 +23,7 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - The panels in the menu bar are new. Every reading is a line with its name, a graph and the figure, all over the same last five minutes. Point at a moment and every figure shows what it was then. The name at the top leads to every other panel. The Overview page shows the same.
 - Updates fetches Homebrew's whole list once and compares it on your Mac, so the server no longer learns which apps you have. The list is sent again only when it has changed.
 - Before a check, Owl says what each server learns.
-- Overview is shorter: every card shows what matters most, and a click anywhere on it opens the rest, down to every core and sensor.
+- Overview fits into the window: every card has its figure at the top, a graph, and a line of what matters most. A click anywhere on a card opens a page of its own with a large graph and everything else, down to every core and sensor.
 - The alert for free space watches every disk that you can write to, and tells you again when almost nothing is left. Backup disks are left out.
 - The alert for the temperature of the CPU waits for a minute, and says what the hottest sensor shows and which app works the most.
 - `owl status` shows the hottest sensor beside the temperature of the CPU.

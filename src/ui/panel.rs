@@ -627,15 +627,21 @@ fn title_font() -> Retained<NSFont> {
 }
 
 /// The name of the panel, from which every other one can be reached.
-fn heading(now: Kind) -> Retained<Tap> {
-    let items: Vec<_> = PANELS
+pub fn heading(
+    now: Kind,
+    all: &[Option<Kind>],
+    turn: impl Fn(Option<Kind>) + Clone + 'static,
+) -> Retained<Tap> {
+    let items: Vec<_> = all
         .iter()
         .map(|k| {
             // The button goes away with this panel, so the menu ends first.
-            let i = menu_item(name(*k), "", || {
-                later(0.0, || super::menubar::turn(*k));
+            let (k, turn) = (*k, turn.clone());
+            let i = menu_item(name(k), "", move || {
+                let turn = turn.clone();
+                later(0.0, move || turn(k));
             });
-            i.setState(isize::from(*k == Some(now)));
+            i.setState(isize::from(k == Some(now)));
             i
         })
         .collect();
@@ -882,7 +888,7 @@ pub fn build(key: &str, kind: Option<Kind>, from: Option<&Pane>) -> Panel {
                 b.setBordered(false);
                 top.addArrangedSubview(&b);
             }
-            top.addArrangedSubview(&heading(k));
+            top.addArrangedSubview(&heading(k, PANELS, super::menubar::turn));
         }
     }
     top.addArrangedSubview(&spacer());

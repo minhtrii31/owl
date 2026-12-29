@@ -4,6 +4,7 @@ mod arrange;
 mod board;
 mod cards;
 mod chart;
+mod detail;
 mod disk;
 #[cfg(debug_assertions)]
 mod drive;
@@ -53,6 +54,8 @@ pub trait Page {
     fn shown(&self) {}
     fn hidden(&self) {}
     fn refresh(&self) {}
+    /// Its line in the sidebar was pressed while it is shown.
+    fn again(&self) {}
     /// The user came back to Owl from another app.
     fn returned(&self) {}
     /// Whether looking again means anything. Live pages are always up to date.

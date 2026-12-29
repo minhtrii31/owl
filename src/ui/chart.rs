@@ -152,7 +152,7 @@ pub fn caption() -> Look {
 }
 
 impl Chart {
-    pub fn new(name: &str, large: bool) -> Retained<Self> {
+    pub fn new(name: &str, large: bool, tall: f64) -> Retained<Self> {
         let t = Self::alloc(mtm()).set_ivars(State {
             large: Cell::new(large),
             ..Default::default()
@@ -160,7 +160,7 @@ impl Chart {
         // SAFETY: plain init of a view.
         let t: Retained<Self> =
             unsafe { msg_send![super(t), initWithFrame: rect(0.0, 0.0, 120.0, 30.0)] };
-        height(&t, if large { 64.0 } else { 28.0 });
+        height(&t, tall);
         let dot = Dot::alloc(mtm()).set_ivars(Cell::new(false));
         // SAFETY: plain init of a view.
         let dot: Retained<Dot> =

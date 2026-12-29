@@ -1,5 +1,4 @@
 //! Boxes for the pages of the window, and the readings of the Overview page as cards.
-use super::app;
 use super::board::Board;
 use super::kit::*;
 use super::readings;
@@ -189,6 +188,8 @@ pub enum Kind {
 }
 
 const MORE: &str = "Show Details";
+/// Above and below what is on a card.
+const MARGIN: f64 = 12.0;
 
 pub const ALL: &[Kind] = &[
     Kind::Cpu,
@@ -228,60 +229,74 @@ impl Kind {
     }
 }
 
+/// A box in a grid. The grid may make it taller than what it holds.
+pub fn hold(col: &NSView) -> Retained<Plate> {
+    let view = plate(false);
+    view.addSubview(col);
+    activate(&[
+        col.topAnchor()
+            .constraintEqualToAnchor_constant(&view.topAnchor(), MARGIN),
+        col.leadingAnchor()
+            .constraintEqualToAnchor_constant(&view.leadingAnchor(), 16.0),
+        col.trailingAnchor()
+            .constraintEqualToAnchor_constant(&view.trailingAnchor(), -16.0),
+        col.bottomAnchor()
+            .constraintLessThanOrEqualToAnchor_constant(&view.bottomAnchor(), -MARGIN),
+    ]);
+    view
+}
+
 /// One kind of reading in a box of the Overview page.
 pub struct Card {
     pub view: Retained<Plate>,
     board: Rc<Board>,
     icon: Retained<NSImageView>,
-    kind: Kind,
-    /// Unfolds the details. Away when there are none.
+    pub kind: Kind,
+    /// Opens the details. Away when there are none.
     all: Retained<NSButton>,
-    turn: Rc<dyn Fn()>,
+    press: Rc<dyn Fn()>,
 }
 
 impl Card {
-    pub fn new(kind: Kind) -> Self {
-        let view = plate(false);
+    /// `open` turns to everything about this kind.
+    pub fn new(kind: Kind, open: impl Fn(Kind) + 'static) -> Self {
         let icon = mark(kind.symbol(), 14.0);
         let title = label(kind.title(), Style::Head);
         let board = Board::new(Some(kind), false);
-        let b = Rc::downgrade(&board);
-        let turn: Rc<dyn Fn()> = Rc::new(move || {
-            let Some(b) = b.upgrade() else { return };
-            b.brief.set(!b.brief.get());
-            if let Some(a) = app() {
-                a.redraw();
-            }
-        });
-        let press = turn.clone();
+        let press: Rc<dyn Fn()> = Rc::new(move || open(kind));
+        let f = press.clone();
         // For the keyboard and VoiceOver. The pointer can press all of the card.
-        let all = icon_button("chevron.down", MORE, move || press());
+        let all = icon_button("chevron.right", MORE, move || f());
+        all.setImage(symbol_sized("chevron.right", 10.0).as_deref());
+        all.setContentTintColor(Some(&NSColor::tertiaryLabelColor()));
         all.setBordered(false);
         all.setAccessibilityIdentifier(Some(&ns(&format!("more {}", kind.title()))));
-        let top = row(&[&icon, &title, &spacer(), &all], 6.0);
-        let col = column(&[&top, &board.stage], 8.0);
+        all.setAccessibilityLabel(Some(&ns(&format!("{}, {}", tr(MORE), tr(kind.title())))));
+        let top = row(
+            &[
+                &icon,
+                &title,
+                &spacer(),
+                &board.aside,
+                &board.headline,
+                &all,
+            ],
+            7.0,
+        );
+        // As tall with a figure as without one.
+        height(&top, 24.0);
+        let col = column(&[&top, &board.stage], 6.0);
         stretch(&top, &col, 0.0);
         stretch(&board.stage, &col, 0.0);
+        let view = hold(&col);
         view.watch();
-        view.addSubview(&col);
-        const M: f64 = 16.0;
-        activate(&[
-            col.topAnchor()
-                .constraintEqualToAnchor_constant(&view.topAnchor(), M),
-            col.leadingAnchor()
-                .constraintEqualToAnchor_constant(&view.leadingAnchor(), M),
-            col.trailingAnchor()
-                .constraintEqualToAnchor_constant(&view.trailingAnchor(), -M),
-            col.bottomAnchor()
-                .constraintLessThanOrEqualToAnchor_constant(&view.bottomAnchor(), -M),
-        ]);
         Self {
             view,
             board,
             icon,
             kind,
             all,
-            turn,
+            press,
         }
     }
 
@@ -292,28 +307,19 @@ impl Card {
             self.icon.setImage(symbol_sized(s, 14.0).as_deref());
         }
         let changed = self.board.show(d);
-        let brief = self.board.brief.get();
-        let more = self.board.has_more(d);
+        // The card has room for a few devices.
+        let more = self.kind != Kind::Mac || readings::more_devices(&d.now);
         self.all.setHidden(!more);
-        self.view.on_press(more.then(|| self.turn.clone()));
-        if changed {
-            let (sign, name) = if brief {
-                ("chevron.down", MORE)
-            } else {
-                ("chevron.up", "Show Less")
-            };
-            self.all.setImage(symbol_sized(sign, 11.0).as_deref());
-            hint(&self.all, name);
-            self.all.setAccessibilityLabel(Some(&ns(&format!(
-                "{}, {}",
-                tr(name),
-                tr(self.kind.title())
-            ))));
-        }
+        self.view.on_press(more.then(|| self.press.clone()));
         let hide = self.board.is_empty();
         let moved = self.view.isHidden() != hide;
         self.view.setHidden(hide);
         changed || moved
+    }
+
+    /// Whether there is more to say than fits on it.
+    pub fn opens(&self) -> bool {
+        !self.view.isHidden() && !self.all.isHidden()
     }
 
     pub fn wants(&self) -> u32 {
@@ -321,12 +327,20 @@ impl Card {
     }
 }
 
+#[derive(Default)]
+pub struct Laid {
+    tall: Cell<f64>,
+    /// Every card is as tall as what it holds and goes where there is room first. Otherwise the
+    /// cards of a row are equally tall.
+    loose: Cell<bool>,
+}
+
 define_class!(
-    /// As many columns of equal cards as fit.
+    /// As many columns of cards as fit.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "OwlGrid"]
-    #[ivars = Cell<f64>]
+    #[ivars = Laid]
     pub struct Grid;
 
     impl Grid {
@@ -344,33 +358,43 @@ define_class!(
             let per = ((w + GAP) / (300.0 + GAP)).floor().max(1.0);
             let each = (w - GAP * (per - 1.0)) / per;
             let all: Vec<_> = self.subviews().iter().filter(|v| !v.isHidden()).collect();
+            let own = |v: &NSView| {
+                let c = v.subviews().firstObject();
+                c.map_or(0.0, |c| (c.fittingSize().height + 2.0 * MARGIN).ceil())
+            };
             // Where the next card of each column begins.
-            let mut y = vec![12.0; per as usize];
-            // The cards of a row are equally tall, unless one of them is unfolded: then the others
-            // stay as they are, and those below them move up instead of leaving a hole.
-            const HOLE: f64 = 90.0;
-            for r in all.chunks(per as usize) {
-                let own: Vec<f64> = r
-                    .iter()
-                    .map(|v| {
-                        let c = v.subviews().firstObject();
-                        c.map_or(0.0, |c| c.fittingSize().height + 32.0).ceil()
-                    })
-                    .collect();
-                let most = own.iter().copied().fold(120.0, f64::max);
-                let less = own.iter().filter(|h| most - **h < HOLE);
-                let even = less.copied().fold(120.0, f64::max);
-                let rest = own.iter().filter(|h| most - **h >= HOLE);
-                let low = rest.copied().fold(120.0, f64::max);
+            let mut y: Vec<f64> = vec![12.0; per as usize];
+            let loose = self.ivars().loose.get();
+            for r in all.chunks(if loose { 1 } else { y.len() }) {
+                let tall = r.iter().map(|v| own(v)).fold(0.0, f64::max);
                 for (n, v) in r.iter().enumerate() {
-                    let tall = if most - own[n] < HOLE { even } else { low };
+                    let n = if loose {
+                        (0..y.len()).min_by(|a, b| y[*a].total_cmp(&y[*b])).unwrap_or(n)
+                    } else {
+                        n
+                    };
                     v.setFrame(rect(20.0 + n as f64 * (each + GAP), y[n], each, tall));
                     y[n] += tall + GAP;
                 }
             }
+            if loose {
+                // The columns end together when there is not much missing.
+                const MUCH: f64 = 64.0;
+                let low = y.iter().copied().fold(0.0, f64::max);
+                for (n, y) in y.iter_mut().enumerate() {
+                    let x = 20.0 + n as f64 * (each + GAP);
+                    let last = all.iter().rfind(|v| (v.frame().origin.x - x).abs() < 1.0);
+                    if let Some(v) = last.filter(|_| low - *y < MUCH) {
+                        let mut f = v.frame();
+                        f.size.height += low - *y;
+                        v.setFrame(f);
+                        *y = low;
+                    }
+                }
+            }
             let h = y.iter().copied().fold(0.0, f64::max) - GAP + 20.0;
-            if (self.ivars().get() - h).abs() > 0.5 {
-                self.ivars().set(h);
+            if (self.ivars().tall.get() - h).abs() > 0.5 {
+                self.ivars().tall.set(h);
                 self.invalidateIntrinsicContentSize();
             }
         }
@@ -378,16 +402,19 @@ define_class!(
         #[unsafe(method(intrinsicContentSize))]
         fn natural(&self) -> NSSize {
             // SAFETY: an AppKit constant.
-            size(unsafe { NSViewNoIntrinsicMetric }, self.ivars().get())
+            size(unsafe { NSViewNoIntrinsicMetric }, self.ivars().tall.get())
         }
     }
 );
 
-pub fn grid(cards: &[Card]) -> Retained<Grid> {
-    let t = Grid::alloc(mtm()).set_ivars(Cell::new(600.0));
+pub fn grid<'a>(cards: impl Iterator<Item = &'a Plate>, loose: bool) -> Retained<Grid> {
+    let t = Grid::alloc(mtm()).set_ivars(Laid {
+        tall: Cell::new(600.0),
+        loose: Cell::new(loose),
+    });
     // SAFETY: plain init of a view.
     let t: Retained<Grid> =
         unsafe { msg_send![super(t), initWithFrame: rect(0.0, 0.0, 700.0, 600.0)] };
-    cards.iter().for_each(|c| t.addSubview(&c.view));
+    cards.for_each(|c| t.addSubview(c));
     t
 }
