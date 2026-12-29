@@ -89,7 +89,10 @@ pub fn item_row(e: &Env, i: &Item, key: String) -> Row {
 /// State of a group's checkbox.
 pub fn group_check(i: &[Item]) -> Check {
     let on = i.iter().filter(|i| i.active()).count();
-    let can = i.iter().filter(|i| i.blocked.is_none()).count();
+    let can = (i
+        .iter()
+        .filter(|i| i.active() || i.blocked.is_none() && !i.by_hand))
+    .count();
     if on == 0 {
         Check::Off
     } else if on == can {

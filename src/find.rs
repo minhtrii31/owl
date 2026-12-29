@@ -7,7 +7,7 @@ use crate::fsutil::{self, Ctl, Kind, name};
 use crate::identity::{Identity, Other, vendor};
 use crate::item::{self, Certainty, Item};
 use crate::places::{self, HOME, SYSTEM};
-use crate::safety::{Scope, is_apple};
+use crate::safety::{Guard, Scope, is_apple};
 use crate::{brew, receipts, services, trace};
 use rayon::prelude::*;
 use std::path::{Path, PathBuf};
@@ -62,8 +62,56 @@ pub enum Verdict {
 
 /// Does an installed app claim this name with its bundle id, app group or own name?
 pub fn claims(n: &str, o: &Other) -> bool {
+    let n = n.strip_prefix('.').unwrap_or(n);
     let (s, low) = (stem(n), n.to_lowercase());
-    o.ids.iter().any(|i| extends(&s, i)) || o.names.contains(&low) || has_group(o, &low)
+    o.ids.iter().any(|i| extends(&s, i))
+        || o.names.iter().any(|x| spells(x, &low) || spells(x, &s))
+        || has_group(o, &low)
+}
+
+/// Is this the app's name, however its words are joined?
+fn spells(app: &str, n: &str) -> bool {
+    let plain = |s: &str| fsutil::composed(s).replace([' ', '-', '_', '.'], "");
+    app == n || plain(app).len() >= 3 && plain(app) == plain(n)
+}
+
+fn same_name(a: &str, b: &str) -> bool {
+    fsutil::composed(a).to_lowercase() == fsutil::composed(b).to_lowercase()
+}
+
+/// Does this have the name of another installed app, with or without an extension, or lie in a
+/// folder that has?
+pub fn claimed(env: &Env, p: &Path, others: &[Other]) -> Option<String> {
+    let n = name(p);
+    let bare = n.rsplit_once('.').map(|(a, _)| a.to_owned());
+    let places = trace::roots(env);
+    let place = |d: &Path| env.home.starts_with(d) || places.iter().any(|(r, _)| r == d);
+    let around = (p.ancestors().skip(1)).take_while(|d| !place(d)).map(name);
+    let names: Vec<String> = bare.into_iter().chain([n]).chain(around).collect();
+    others
+        .iter()
+        .find(|o| names.iter().any(|n| claims(n, o)))
+        .map(|o| format!("{} uses it too", o.name))
+}
+
+/// Another copy of this app that stays needs the same data.
+pub fn copy(id: &Identity, others: &[Other]) -> Option<String> {
+    others
+        .iter()
+        .find(|o| o.id == id.main_id())
+        .map(|o| format!("another copy of {} uses it: {}", o.name, o.path.display()))
+}
+
+/// Does something directly in this folder have the name of another installed app?
+pub fn named_inside(p: &Path, others: &[Other]) -> Option<String> {
+    let inside = fsutil::read_dir(p).ok()?;
+    inside.iter().find_map(|e| {
+        let n = e.name.to_string_lossy();
+        others
+            .iter()
+            .find(|o| !is_apple(&o.id) && claims(&n, o))
+            .map(|o| format!("{} keeps files there too", o.name))
+    })
 }
 
 fn has_group(o: &Other, low: &str) -> bool {
@@ -81,20 +129,33 @@ pub fn shared_folder(p: &Path, id: &Identity, others: &[Other]) -> Option<String
         judge(&n, id, &[]),
         Some(Verdict::Mine(Certainty::Certain, _))
     );
-    if !exact {
-        let plain = n.to_lowercase().replace([' ', '-'], "");
-        if let Some(o) = others.iter().find(|o| {
-            o.id.split('.')
-                .nth(1)
-                .is_some_and(|v| v.replace('-', "") == plain)
-        }) {
-            return Some(format!("{} keeps files there too", o.name));
-        }
+    if !exact && let Some(o) = developer(&n, others) {
+        return Some(format!("{} keeps files there too", o.name));
     }
     if fsutil::is_real_dir(p) {
         return shared_descendant(p, id, others, 6);
     }
     None
+}
+
+/// The installed app whose developer has this name.
+fn developer<'a>(n: &str, others: &'a [Other]) -> Option<&'a Other> {
+    let plain = n.to_lowercase().replace([' ', '-'], "");
+    others.iter().find(|o| {
+        o.id.split('.')
+            .nth(1)
+            .is_some_and(|v| v.replace('-', "") == plain)
+    })
+}
+
+/// Why a folder could not be read.
+pub(crate) fn closed(e: &std::io::Error) -> &'static str {
+    // What macOS itself keeps from apps fails like this, and not for want of access rights.
+    if e.raw_os_error() == Some(libc::EPERM) {
+        item::NEEDS_FDA
+    } else {
+        "Owl could not inspect everything inside"
+    }
 }
 
 fn shared_descendant(p: &Path, id: &Identity, others: &[Other], depth: usize) -> Option<String> {
@@ -104,7 +165,7 @@ fn shared_descendant(p: &Path, id: &Identity, others: &[Other], depth: usize) ->
     let list = match fsutil::read_dir(p) {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(_) => return Some("Owl could not inspect everything inside".into()),
+        Err(e) => return Some(closed(&e).into()),
     };
     for e in list {
         let child_name = e.name.to_string_lossy();
@@ -187,12 +248,10 @@ pub fn judge(n: &str, id: &Identity, others: &[Other]) -> Option<Verdict> {
         });
     }
     let plain = low.strip_suffix(".plist").unwrap_or(&low);
-    if id
-        .names
-        .iter()
-        .any(|x| x == plain || x.replace(' ', "") == plain || x.replace(' ', "-") == plain)
-    {
-        let rival = others.iter().find(|o| o.names.iter().any(|x| x == plain));
+    if id.names.iter().any(|x| spells(x, plain)) {
+        let rival = others
+            .iter()
+            .find(|o| o.names.iter().any(|x| spells(x, plain)));
         return Some(match rival {
             Some(o) => Verdict::Shared(format!("{} has the same name", o.name)),
             None => Verdict::Mine(Certainty::Possible, "has the app's name".into()),
@@ -258,6 +317,8 @@ struct Search<'a> {
     prov: Option<u64>,
     /// `prov` came from the app's own data and no other app has it, so it names this app alone.
     prov_own: bool,
+    /// What the app was seen writing.
+    seen: Vec<PathBuf>,
 }
 
 impl Search<'_> {
@@ -266,16 +327,12 @@ impl Search<'_> {
         match v {
             Verdict::Mine(c, _)
                 if c != Certainty::Certain
-                    && self
-                        .id
-                        .data_name
-                        .as_ref()
-                        .is_some_and(|d| d.eq_ignore_ascii_case(n)) =>
+                    && self.id.data_name.as_ref().is_some_and(|d| same_name(d, n)) =>
             {
                 match self
                     .others
                     .iter()
-                    .find(|o| o.names.iter().any(|x| x.eq_ignore_ascii_case(n)))
+                    .find(|o| o.names.iter().any(|x| same_name(x, n)))
                 {
                     Some(o) => Verdict::Shared(format!("{} has the same name", o.name)),
                     None => Verdict::Mine(
@@ -286,6 +343,10 @@ impl Search<'_> {
             }
             v => v,
         }
+    }
+
+    fn same_developer(&self, o: &Other) -> bool {
+        vendor(&o.id) == self.id.vendor() || o.team.is_some() && o.team == self.id.team
     }
 
     /// Where Electron itself makes a folder with that name.
@@ -324,7 +385,8 @@ impl Search<'_> {
             return None;
         }
         let low = exec.to_lowercase();
-        if let Some(o) = self.others.iter().find(|o| o.names.contains(&low)) {
+        let named = |o: &&Other| o.names.iter().any(|x| same_name(x, &low));
+        if let Some(o) = self.others.iter().find(named) {
             return Some(Verdict::Shared(format!("{} has the same name", o.name)));
         }
         // Helpers called "Updater" are common; "Example Helper" is this app's.
@@ -344,8 +406,12 @@ impl Search<'_> {
             Verdict::Mine(c, w) => (c, w, None),
             Verdict::Shared(w) => (Certainty::Possible, w.clone(), Some(w)),
         };
+        let low = name(&p).to_lowercase();
+        let hint = c == Certainty::Likely
+            || c == Certainty::Possible && self.id.names.iter().any(|x| spells(x, &low));
         // The app's name plus proof that the same software wrote the file is better than a name alone.
         let (c, why) = if c == Certainty::Possible
+            && blocked.is_none()
             && self.prov.is_some()
             && fsutil::provenance(&p) == self.prov
         {
@@ -361,10 +427,61 @@ impl Search<'_> {
         } else {
             (c, why)
         };
+        // So are the name or Homebrew's list, and the app at work in that very folder.
+        let (c, why) = if hint
+            && c != Certainty::Certain
+            && blocked.is_none()
+            && self.seen.iter().any(|s| s.starts_with(&p))
+            && named_inside(&p, self.others).is_none()
+        {
+            (
+                Certainty::Certain,
+                format!("{why}, and the app was seen writing there"),
+            )
+        } else {
+            (c, why)
+        };
         let mut i = Item::new(p, what, why, Scope::Uninstall).sure(c);
         i.selected = c == Certainty::Certain;
         i.blocked = blocked;
         out.push(i);
+    }
+
+    /// The same for what is only a guess unless something else speaks for the app too.
+    fn by_hand(&self, out: &mut Vec<Item>, p: PathBuf, what: &str, v: Verdict) {
+        self.add(out, p, what, v);
+        if let Some(i) = out.last_mut() {
+            i.by_hand = i.certainty != Certainty::Certain;
+        }
+    }
+
+    /// Lists what begins with the app's name, such as `Orbit.log`, `orbit-cache` or `.orbitrc`,
+    /// unless it may be named after another installed app.
+    fn begins(&self, out: &mut Vec<Item>, p: PathBuf, what: &str) {
+        let n = fsutil::composed(&name(&p)).to_lowercase();
+        // Reports are judged by what they say, and apps are not data.
+        if what.starts_with("Crash report") || fsutil::ext(&p) == "app" {
+            return;
+        }
+        let heads: Vec<&str> = (n.char_indices())
+            .filter(|(i, c)| *i > 0 && " -_.(".contains(*c))
+            .map(|(i, _)| &n[..i])
+            .chain(n.strip_prefix('.').and_then(|r| r.strip_suffix("rc")))
+            .collect();
+        let has = |x: &str| x.chars().count() >= 3 && heads.iter().any(|h| spells(x, h));
+        // The third part of a bundle id is a name when a program of the app is called that.
+        let main = self.id.main_id();
+        let product = main.split('.').nth(2).unwrap_or_default();
+        let program = self.id.execs.iter().any(|e| e.to_lowercase() == product);
+        let named = self.id.names.iter().any(|x| has(x)) || program && has(product);
+        let theirs = |o: &Other| claims(&n, o) || o.names.iter().any(|x| has(x));
+        if named && !self.others.iter().any(theirs) {
+            let v = Verdict::Mine(
+                Certainty::Possible,
+                "its name begins with the app's name".into(),
+            );
+            self.by_hand(out, p, what, v);
+        }
     }
 
     fn place(&self, base: &Path, depth: u8, what: &str, unread: &mut Vec<PathBuf>) -> Vec<Item> {
@@ -438,11 +555,7 @@ impl Search<'_> {
                 self.add(&mut out, p, what, v);
                 continue;
             }
-            if self
-                .id
-                .data_name
-                .as_ref()
-                .is_some_and(|d| d.eq_ignore_ascii_case(&n))
+            if self.id.data_name.as_ref().is_some_and(|d| same_name(d, &n))
                 && self.electron_place(base)
             {
                 let v = self.electron(&n, Verdict::Mine(Certainty::Possible, String::new()));
@@ -480,6 +593,7 @@ impl Search<'_> {
                 );
                 continue;
             }
+            self.begins(&mut out, p.clone(), what);
             if depth == 2 && e.kind == Kind::Dir {
                 // Vendor/Product, as in Google/Chrome.
                 let l = n.to_lowercase();
@@ -487,6 +601,11 @@ impl Search<'_> {
                     || l.replace(' ', "") == vendor_part
                     || extends(&l, &self.id.vendor())
                     || l.starts_with(&format!("{vendor_part} "));
+                // With no other app of the developer, the rest in there may be this one's too.
+                let alone = vendor_part != "github"
+                    && vendor_part.len() >= 3
+                    && l.replace([' ', '-'], "") == vendor_part.replace('-', "")
+                    && !self.others.iter().any(|o| self.same_developer(o));
                 let kids = fsutil::read_dir(&p);
                 if kids.as_ref().is_err_and(fsutil::is_denied) {
                     unread.push(p.clone());
@@ -503,7 +622,7 @@ impl Search<'_> {
                         let rival = self
                             .others
                             .iter()
-                            .find(|o| o.names.contains(&qn.to_lowercase()) || o.id == main);
+                            .find(|o| o.names.iter().any(|x| same_name(x, &qn)) || o.id == main);
                         let v = match rival {
                             Some(o) => Verdict::Shared(format!("{} may use it too", o.name)),
                             None => Verdict::Mine(
@@ -544,6 +663,19 @@ impl Search<'_> {
                             };
                             self.add(&mut out, p.join(&q.name), what, v);
                         }
+                        None if alone && !is_apple(&qn) && qn != ".DS_Store" => {
+                            let q = p.join(&q.name);
+                            let v = match claimed(self.env, &q, self.others) {
+                                Some(w) => Verdict::Shared(w),
+                                None => Verdict::Mine(
+                                    Certainty::Possible,
+                                    "in the folder of its developer, who has no other app here"
+                                        .into(),
+                                ),
+                            };
+                            self.by_hand(&mut out, q, what, v);
+                        }
+                        None => self.begins(&mut out, p.join(&q.name), what),
                         _ => {}
                     }
                 }
@@ -567,6 +699,7 @@ impl Search<'_> {
         for e in list.into_iter().filter(|e| e.kind == Kind::File) {
             let p = dir.join(&e.name);
             let n = e.name.to_string_lossy();
+            let n = fsutil::composed(&n);
             if !matches!(
                 fsutil::ext(&p).as_str(),
                 "ips" | "crash" | "diag" | "hang" | "spin" | "shutdownstall" | "panic"
@@ -574,7 +707,7 @@ impl Search<'_> {
                 continue;
             }
             let Some(exec) = self.id.execs.iter().find(|x| {
-                n.strip_prefix(x.as_str())
+                n.strip_prefix(&*fsutil::composed(x))
                     .is_some_and(|r| r.starts_with(['-', '_', '.']))
             }) else {
                 continue;
@@ -639,14 +772,15 @@ pub fn is_document_path(env: &Env, p: &Path) -> bool {
 
 /// Everything that belongs to the app, the app itself first.
 pub fn search(env: &Env, id: &Identity, others: &[Other], ctl: &Ctl) -> Found {
-    search_with_inventory(env, id, others, &[], ctl)
+    search_with_inventory(env, id, others, (&[], &[]), ctl)
 }
 
+/// The same when some installed apps could not be read, or when others leave together with this one.
 pub fn search_with_inventory(
     env: &Env,
     id: &Identity,
     others: &[Other],
-    unread_apps: &[PathBuf],
+    (unread_apps, with): (&[PathBuf], &[Identity]),
     ctl: &Ctl,
 ) -> Found {
     let (prov, prov_own) = match provenance(env, id, others) {
@@ -659,6 +793,7 @@ pub fn search_with_inventory(
         others,
         prov,
         prov_own,
+        seen: trace::seen(env, id),
     };
     let tasks: Vec<(PathBuf, u8, &str)> = HOME
         .iter()
@@ -697,10 +832,16 @@ pub fn search_with_inventory(
             items.extend(s.place(&v.join(d), 1, what, &mut unread));
         }
     }
-    for i in trace::evidence(env, id, others) {
-        items.push(i);
-    }
+    // Reports about crashes come at any time and say themselves which program they are about.
+    let report = |i: &Item| {
+        i.path
+            .components()
+            .any(|c| c.as_os_str() == "DiagnosticReports")
+    };
+    items.extend((trace::evidence(env, id, others).into_iter()).filter(|i| !report(i)));
     items.retain(|i| !i.path.starts_with(&id.app.path) && fsutil::exists(&i.path));
+    // `~/.config` or `~/.local` is no app's, whatever its name. What is in there is found by itself.
+    items.retain(|i| !crate::safety::holds_places(env, &i.path));
     // A name match must never take a folder other software shares.
     items.retain(|i| {
         !(i.certainty != Certainty::Certain
@@ -709,42 +850,21 @@ pub fn search_with_inventory(
                 .is_some_and(|p| p == env.s("usr/local") || p == env.s("opt"))
             && places::shared_unix_folder(&name(&i.path)))
     });
-    // If another installed app bundle could not be read, prefix matches might belong to it.
-    if !unread_apps.is_empty() {
-        let main = id.main_id();
-        for i in &mut items {
-            let st = stem(&name(&i.path));
-            let is_extended = id.ids.iter().any(|x| {
-                st != *x
-                    && st
-                        .strip_prefix(x.as_str())
-                        .is_some_and(|r| r.starts_with('.'))
-            }) && st != main;
-            if is_extended && i.certainty == Certainty::Certain && i.blocked.is_none() {
-                i.certainty = Certainty::Possible;
-                i.selected = false;
-                i.why = format!(
-                    "{}; another installed app could not be read, so this might belong to it",
-                    i.why
-                );
-            }
-        }
-    }
+    doubt(id, unread_apps, &mut items);
     best(&mut items);
+    let rivals = trace::rivals(env, id, others);
+    review(env, id, others, &rivals, &mut items);
+    let open = Opening {
+        env,
+        id,
+        others,
+        unread_apps,
+        rivals: &rivals,
+        written: trace::written(env, id),
+        with,
+    };
+    open.all(&mut items, &[]);
     item::outermost(&mut items);
-    for i in &mut items {
-        if is_document_path(env, &i.path) {
-            i.document = true;
-            i.selected = false;
-        }
-        if i.blocked.is_none()
-            && fsutil::is_real_dir(&i.path)
-            && let Some(why) = shared_folder(&i.path, id, others)
-        {
-            i.blocked = Some(why);
-            i.selected = false;
-        }
-    }
     if fsutil::exists(&id.app.path) {
         let mut a = Item::new(
             id.app.path.clone(),
@@ -761,6 +881,7 @@ pub fn search_with_inventory(
             i.selected = false;
         }
     }
+    unread.extend(kept_from_owl(&items));
     // One entry stands for everything that only the administrator can see.
     for p in &mut unread {
         if p.starts_with(env.s("private/var/root")) {
@@ -770,6 +891,272 @@ pub fn search_with_inventory(
     unread.sort();
     unread.dedup();
     Found { items, unread }
+}
+
+/// What macOS does not let Owl look into. Owl cannot say that it checked these.
+pub(crate) fn kept_from_owl(items: &[Item]) -> Vec<PathBuf> {
+    (items.iter())
+        .filter(|i| i.blocked.as_deref() == Some(item::NEEDS_FDA))
+        .map(|i| i.path.clone())
+        .collect()
+}
+
+/// When an installed app could not be read, a name that only begins with this app's bundle id
+/// might be that app's.
+fn doubt(id: &Identity, unread_apps: &[PathBuf], items: &mut [Item]) {
+    if unread_apps.is_empty() {
+        return;
+    }
+    let main = id.main_id();
+    for i in items {
+        let st = stem(&name(&i.path));
+        let is_extended = id.ids.iter().any(|x| {
+            st != *x
+                && st
+                    .strip_prefix(x.as_str())
+                    .is_some_and(|r| r.starts_with('.'))
+        }) && st != main;
+        if is_extended && i.certainty == Certainty::Certain && i.blocked.is_none() {
+            i.certainty = Certainty::Possible;
+            i.selected = false;
+            i.why = format!(
+                "{}; another installed app could not be read, so this might belong to it",
+                i.why
+            );
+        }
+    }
+}
+
+/// What a finder cannot know about an item: whether it is the user's own work, and whether
+/// another app has something inside or was seen writing there.
+fn review(
+    env: &Env,
+    id: &Identity,
+    others: &[Other],
+    rivals: &[trace::AppTrace],
+    items: &mut [Item],
+) {
+    for i in items {
+        if is_document_path(env, &i.path) {
+            i.document = true;
+            i.selected = false;
+        }
+        if i.blocked.is_none()
+            && fsutil::is_real_dir(&i.path)
+            && let Some(why) = shared_folder(&i.path, id, others)
+        {
+            i.blocked = Some(why);
+        }
+        if i.blocked.is_none()
+            && let Some(d) = i.path.parent()
+            && d.parent() == Some(&env.home)
+            && name(d).starts_with('.')
+            && fsutil::exists(&d.join(".git"))
+        {
+            i.blocked = Some("it is part of a Git repository".into());
+        }
+        if i.blocked.is_none() {
+            i.blocked = trace::rival_inside(&i.path, rivals);
+        }
+        if i.blocked.is_some() {
+            i.selected = false;
+        }
+    }
+}
+
+/// Lists the contents of a folder in its place when the folder itself stays but something inside it
+/// is surely the app's. That can then go while the rest stays.
+struct Opening<'a> {
+    env: &'a Env,
+    id: &'a Identity,
+    others: &'a [Other],
+    unread_apps: &'a [PathBuf],
+    rivals: &'a [trace::AppTrace],
+    /// What the app itself was seen writing.
+    written: Vec<PathBuf>,
+    /// The apps that leave at the same time, this one among them.
+    with: &'a [Identity],
+}
+
+impl Opening<'_> {
+    /// `also` names what is sure to go with other apps that leave at the same time.
+    fn all(&self, items: &mut Vec<Item>, also: &[PathBuf]) {
+        let guard = Guard::new(self.env);
+        let allowed = |p: &Path| guard.check(p, Scope::Uninstall).is_ok();
+        let sure: Vec<PathBuf> = items
+            .iter()
+            .filter(|i| i.active() && i.certainty == Certainty::Certain)
+            .map(|i| &i.path)
+            .chain(also)
+            .filter(|p| allowed(p))
+            .cloned()
+            .collect();
+        let mut k = 0;
+        while k < items.len() {
+            let i = &items[k];
+            let shut = i.active()
+                || i.document
+                || !fsutil::is_real_dir(&i.path)
+                || fsutil::exists(&i.path.join(".git"));
+            if shut {
+                k += 1;
+                continue;
+            }
+            let known = sure.iter().any(|s| *s != i.path && s.starts_with(&i.path));
+            // In a folder that is not sure to go, a file may have the app's bundle id for a name.
+            let look = known || self.may_look(i);
+            let Some(inside) = look.then(|| fsutil::read_dir(&i.path).ok()).flatten() else {
+                k += 1;
+                continue;
+            };
+            let named = |e: &fsutil::Entry| {
+                self.sure(&e.name.to_string_lossy()).is_some() && allowed(&i.path.join(&e.name))
+            };
+            if !known && !inside.iter().any(named) {
+                k += 1;
+                continue;
+            }
+            let mut folder = items.swap_remove(k);
+            if self.for_contents(&folder) {
+                // What lies next to it is the app's own only where the folder has its name.
+                folder.blocked = judge(&name(&folder.path), self.id, self.others)
+                    .is_none()
+                    .then(|| "another installed app keeps files in this folder".into());
+            }
+            // The Finder's note about the folder goes with the folder once it is empty.
+            let mut parts: Vec<Item> = inside
+                .into_iter()
+                .filter(|e| e.name != ".DS_Store")
+                .map(|e| folder.path.join(&e.name))
+                .filter(|p| !items.iter().any(|x| x.path == *p))
+                .map(|p| self.part(&folder, p))
+                .collect();
+            for id in std::iter::once(self.id).chain(self.with) {
+                doubt(id, self.unread_apps, &mut parts);
+            }
+            review(self.env, self.id, self.others, self.rivals, &mut parts);
+            items.extend(parts);
+        }
+    }
+
+    /// Is this surely the app's, or that of an app that leaves with it?
+    fn sure(&self, n: &str) -> Option<String> {
+        (std::iter::once(self.id).chain(self.with)).find_map(|id| match judge(n, id, self.others) {
+            Some(Verdict::Mine(Certainty::Certain, why)) => Some(why),
+            _ => None,
+        })
+    }
+
+    /// Can this folder hold things of the app, or is it another app's?
+    fn may_look(&self, i: &Item) -> bool {
+        let n = name(&i.path);
+        !matches!(judge(&n, self.id, self.others), Some(Verdict::Shared(_)))
+            && !self.others.iter().any(|o| claims(&n, o))
+            && (self.env.full_disk_access() || !item::in_container(self.env, &i.path))
+    }
+
+    /// Is this folder held back only for single things in it, each of which is found by itself?
+    fn for_contents(&self, i: &Item) -> bool {
+        let whole = matches!(
+            judge(&name(&i.path), self.id, self.others),
+            Some(Verdict::Shared(_))
+        ) || developer(&name(&i.path), self.others).is_some()
+            || claimed(self.env, &i.path, self.others).is_some()
+            || (self.rivals.iter().flat_map(|r| &r.entries)).any(|e| i.path.starts_with(&e.path));
+        !whole
+            && i.blocked.is_some()
+            && [
+                trace::rival_inside(&i.path, self.rivals),
+                shared_descendant(&i.path, self.id, self.others, 6),
+                named_inside(&i.path, self.others),
+            ]
+            .contains(&i.blocked)
+    }
+
+    /// One thing in a folder that was opened up. What nothing else is known about is no surer than
+    /// the folder was, and stays if the whole folder had to stay.
+    fn part(&self, folder: &Item, p: PathBuf) -> Item {
+        const IN: &str = "in a folder listed for this reason: ";
+        let n = name(&p);
+        let why = match folder.why.strip_prefix(IN) {
+            Some(_) => folder.why.clone(),
+            None => format!("{IN}{}", folder.why),
+        };
+        let mut i = Item::new(p, folder.what.clone(), why, folder.scope)
+            .sure(folder.certainty.max(Certainty::Likely));
+        // Only the app's name on the folder says that all of it is the app's.
+        i.by_hand = judge(&name(&folder.path), self.id, self.others).is_none();
+        match (judge(&n, self.id, self.others), self.sure(&n)) {
+            (Some(Verdict::Shared(why)), _) => i.blocked = Some(why),
+            (_, Some(why)) => {
+                i = i.sure(Certainty::Certain);
+                i.selected = true;
+                i.by_hand = false;
+                i.why = why;
+            }
+            _ => {
+                let seen = self.written.iter().any(|w| i.path.starts_with(w));
+                i.blocked = claimed(self.env, &i.path, self.others)
+                    .or_else(|| trace::rival(&i.path, self.rivals, !seen))
+                    .or_else(|| folder.blocked.clone());
+            }
+        }
+        i
+    }
+}
+
+/// Opens up folders of this app that hold something sure to go with another app that leaves too.
+pub fn open_for(
+    env: &Env,
+    id: &Identity,
+    (others, unread_apps): (&[Other], &[PathBuf]),
+    items: &mut Vec<Item>,
+    (also, with): (&[PathBuf], &[Identity]),
+    ctl: &Ctl,
+) {
+    let known: std::collections::HashSet<PathBuf> = items.iter().map(|i| i.path.clone()).collect();
+    let open = Opening {
+        env,
+        id,
+        others,
+        unread_apps,
+        rivals: &trace::rivals(env, id, others),
+        written: trace::written(env, id),
+        with,
+    };
+    open.all(items, also);
+    let (mut old, mut new): (Vec<Item>, Vec<Item>) = std::mem::take(items)
+        .into_iter()
+        .partition(|i| known.contains(&i.path));
+    if !new.is_empty() {
+        item::measure(env, &mut new, ctl);
+        old.extend(new);
+        old.sort_by(|a, b| (a.path != id.app.path, &a.path).cmp(&(b.path != id.app.path, &b.path)));
+    }
+    *items = old;
+}
+
+/// Which of these may not go while the apps in `others` are there, by a fresh search, and why.
+pub fn held(
+    env: &Env,
+    id: &Identity,
+    others: &[Other],
+    items: &[Item],
+    ctl: &Ctl,
+) -> Vec<(PathBuf, String)> {
+    let found = search(env, id, others, ctl).items;
+    items
+        .iter()
+        .filter(|i| i.path != id.app.path && fsutil::exists(&i.path))
+        .filter_map(|i| {
+            // Items do not lie inside one another, so at most one is this one or around it.
+            let why = match found.iter().find(|x| i.path.starts_with(&x.path)) {
+                Some(x) => x.blocked.clone()?,
+                None => "an app that stays installed may use it".into(),
+            };
+            Some((i.path.clone(), why))
+        })
+        .collect()
 }
 
 /// Several finders may list the same path. The strongest evidence wins, but a sharing conflict
@@ -786,6 +1173,7 @@ fn best(items: &mut Vec<Item>) {
         if let Some(last) = keep.last_mut()
             && last.path == i.path
         {
+            last.by_hand &= i.by_hand;
             if i.document {
                 last.document = true;
                 last.selected = false;
@@ -917,6 +1305,11 @@ pub fn emptied(env: &Env, gone: &[PathBuf], others: &[Other]) -> Vec<PathBuf> {
         .filter_map(|g| g.parent())
         .filter(|p| {
             vendor_position(env, p)
+                || p.parent() == Some(&env.home)
+                    && name(p).starts_with('.')
+                    && Guard::new(env)
+                        .check_path(p, Scope::Uninstall, true)
+                        .is_ok()
                 || p.parent().is_some_and(|u| apps.iter().any(|a| a == u)) && name(p) != "Utilities"
         })
         .filter(|p| {
@@ -976,10 +1369,12 @@ impl Search<'_> {
         }
         for e in fsutil::read_dir(&self.env.home).unwrap_or_default() {
             let n = e.name.to_string_lossy().into_owned();
-            if let Some(rest) = n.strip_prefix('.')
-                && let Some(v) = judge(rest, self.id, self.others)
-            {
-                self.add(out, self.env.home.join(&n), "Hidden folder in home", v);
+            if let Some(rest) = n.strip_prefix('.') {
+                let p = self.env.home.join(&n);
+                match judge(rest, self.id, self.others) {
+                    Some(v) => self.add(out, p, "Hidden folder in home", v),
+                    None => self.begins(out, p, "Hidden folder in home"),
+                }
             }
         }
     }
@@ -1030,6 +1425,7 @@ impl Search<'_> {
             let shared_cask = c
                 .shared_with(&self.id.app.path, self.others)
                 .map(|o| format!("the cask {} also installed {}", c.token, o.name));
+            let shared_data = shared_cask.clone().or_else(|| copy(self.id, self.others));
             self.add(
                 out,
                 c.record.clone(),
@@ -1055,19 +1451,18 @@ impl Search<'_> {
                     );
                 }
             }
-            let lone = shared_cask.is_none()
-                && !self.others.iter().any(|o| {
-                    vendor(&o.id) == self.id.vendor()
-                        || (o.team.is_some() && o.team == self.id.team)
-                });
+            let lone = shared_cask.is_none() && !self.others.iter().any(|o| self.same_developer(o));
             for p in c.zap.iter().flat_map(|z| brew::expand(z)) {
                 if p == self.id.app.path || is_apple(&name(&p)) {
                     continue;
                 }
-                let v = match (judge(&name(&p), self.id, self.others), &shared_cask) {
+                let named = judge(&name(&p), self.id, self.others);
+                let kept = (shared_data.clone())
+                    .or_else(|| claimed(self.env, &p, self.others).filter(|_| named.is_none()));
+                let v = match (named, kept) {
                     (Some(v @ Verdict::Shared(_)), _) => v,
                     (Some(v @ Verdict::Mine(Certainty::Certain, _)), None) => v,
-                    (Some(_), Some(why)) => Verdict::Shared(why.clone()),
+                    (_, Some(why)) => Verdict::Shared(why),
                     // Two independent signs: the name, and Homebrew's record of this very app.
                     (Some(_), None) => Verdict::Mine(
                         Certainty::Certain,
@@ -1076,7 +1471,6 @@ impl Search<'_> {
                             c.token
                         ),
                     ),
-                    (None, Some(why)) => Verdict::Shared(why.clone()),
                     (None, None) if lone => Verdict::Mine(
                         Certainty::Likely,
                         format!("Homebrew lists it as left behind by {}", c.token),

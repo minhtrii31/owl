@@ -9,6 +9,33 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - The same panel lights a Touch Bar that is black or stuck, and can restart the parts of macOS that run it.
 - Processes and `owl usage` say when nothing was recorded, and why.
 - When Owl ended unexpectedly, it says so the next time you open it, with what is known about it.
+- After an uninstall, everything Owl was not sure about is listed with the reason, how to delete it yourself, and a button that shows it in Finder.
+- Uninstall lists keychain items whose account is named after the app. They are never selected for you, and `--keychain` leaves them.
+
+### Fixed
+- Uninstall no longer takes what Install Trace recorded for an app when it lies in the folder of another installed app, or when that app was seen writing it too.
+- Uninstall no longer lists files of other apps that an earlier version had recorded for an app that was installed before them.
+- When only part of a hidden folder surely belongs to an app, that part is selected and the rest is listed next to it, even if another app uses the folder too.
+- Two apps that are uninstalled together no longer hold back a folder that only they used.
+- When one of several apps stays after all, because you excluded it, took its tick away or it could not be removed, everything it uses stays too. The preview, the question and the report say so.
+- While a second copy of an app is installed, what was recorded for the app stays.
+- What Homebrew lists for an app stays when it has the name of another installed app, and so does a recorded file with such a name.
+- An app you moved or renamed keeps what it was seen writing.
+- A folder with the app's name is selected when the app was seen writing in it, and no longer held back only because another app was installed at the same time.
+- Names with accents are recognised however they are written.
+- An app's name in your own language counts too, so folders named like that are listed.
+- When no other app of a developer is installed, the rest of the developer's folder is listed, but never selected.
+- Files in a shared folder that surely belong to an app are selected when that app is uninstalled together with others.
+- Undo puts back lines that were removed from a shell profile such as `.zshrc`. It always refused before.
+- A line of a shell profile that other things need too, or that is part of a longer command, is listed on its own and never selected for you. It stays when another installed app uses it. All lines are shown, not only the last.
+- Files and folders whose name begins with the app's name, such as `Orbit.log`, `orbit-cache` or `.orbitrc`, are listed. Select all and `--all` leave them, and everything else that only a guess ties to the app. You choose those one by one.
+- An app named like a folder that every app uses, such as `~/.local`, no longer puts the rest of that folder in the list.
+- Crash reports of other programs are no longer listed because of their time.
+- After several apps are uninstalled together, a line that is in a shell profile twice goes as well.
+- When one of several apps could not be removed, Owl no longer advises deleting files that app may need. `owl uninstall` then always ends with exit code 1.
+- In Vietnamese, the reasons why something stays are translated completely.
+- When macOS does not let Owl look into a folder, Owl says so, says what helps, and no longer calls the uninstall complete.
+- After an uninstall, Owl no longer says that something was created again when it had stayed or was new, and says how to delete what you kept.
 
 ## [1.2.0] - 2026-12-28
 

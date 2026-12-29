@@ -777,3 +777,48 @@ fn usage_cli_scopes_json_compares_marks_deletes_and_persists_settings() {
     assert_eq!(del.status.code(), Some(0));
     assert!(store::load_days(&m.env, None).is_empty());
 }
+
+#[test]
+fn an_uninstall_leaves_an_app_that_was_excluded_and_says_when_one_failed() {
+    use std::os::unix::fs::PermissionsExt;
+    let m = Mac::new();
+    let env = &m.env;
+    let app = |name: &str, at: &str| {
+        let a = env.s(format!("Applications/{at}{name}.app"));
+        fs::create_dir_all(a.join("Contents/MacOS")).unwrap();
+        fs::write(
+            a.join("Contents/Info.plist"),
+            format!(
+                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict>\
+                 <key>CFBundleIdentifier</key><string>com.acme.{name}</string>\
+                 <key>CFBundleName</key><string>{name}</string>\
+                 <key>CFBundleExecutable</key><string>{name}</string></dict></plist>"
+            ),
+        )
+        .unwrap();
+        fs::write(a.join(format!("Contents/MacOS/{name}")), "#!/bin/sh\n").unwrap();
+        a
+    };
+    let foo = app("Foo", "");
+    let cache = m.file(env.h("Library/Caches/com.acme.Foo/x"));
+    let out = |args: &[&str]| m.command().args(args).output().unwrap();
+    let exclude = ["uninstall", "Foo", "--all", "--json", "--exclude"];
+    let r = out(&[&exclude[..], &[foo.to_str().unwrap()]].concat());
+    let v: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+    let list = |k: &str| v["plans"][0][k].as_array().unwrap().clone();
+    let all = [list("items"), list("regs")].concat();
+    assert!(all.len() > 2 && all.iter().all(|i| i["selected"] == false));
+
+    // Whatever the order, an app that could not go is a failure.
+    app("Bar", "");
+    let stuck = app("Two", "Locked/");
+    let folder = stuck.parent().unwrap();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let codes = [
+        out(&["uninstall", "Two", "Foo", "--yes"]).status.code(),
+        out(&["uninstall", "Bar", "Two", "--yes"]).status.code(),
+    ];
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(codes, [Some(1), Some(1)]);
+    assert!(!foo.exists() && !cache.exists() && stuck.exists());
+}

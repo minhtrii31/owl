@@ -38,7 +38,12 @@ fn verify_reports_unreadable_non_vendor_parent_and_separates_root_only() {
     let root_dir = f.env.s("private/var/root/Library/Preferences");
     fs::create_dir_all(&root_dir).unwrap();
     fs::set_permissions(&root_dir, fs::Permissions::from_mode(0o0)).unwrap();
-    let res = uninstall::verify(&f.env, &root_plan, &crate::ops::Report::default());
+    let res = uninstall::verify(
+        &f.env,
+        &root_plan,
+        &[&root_plan],
+        &crate::ops::Report::default(),
+    );
     fs::set_permissions(&root_dir, fs::Permissions::from_mode(0o700)).unwrap();
     let entry = res
         .unchecked

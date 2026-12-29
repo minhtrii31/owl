@@ -632,3 +632,29 @@ fn projects_do_not_follow_selected_aliases() {
     assert_eq!(crate::purge::scan(&f.env, Some(code), &ctl).len(), 1);
     assert!(data.is_file());
 }
+
+#[test]
+fn parts_of_a_hidden_folder_may_go_only_where_the_whole_may() {
+    let f = Fx::new();
+    let g = Guard::new(&f.env);
+    let ok = |p: &str| {
+        let p = f.h(p);
+        g.check(&p, Scope::Uninstall).is_ok()
+    };
+    assert!(ok(".suite/foo"));
+    for p in [
+        ".suite/deep/foo",
+        ".suite/1password",
+        ".ssh/foo",
+        ".gnupg/foo",
+        ".docker/foo",
+        ".aws/foo",
+        ".vim/foo",
+        ".git/foo",
+        ".zsh_sessions/foo",
+        "Suite/foo",
+    ] {
+        assert!(!ok(p), "{p}");
+    }
+    assert!(g.check(&f.env.h(".suite/foo"), Scope::Clean).is_err());
+}

@@ -48,6 +48,8 @@ pub struct Row {
     /// Sort values: one for the title column (unused, 0), then one per value column.
     pub order: Vec<f64>,
     pub path: Option<PathBuf>,
+    /// A button in the row shows the path in Finder.
+    pub reveal: bool,
     pub strong: bool,
     /// The title is in Owl's own words, not a name.
     pub words: bool,
@@ -117,6 +119,7 @@ struct Parts {
     tint: RefCell<Option<Retained<NSColor>>>,
     title: Retained<NSTextField>,
     sub: Retained<NSTextField>,
+    reveal: Retained<NSButton>,
 }
 
 define_class!(
@@ -150,7 +153,14 @@ define_class!(
                 p.image.setFrame(rect(x, ((b.height - s) / 2.0).floor(), s, s));
                 x += s + 9.0;
             }
-            let w = (b.width - x - 4.0).max(10.0);
+            let mut end = b.width - 4.0;
+            if !p.reveal.isHidden() {
+                end -= 28.0;
+                p.reveal
+                    .setFrame(rect(end, ((b.height - 28.0) / 2.0).floor(), 28.0, 28.0));
+                end -= 8.0;
+            }
+            let w = (end - x).max(10.0);
             if p.sub.isHidden() {
                 p.title.setFrame(rect(x, (b.height - 17.0) / 2.0, w, 17.0));
             } else {
@@ -174,11 +184,12 @@ impl TitleCell {
             tint: RefCell::default(),
             title: label("", Style::Body),
             sub: label("", Style::Small),
+            reveal: icon_button("folder", "Show in Finder", || {}),
         };
         p.check.setAllowsMixedState(true);
         p.title
             .setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
-        for v in [&**p.check as &NSView, &p.image, &p.title, &p.sub] {
+        for v in [&**p.check as &NSView, &p.image, &p.title, &p.sub, &p.reveal] {
             t.addSubview(v);
         }
         // SAFETY: outlets of the cell; the views are its subviews.
@@ -201,6 +212,11 @@ impl TitleCell {
     fn show(&self, r: &Row) {
         let Some(p) = self.ivars().get() else { return };
         p.check.setHidden(r.check.is_none());
+        let place = r.path.clone().filter(|_| r.reveal);
+        p.reveal.setHidden(place.is_none());
+        if let Some(f) = place {
+            on(&p.reveal, move || reveal(&f));
+        }
         if let Some(c) = r.check {
             p.check.setAllowsMixedState(c == Check::Mixed);
             p.check.setState(match c {

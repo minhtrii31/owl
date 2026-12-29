@@ -10,7 +10,7 @@ use crate::fsutil::{self, Ctl, human};
 use crate::i18n::tr;
 use crate::identity::{self, App};
 use crate::item::Item;
-use crate::journal::{Mode, Step};
+use crate::journal::Mode;
 use crate::uninstall::{self, Left, Outcome, Plan};
 use objc2::rc::Retained;
 use objc2::{MainThreadOnly, msg_send};
@@ -516,13 +516,14 @@ impl Pane {
                 .iter()
                 .enumerate()
                 .map(|(k, r)| Row {
-                    sub: r.note.as_ref().map_or_else(
-                        || fsutil::sentence(&r.why),
-                        |t| two(&fsutil::sentence(&r.why), t),
-                    ),
+                    sub: match (&r.blocked, &r.note) {
+                        (Some(b), _) => two(&fsutil::sentence(&r.why), &format!("Stays: {b}")),
+                        (_, Some(t)) => two(&fsutil::sentence(&r.why), t),
+                        _ => fsutil::sentence(&r.why),
+                    },
                     words: true,
                     icon: Icon::Symbol(
-                        if matches!(r.step, Step::Keychain { .. }) {
+                        if r.is_keychain() {
                             "key"
                         } else {
                             "list.bullet.rectangle"
@@ -622,8 +623,13 @@ impl Pane {
             ),
         );
         let mut t: Vec<String> = Vec::new();
+        for p in plans.iter().filter(|p| p.stays()) {
+            let name = &p.identity.app.name;
+            t.push(format!("{name} stays, so nothing of it is removed"));
+        }
         let run: Vec<&str> = plans
             .iter()
+            .filter(|p| !p.stays())
             .flat_map(|p| p.running.iter().map(String::as_str))
             .collect();
         if !run.is_empty() {
@@ -671,19 +677,16 @@ impl Pane {
             && let Some(p) = n.parse::<usize>().ok().and_then(|n| plans.get_mut(n))
         {
             if k == "files" {
-                p.items
-                    .iter_mut()
-                    .filter(|i| !i.document && i.blocked.is_none())
-                    .for_each(|i| i.selected = on);
+                p.items.iter_mut().for_each(|i| i.select_with_all(on));
             } else if k == "regs" {
                 // Keychain items hold secrets and cannot come back, so each is chosen by hand.
                 p.regs
                     .iter_mut()
-                    .filter(|r| !on || !matches!(r.step, Step::Keychain { .. }))
-                    .for_each(|r| r.selected = on);
+                    .filter(|r| !on || !r.is_keychain())
+                    .for_each(|r| r.selected = on && r.blocked.is_none());
             } else if let Some(x) = k.strip_prefix('r').and_then(|x| x.parse::<usize>().ok()) {
                 if let Some(r) = p.regs.get_mut(x) {
-                    r.selected = on;
+                    r.selected = on && r.blocked.is_none();
                 }
             } else if let Some(x) = k.strip_prefix('i')
                 && let Some(i) = p.items.iter_mut().find(|i| i.path.to_string_lossy() == x)
@@ -696,10 +699,38 @@ impl Pane {
     }
 
     fn go(&self, mode: Mode) {
+        let mut plans = self.plans.borrow().clone();
+        if !plans.iter().any(Plan::stays) || plans.iter().all(Plan::stays) {
+            return self.confirm(plans, mode);
+        }
         let Some(me) = self.me.borrow().upgrade() else {
             return;
         };
-        let plans = self.plans.borrow().clone();
+        let ctl = Ctl::default();
+        self.screen.work("Checking what the apps share", &ctl);
+        let (e, n, c) = (env(), self.serial.get(), ctl.clone());
+        spawn(
+            move || {
+                uninstall::hold_back(&e, &mut plans, &c);
+                plans
+            },
+            move |plans| {
+                if me.serial.get() != n {
+                    return;
+                }
+                me.screen.ready();
+                if !ctl.stopped() {
+                    me.confirm(plans, mode);
+                }
+            },
+        );
+    }
+
+    fn confirm(&self, plans: Vec<Plan>, mode: Mode) {
+        let Some(me) = self.me.borrow().upgrade() else {
+            return;
+        };
+        let going = || plans.iter().filter(|p| !p.stays());
         let (n, bytes) = plans
             .iter()
             .map(Plan::total)
@@ -707,14 +738,12 @@ impl Pane {
         if n == 0 {
             return;
         }
-        let names = plans
-            .iter()
+        let names = going()
             .map(|p| p.identity.app.name.clone())
             .collect::<Vec<_>>()
             .join(", ");
         let mut more = String::new();
-        let run: Vec<&str> = plans
-            .iter()
+        let run: Vec<&str> = going()
             .flat_map(|p| p.running.iter().map(String::as_str))
             .collect();
         if !run.is_empty() {
@@ -723,25 +752,23 @@ impl Pane {
                 run.join(", ")
             );
         }
-        let docs: usize = plans.iter().map(Plan::selected_documents).sum();
+        let docs: usize = going().map(Plan::selected_documents).sum();
         if docs > 0 {
             more += &format!(
                 "\n\nYour selection includes {} of your own documents.",
                 fsutil::count(docs, "folder")
             );
         }
-        let lost = plans
-            .iter()
+        let lost = going()
             .flat_map(|p| &p.regs)
             .filter(|r| r.selected && !r.step.undoable())
             .count();
         if lost > 0 && mode == Mode::Recoverable {
             more += "\n\nPrivacy permissions and keychain items cannot be put back.";
         }
-        let keys = plans
-            .iter()
+        let keys = going()
             .flat_map(|p| &p.regs)
-            .filter(|r| !r.selected && matches!(r.step, Step::Keychain { .. }))
+            .filter(|r| !r.selected && r.is_keychain())
             .count();
         if keys > 0 {
             more += &format!(
@@ -848,6 +875,11 @@ impl Pane {
             fsutil::count(r.done, "item"),
             human(r.bytes)
         );
+        let open = |l: &Left| l.is_open();
+        let text = with_advice(
+            &text,
+            o.residue.iter().any(|(_, r)| r.left.iter().any(open)),
+        );
         let mut rows = Vec::new();
         for (n, (app, r)) in o.residue.iter().enumerate() {
             let mut add = |k: &str, sym: &str, l: &[Left]| {
@@ -855,6 +887,8 @@ impl Pane {
                     sub: two(l.why.trim_end_matches('.'), &l.action),
                     words: o.residue.len() == 1,
                     icon: Icon::Warn(sym.into()),
+                    path: l.path.clone(),
+                    reveal: l.is_open(),
                     ..Row::new(
                         format!("{n}/{k}{x}"),
                         if o.residue.len() > 1 {
@@ -902,6 +936,22 @@ impl Pane {
             list,
         });
     }
+}
+
+/// What to do when something is left that only the user can judge.
+fn with_advice(text: &str, open: bool) -> String {
+    let mut t = tr(text);
+    if open {
+        for s in [
+            tr("Owl was not sure about everything, so some of it is still there."),
+            tr(
+                "Look at each one with the folder button, and delete it yourself only when you are sure.",
+            ),
+        ] {
+            t = format!("{t} {s}");
+        }
+    }
+    t
 }
 
 /// Two sentences in a row, each translated on its own.

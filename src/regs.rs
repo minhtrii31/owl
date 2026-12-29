@@ -28,6 +28,14 @@ pub const PROFILES: &[&str] = &[
     ".config/fish/config.fish",
 ];
 
+/// Something on the disk that is listed for the app, for finding lines that refer to it.
+#[derive(Clone, Debug)]
+pub struct Known {
+    pub path: PathBuf,
+    /// Is it the app's, or may it be another's?
+    pub sure: bool,
+}
+
 /// A registration, shown and selected like an item.
 #[derive(Clone, Debug, Serialize)]
 pub struct Reg {
@@ -38,9 +46,18 @@ pub struct Reg {
     pub selected: bool,
     /// Said next to it, for example that it cannot be undone.
     pub note: Option<String>,
+    /// Why it has to stay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
     /// Extra identity data (such as a Keychain persistent ref) kept out of `Step`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub meta: Option<serde_json::Value>,
+}
+
+impl Reg {
+    pub fn is_keychain(&self) -> bool {
+        matches!(self.step, Step::Keychain { .. })
+    }
 }
 
 /// Something only macOS or the user can remove, with what to do about it.
@@ -156,7 +173,7 @@ fn matching(
 
 // ---- finding ----
 
-pub fn find(env: &Env, id: &Identity, others: &[Other], folders: &[PathBuf]) -> Vec<Reg> {
+pub fn find(env: &Env, id: &Identity, others: &[Other], places: &[Known]) -> Vec<Reg> {
     let mut v = Vec::new();
     let app = &id.app.path;
     let taken = |b: &str| others.iter().any(|o| o.ids.iter().any(|i| i == b));
@@ -168,6 +185,7 @@ pub fn find(env: &Env, id: &Identity, others: &[Other], folders: &[PathBuf]) -> 
         selected: true,
         note: None,
         meta: None,
+        blocked: None,
     };
 
     if env.live {
@@ -251,72 +269,97 @@ pub fn find(env: &Env, id: &Identity, others: &[Other], folders: &[PathBuf]) -> 
         ));
     }
     if env.live {
-        for k in keychain::list() {
-            let s = k.service.to_lowercase();
-            let exact = id.ids.iter().any(|i| {
-                s == *i
-                    || s.strip_prefix(i.as_str())
-                        .is_some_and(|r| r.starts_with(['.', ' ', '-']))
-            });
-            let electron = id.names.iter().any(|n| s == format!("{n} safe storage"));
-            if (exact || electron) && !taken(&s) && !crate::safety::is_apple(&s) {
-                let meta = k.persistent_ref.as_deref().map(|bytes| {
-                    serde_json::json!({
-                        "persistent_ref": keychain::hex_encode(bytes),
-                        "port": k.port,
-                        "protocol": k.protocol,
-                        "path": k.path,
-                    })
-                });
-                let detail = if k.internet {
-                    let mut parts = Vec::new();
-                    if let Some(p) = k.port {
-                        parts.push(format!("port {p}"));
-                    }
-                    if !k.protocol.is_empty() {
-                        parts.push(k.protocol.clone());
-                    }
-                    if !k.path.is_empty() {
-                        parts.push(k.path.clone());
-                    }
-                    if parts.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" ({})", parts.join(", "))
-                    }
-                } else {
-                    String::new()
-                };
-                v.push(Reg {
-                    title: format!("Keychain item \"{}\"{detail}", k.service),
-                    why: if exact {
-                        "named after its bundle id"
-                    } else {
-                        "named after the app"
-                    }
-                    .into(),
-                    step: Step::Keychain {
-                        service: k.service,
-                        account: k.account,
-                        internet: k.internet,
-                    },
-                    certainty: if exact {
-                        Certainty::Certain
-                    } else {
-                        Certainty::Likely
-                    },
-                    selected: false,
-                    meta,
-                    note: Some(
-                        "May hold a password or license. Cannot be undone, so choose it yourself"
-                            .into(),
-                    ),
-                });
-            }
-        }
+        v.extend(
+            keychain::list()
+                .into_iter()
+                .filter_map(|k| keychain_item(k, id, others)),
+        );
     }
-    v.extend(shell_lines(env, id, folders));
+    v.extend(shell_lines(env, id, others, places));
     v
+}
+
+/// The entry for a keychain item that belongs to the app. Never selected.
+pub(crate) fn keychain_item(k: keychain::KeyItem, id: &Identity, others: &[Other]) -> Option<Reg> {
+    let s = k.service.to_lowercase();
+    let exact = id.ids.iter().any(|i| {
+        s == *i
+            || s.strip_prefix(i.as_str())
+                .is_some_and(|r| r.starts_with(['.', ' ', '-']))
+    });
+    let electron = id.names.iter().any(|n| s == format!("{n} safe storage"));
+    let account = !exact && !electron && account_of(&k.account, id, others);
+    let taken = others.iter().any(|o| o.ids.contains(&s));
+    if !(exact || electron || account) || taken || crate::safety::is_apple(&s) {
+        return None;
+    }
+    let meta = k.persistent_ref.as_deref().map(|bytes| {
+        serde_json::json!({
+            "persistent_ref": keychain::hex_encode(bytes),
+            "port": k.port,
+            "protocol": k.protocol,
+            "path": k.path,
+        })
+    });
+    let detail = if k.internet {
+        let mut parts = Vec::new();
+        if let Some(p) = k.port {
+            parts.push(format!("port {p}"));
+        }
+        if !k.protocol.is_empty() {
+            parts.push(k.protocol.clone());
+        }
+        if !k.path.is_empty() {
+            parts.push(k.path.clone());
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", parts.join(", "))
+        }
+    } else {
+        String::new()
+    };
+    Some(Reg {
+        title: format!("Keychain item \"{}\"{detail}", k.service),
+        why: if exact {
+            "named after its bundle id"
+        } else if electron {
+            "named after the app"
+        } else {
+            "its account is named after the app"
+        }
+        .into(),
+        step: Step::Keychain {
+            service: k.service,
+            account: k.account,
+            internet: k.internet,
+        },
+        certainty: if exact {
+            Certainty::Certain
+        } else if electron {
+            Certainty::Likely
+        } else {
+            Certainty::Possible
+        },
+        selected: false,
+        meta,
+        blocked: None,
+        note: Some(
+            "May hold a password or license. Cannot be undone, so choose it yourself".into(),
+        ),
+    })
+}
+
+/// Does the account of a keychain item start with this app's name, and with no other app's?
+pub(crate) fn account_of(account: &str, id: &Identity, others: &[Other]) -> bool {
+    let a = account.to_lowercase();
+    let starts = |n: &String| {
+        n.len() >= 5
+            && a.strip_prefix(n.as_str())
+                .is_some_and(|r| r.starts_with(['-', '_', '.', ' ']))
+    };
+    id.names.iter().any(starts) && !others.iter().any(|o| o.names.iter().any(starts))
 }
 
 fn file_url(u: &str) -> PathBuf {
@@ -385,6 +428,7 @@ fn privacy_regs(id: &Identity, others: &[Other], grants: Option<&Grants>) -> Vec
             selected: true,
             note: Some(privacy_note(grants, !mine.is_empty())),
             meta: None,
+            blocked: None,
         });
     }
     v
@@ -603,23 +647,194 @@ fn contains_path_boundary(line: &str, mark: &str) -> bool {
     false
 }
 
-fn shell_lines(env: &Env, id: &Identity, folders: &[PathBuf]) -> Vec<Reg> {
-    let mut out = Vec::new();
-    // Text that proves a line is about this app: its bundle path or one of its own hidden folders.
-    let mut marks = vec![env.pretty(&id.app.path), id.app.path.display().to_string()];
-    for f in folders
-        .iter()
-        .filter(|f| f.parent() == Some(env.home.as_path()) && name(f).starts_with('.'))
-    {
-        let n = name(f);
-        marks.extend([
-            format!("~/{n}/"),
-            format!("$HOME/{n}/"),
-            format!("${{HOME}}/{n}/"),
-            format!("{}/", f.display()),
-        ]);
-        marks.extend([format!("$HOME/{n}\""), format!("~/{n}\"")]);
+/// What else than these paths of the app a line of a shell profile needs: the rest of the line,
+/// with `~` and `$HOME` written out, and the paths in it.
+fn other_paths(env: &Env, line: &str, own: &[&Path]) -> (String, Vec<String>) {
+    let home = env.home.display().to_string();
+    let mut l = line.replace("\\ ", " ");
+    for h in ["${HOME}", "$HOME"] {
+        l = l.replace(h, &home);
     }
+    l = l.replace("~/", &format!("{home}/"));
+    for o in own {
+        let o = o.display().to_string();
+        let parts: Vec<&str> = l.split(o.as_str()).collect();
+        let mut new = String::from(parts[0]);
+        for p in &parts[1..] {
+            // `/a/b` is not in `/a/bc`.
+            let whole = !p.starts_with(|c: char| c.is_alphanumeric() || "-_.".contains(c));
+            new += if whole { "\0" } else { &o };
+            new += p;
+        }
+        l = new;
+    }
+    let paths = (l.split(|c: char| c.is_whitespace() || "=:\"'`(),;|&<>".contains(c)))
+        .filter(|t| {
+            t.starts_with('/') && t.len() > 1 && !t.starts_with("/dev/")
+                || t.starts_with('$') && t.contains('/')
+        })
+        .map(str::to_owned)
+        .collect();
+    (l, paths)
+}
+
+/// The installed app that the rest of a line leads to: its bundle, or a hidden folder with its name.
+fn used_by<'a>(
+    env: &Env,
+    (rest, paths): &(String, Vec<String>),
+    others: &'a [Other],
+) -> Option<&'a Other> {
+    let hidden = |p: &String| {
+        let inside = Path::new(p).strip_prefix(&env.home).ok()?;
+        let n = inside.components().next()?.as_os_str().to_string_lossy();
+        n.starts_with('.').then(|| n.into_owned())
+    };
+    others.iter().find(|o| {
+        contains_path_boundary(rest, &o.path.display().to_string())
+            || (paths.iter().filter_map(hidden)).any(|n| crate::find::claims(&n, o))
+    })
+}
+
+/// What a line of a shell profile is to the shell.
+#[derive(Default)]
+struct Line {
+    /// Only a part of a command, such as a line between `if` and `fi`. Without it the shell may
+    /// not understand the rest.
+    part: bool,
+    commands: Vec<String>,
+}
+
+/// Follows blocks, brackets, quotes and operators through a shell profile. In doubt a line counts
+/// as a part.
+fn read_profile(all: &[&str], fish: bool) -> Vec<Line> {
+    let (mut blocks, mut brackets) = (0usize, 0usize);
+    let (mut quote, mut goes_on) = (None::<char>, false);
+    let mut here: Option<String> = None;
+    let mut out = Vec::new();
+    for l in all {
+        if let Some(end) = &here {
+            if l.trim() == end {
+                here = None;
+            }
+            out.push(Line {
+                part: true,
+                ..Line::default()
+            });
+            continue;
+        }
+        let before = blocks + brackets > 0 || quote.is_some() || goes_on;
+        let (mut commands, mut cur) = (Vec::new(), String::new());
+        let mut operator = false;
+        goes_on = false;
+        let mut it = l.chars().peekable();
+        while let Some(c) = it.next() {
+            if let Some(q) = quote {
+                cur.push(c);
+                if c == '\\' && q != '\'' {
+                    cur.extend(it.next());
+                } else if c == q {
+                    quote = None;
+                }
+                continue;
+            }
+            match c {
+                '\\' => match it.next() {
+                    Some(n) => cur.extend([c, n]),
+                    None => goes_on = true,
+                },
+                '"' | '\'' | '`' => {
+                    quote = Some(c);
+                    cur.push(c);
+                }
+                '#' if cur.is_empty() || cur.ends_with(char::is_whitespace) => break,
+                // `2>&1` and `&>file` are no operators between commands.
+                '&' if cur.ends_with(['>', '<']) || it.peek() == Some(&'>') => cur.push(c),
+                ';' | '&' | '|' => {
+                    let twice = it.next_if_eq(&c).is_some();
+                    operator = c == '|' || c == '&' && twice;
+                    commands.push(std::mem::take(&mut cur));
+                }
+                _ => {
+                    match c {
+                        '(' | '{' => brackets += 1,
+                        ')' | '}' => brackets = brackets.saturating_sub(1),
+                        _ => {}
+                    }
+                    cur.push(c);
+                }
+            }
+        }
+        goes_on |= operator && cur.trim().is_empty();
+        commands.push(cur);
+        commands.retain(|c| !c.trim().is_empty());
+        for c in &commands {
+            let mut last = "";
+            for w in c.split_whitespace() {
+                match w {
+                    "else" | "then" | "do" | "{" | "!" | "and" | "or" => {}
+                    "if" if fish && last == "else" => {}
+                    "case" if fish => {}
+                    "if" | "case" | "for" | "while" | "until" | "select" => blocks += 1,
+                    "switch" | "function" | "begin" if fish => blocks += 1,
+                    "fi" | "esac" | "done" => blocks = blocks.saturating_sub(1),
+                    "end" if fish => blocks = blocks.saturating_sub(1),
+                    _ => break,
+                }
+                last = w;
+            }
+        }
+        // What follows `<<END` up to that word is text for the command.
+        if let Some((_, w)) = l.split_once("<<").filter(|(_, w)| !w.starts_with('<')) {
+            let w = w.trim_start_matches('-').trim_start();
+            let w = w.split([' ', ';', '|', '&', '>']).next().unwrap_or(w);
+            let w = w.trim_matches(['"', '\'', '\\']);
+            here = w
+                .starts_with(|c: char| c.is_alphabetic() || c == '_')
+                .then(|| w.to_owned());
+        }
+        let after = blocks + brackets > 0 || quote.is_some() || goes_on || here.is_some();
+        out.push(Line {
+            part: before || after,
+            commands,
+        });
+    }
+    out
+}
+
+/// Ends a block, or does nothing without the rest of its line.
+fn idle(command: &str) -> bool {
+    let c = command.trim();
+    ["fi", "done", "esac", "end", "true", ":", "export PATH"].contains(&c)
+}
+
+/// Lines of shell profiles that are about the app. A line that is about something else as well,
+/// only a part of a command, or about a file that may be another's, stands alone, so that it is
+/// never taken along with the rest.
+fn shell_lines(env: &Env, id: &Identity, others: &[Other], places: &[Known]) -> Vec<Reg> {
+    let app = Known {
+        path: id.app.path.clone(),
+        sure: true,
+    };
+    let own: Vec<&Known> = std::iter::once(&app).chain(places).collect();
+    let paths: Vec<&Path> = own.iter().map(|k| k.path.as_path()).collect();
+    // Text that proves a line is about this app: its bundle, or one of its own files or folders.
+    let marks: Vec<(String, bool)> = own
+        .iter()
+        .flat_map(|k| {
+            let mut v = vec![k.path.display().to_string()];
+            if let Ok(r) = k.path.strip_prefix(&env.home) {
+                let r = r.display();
+                v.extend([
+                    format!("~/{r}"),
+                    format!("$HOME/{r}"),
+                    format!("${{HOME}}/{r}"),
+                ]);
+            }
+            v.into_iter().map(|m| (m, k.sure))
+        })
+        .filter(|(m, _)| m.len() > 4)
+        .collect();
+    let mut out = Vec::new();
     for f in PROFILES {
         let p = env.h(f);
         // Dotfiles kept in a repository are links; editing them would change that repository.
@@ -630,66 +845,98 @@ fn shell_lines(env: &Env, id: &Identity, folders: &[PathBuf]) -> Vec<Reg> {
             continue;
         };
         let all: Vec<&str> = t.split('\n').collect();
+        // The best sign in the text: is it sure?
         let hit = |l: &str| {
-            marks
-                .iter()
-                .any(|m| m.len() > 4 && contains_path_boundary(l, m.as_str()))
+            let l = l.replace("\\ ", " ");
+            (marks.iter())
+                .filter(|(m, _)| contains_path_boundary(&l, m))
+                .map(|(_, sure)| *sure)
+                .max()
         };
-        let mut lines = Vec::new();
+        let reg = |lines: Vec<(usize, String)>, certainty, why: &str, note: &str, blocked| Reg {
+            title: match lines.as_slice() {
+                [(n, _)] => format!("Line {} in {}", n + 1, env.pretty(&p)),
+                v => format!("{} in {}", fsutil::count(v.len(), "line"), env.pretty(&p)),
+            },
+            why: why.replace(
+                "{}",
+                &(lines.iter().map(|l| l.1.trim()))
+                    .collect::<Vec<_>>()
+                    .join("  ·  "),
+            ),
+            step: Step::Lines {
+                file: p.clone(),
+                lines,
+            },
+            certainty,
+            selected: false,
+            note: Some(note.into()),
+            meta: None,
+            blocked,
+        };
+        let shell = read_profile(&all, f.ends_with(".fish"));
+        let mut lines: Vec<(usize, String)> = Vec::new();
         for (i, l) in all.iter().enumerate() {
-            if hit(l) {
-                // The comment an installer puts above its own line goes too.
-                if i > 0
-                    && all[i - 1].trim_start().starts_with('#')
-                    && id
-                        .names
-                        .iter()
-                        .any(|n| all[i - 1].to_lowercase().contains(n.as_str()))
-                    && lines
-                        .last()
-                        .is_none_or(|(k, _): &(usize, String)| *k != i - 1)
-                {
-                    lines.push((i - 1, all[i - 1].to_owned()));
-                }
-                lines.push((i, (*l).to_owned()));
+            let Some(sure) = hit(l) else { continue };
+            let rest = other_paths(env, l, &paths);
+            let more = !rest.1.is_empty()
+                || (shell[i].commands.iter()).any(|c| hit(c).is_none() && !idle(c));
+            let shared = more && !l.trim_start().starts_with('#');
+            let alone = if shared {
+                Some((
+                    "refers to the app and to something else: {}",
+                    "Without this line, the rest of it is gone too",
+                ))
+            } else if shell[i].part {
+                Some((
+                    "refers to the app inside a longer command: {}",
+                    "Without this line, the rest of the command may fail",
+                ))
+            } else if !sure {
+                Some((
+                    "refers to something that may be the app's: {}",
+                    "Check the lines before choosing this",
+                ))
+            } else {
+                None
+            };
+            if let Some((why, note)) = alone {
+                let user = used_by(env, &rest, others).filter(|_| shared);
+                let used = user.map(|o| format!("{} uses it too", o.name));
+                let line = vec![(i, (*l).to_owned())];
+                out.push(reg(line, Certainty::Possible, why, note, used));
+                continue;
             }
+            // The comment an installer puts above its own line goes too.
+            if i > 0
+                && all[i - 1].trim_start().starts_with('#')
+                && (id.names.iter()).any(|n| all[i - 1].to_lowercase().contains(n.as_str()))
+                && lines.last().is_none_or(|(k, _)| *k != i - 1)
+            {
+                lines.push((i - 1, all[i - 1].to_owned()));
+            }
+            lines.push((i, (*l).to_owned()));
         }
         if !lines.is_empty() {
-            let simple = lines.iter().all(|(_, l)| {
-                let l = l.trim();
-                l.starts_with('#')
-                    || l.starts_with("export PATH=")
-                    || l.starts_with("source ")
-                    || l.starts_with(". ")
-                    || l.starts_with("[ -")
-                    || l.starts_with("[[ -")
-                    || l.starts_with("alias ")
-                    || l.starts_with("path+=")
-                    || l.starts_with("fish_add_path")
-            });
-            out.push(Reg {
-                title: format!(
-                    "{} in {}",
-                    fsutil::count(lines.len(), "line"),
-                    env.pretty(&p)
-                ),
-                why: format!(
-                    "refers to the app: {}",
-                    lines
-                        .last()
-                        .map(|l| l.1.trim().to_owned())
-                        .unwrap_or_default()
-                ),
-                step: Step::Lines { file: p, lines },
-                certainty: if simple {
-                    Certainty::Likely
-                } else {
-                    Certainty::Possible
-                },
-                selected: false,
-                note: Some("Check the lines before choosing this".into()),
-                meta: None,
-            });
+            const KNOWN: &[&str] = &[
+                "#",
+                "export PATH=",
+                "source ",
+                ". ",
+                "[ -",
+                "[[ -",
+                "alias ",
+                "path+=",
+                "fish_add_path",
+            ];
+            let simple = (lines.iter()).all(|(_, l)| KNOWN.iter().any(|k| l.trim().starts_with(k)));
+            let certainty = if simple {
+                Certainty::Likely
+            } else {
+                Certainty::Possible
+            };
+            let note = "Check the lines before choosing this";
+            out.push(reg(lines, certainty, "refers to the app: {}", note, None));
         }
     }
     out
@@ -735,6 +982,8 @@ pub fn notifications(env: &Env, id: &Identity) -> Option<bool> {
     seen.then_some(false)
 }
 
+pub const LOGIN_ITEMS: &str =
+    "Open System Settings > General > Login Items & Extensions and remove it";
 pub const NOTIFICATIONS: &str =
     "Open System Settings > Notifications, Control-click the app and choose Reset Notifications";
 
@@ -769,7 +1018,7 @@ pub fn manual(env: &Env, id: &Identity) -> Vec<Manual> {
                     action: if waiting {
                         "Restart your Mac"
                     } else {
-                        "Open System Settings > General > Login Items & Extensions and remove it"
+                        LOGIN_ITEMS
                     }
                     .into(),
                 });
@@ -1232,8 +1481,9 @@ fn refresh(env: &Env, domain: &str) {
     }
 }
 
-/// Replaces a shell profile atomically without following links, preserving mode and refusing
-/// modified or replaced files when `expected` metadata is provided.
+/// Replaces a shell profile atomically without following links, preserving mode. When `expected`
+/// is given, the text must be what it was after the removal. The file itself is a new one after
+/// every edit, so it is not compared.
 fn edit_checked(
     env: &Env,
     locked_env: Option<&Env>,
@@ -1288,12 +1538,9 @@ fn edit_checked(
     let mut t = String::new();
     h.read_to_string(&mut t).map_err(|e| e.to_string())?;
     if let Some(exp) = expected {
-        let want_id: Option<crate::fsutil::FileId> = exp
-            .get("id")
-            .and_then(|v| serde_json::from_value(v.clone()).ok());
         let want_sha = exp.get("after_sha256").and_then(|v| v.as_str());
         let cur_sha = crate::hash::hex(&crate::hash::sha256(t.as_bytes()));
-        if want_id.is_some_and(|w| w != file_id) || want_sha.is_some_and(|w| w != cur_sha) {
+        if want_sha.is_some_and(|w| w != cur_sha) {
             return Err("the profile changed or was replaced since the removal".into());
         }
     }
@@ -1375,10 +1622,7 @@ fn edit_checked(
     // SAFETY: fsync on our owned parent directory descriptor.
     let _ = unsafe { libc::fsync(dir_fd.as_raw_fd()) };
     copy.remove().map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({
-        "id": file_id,
-        "after_sha256": after_sha,
-    }))
+    Ok(serde_json::json!({ "after_sha256": after_sha }))
 }
 
 #[cfg(test)]

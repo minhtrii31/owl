@@ -20,6 +20,9 @@ pub struct Plan {
     pub identity: Identity,
     pub items: Vec<Item>,
     pub regs: Vec<Reg>,
+    /// The places the search for `regs` went by. A later search has to use the same ones.
+    #[serde(skip)]
+    places: Vec<regs::Known>,
     pub manual: Vec<Manual>,
     /// Places macOS did not let Owl search.
     pub unread: Vec<PathBuf>,
@@ -31,7 +34,21 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// The app itself is not going to be removed, and nothing of an app goes without it.
+    pub fn stays(&self) -> bool {
+        let app = &self.identity.app.path;
+        !self.reset
+            && fsutil::exists(app)
+            && !self.items.iter().any(|i| i.path == *app && i.active())
+    }
+    pub fn select_nothing(&mut self) {
+        self.items.iter_mut().for_each(|i| i.selected = false);
+        self.regs.iter_mut().for_each(|r| r.selected = false);
+    }
     pub fn total(&self) -> (usize, u64) {
+        if self.stays() {
+            return (0, 0);
+        }
         let (n, s) = crate::item::total(&self.items);
         (n + self.regs.iter().filter(|r| r.selected).count(), s)
     }
@@ -66,9 +83,12 @@ pub fn plan(env: &Env, app: &Path, ctl: &Ctl) -> Result<Plan, String> {
 
 /// Plans for several apps leaving together, so they do not count as each other's siblings.
 pub fn plan_many(env: &Env, apps: &[PathBuf], ctl: &Ctl) -> Result<Vec<Plan>, String> {
-    let mut ids = Vec::new();
+    let mut ids: Vec<Identity> = Vec::new();
     for a in apps {
         let a = identity::bundle_path(a)?;
+        if ids.iter().any(|i| i.app.path == a) {
+            continue;
+        }
         ctl.say(format!("Reading {}", fsutil::name(&a)));
         let id = Identity::of(env, &a)
             .ok_or_else(|| format!("{} is not a complete app", env.pretty(&a)))?;
@@ -77,12 +97,47 @@ pub fn plan_many(env: &Env, apps: &[PathBuf], ctl: &Ctl) -> Result<Vec<Plan>, St
         }
         ids.push(id);
     }
-    let leaving: Vec<PathBuf> = ids.iter().map(|i| i.app.path.clone()).collect();
-    let (others, unread_apps) = identity::others_checked(env, &leaving);
-    let mut plans: Vec<Plan> = ids
-        .into_iter()
-        .map(|id| plan_one(env, id, &others, &unread_apps, ctl))
-        .collect();
+    let mut leaving: Vec<PathBuf> = ids.iter().map(|i| i.app.path.clone()).collect();
+    let (mut plans, others, unread_apps) = loop {
+        let (others, unread_apps) = identity::others_checked(env, &leaving);
+        let with: Vec<Identity> = (ids.iter())
+            .filter(|i| leaving.contains(&i.app.path))
+            .cloned()
+            .collect();
+        let mut plans: Vec<Plan> = ids
+            .iter()
+            .map(|id| {
+                let mut others = others.clone();
+                others.retain(|o| o.path != id.app.path);
+                plan_one(env, id.clone(), &others, (&unread_apps, &with), ctl)
+            })
+            .collect();
+        for p in plans.iter_mut().filter(|p| p.stays()) {
+            p.select_nothing();
+        }
+        // An app that may not be removed needs its data, so the others are looked at again.
+        let before = leaving.len();
+        leaving.retain(|a| !plans.iter().any(|p| p.stays() && p.identity.app.path == *a));
+        if leaving.len() == before || plans.len() == 1 || ctl.stopped() {
+            break (plans, others, unread_apps);
+        }
+    };
+    if plans.len() > 1 {
+        let sure: Vec<PathBuf> = plans
+            .iter()
+            .flat_map(|p| &p.items)
+            .filter(|i| i.active() && i.certainty == crate::item::Certainty::Certain)
+            .map(|i| i.path.clone())
+            .collect();
+        let with: Vec<Identity> = (plans.iter().filter(|p| !p.stays()))
+            .map(|p| p.identity.clone())
+            .collect();
+        for p in plans.iter_mut().filter(|p| !p.stays()) {
+            let known = (others.as_slice(), unread_apps.as_slice());
+            find::open_for(env, &p.identity, known, &mut p.items, (&sure, &with), ctl);
+        }
+        hand_over(&mut plans);
+    }
     share_out(&mut plans);
     // Apps leaving together may share a developer's folder; that one is looked at afterwards.
     if let [p] = plans.as_mut_slice()
@@ -94,6 +149,26 @@ pub fn plan_many(env: &Env, apps: &[PathBuf], ctl: &Ctl) -> Result<Vec<Plan>, St
         Err("cancelled".into())
     } else {
         Ok(plans)
+    }
+}
+
+/// What has the bundle id of another app that leaves goes with that app, wherever it was found.
+fn hand_over(plans: &mut [Plan]) {
+    use crate::item::Certainty::Certain;
+    let is = |i: &Item, id: &Identity| {
+        let v = find::judge(&fsutil::name(&i.path), id, &[]);
+        matches!(v, Some(find::Verdict::Mine(Certain, _)))
+    };
+    for n in 0..plans.len() {
+        for i in std::mem::take(&mut plans[n].items) {
+            let owner = (0..plans.len())
+                .find(|m| i.active() && !plans[*m].stays() && is(&i, &plans[*m].identity))
+                .filter(|_| !is(&i, &plans[n].identity))
+                .unwrap_or(n);
+            if owner == n || !plans[owner].items.iter().any(|x| x.path == i.path) {
+                plans[owner].items.push(i);
+            }
+        }
     }
 }
 
@@ -124,16 +199,25 @@ pub(crate) fn share_out(plans: &mut [Plan]) {
     }
 }
 
-fn plan_one(env: &Env, id: Identity, others: &[Other], unread_apps: &[PathBuf], ctl: &Ctl) -> Plan {
-    let found = find::search_with_inventory(env, &id, others, unread_apps, ctl);
+fn plan_one(
+    env: &Env,
+    id: Identity,
+    others: &[Other],
+    known: (&[PathBuf], &[Identity]),
+    ctl: &Ctl,
+) -> Plan {
+    let found = find::search_with_inventory(env, &id, others, known, ctl);
     ctl.say("Checking what macOS remembers about the app");
-    let folders: Vec<PathBuf> = found
+    let places: Vec<regs::Known> = found
         .items
         .iter()
-        .filter(|i| i.blocked.is_none())
-        .map(|i| i.path.clone())
+        .filter(|i| i.blocked.is_none() && !i.document)
+        .map(|i| regs::Known {
+            path: i.path.clone(),
+            sure: !i.by_hand,
+        })
         .collect();
-    let regs = regs::find(env, &id, others, &folders);
+    let regs = regs::find(env, &id, others, &places);
     let run = Running::scan(env);
     let running = if run.pids_in(&id.app.path).is_empty() {
         vec![]
@@ -156,6 +240,7 @@ fn plan_one(env: &Env, id: Identity, others: &[Other], unread_apps: &[PathBuf], 
         manual,
         items: found.items,
         regs,
+        places,
         unread: found.unread,
         running,
         vendor,
@@ -212,6 +297,16 @@ pub struct Left {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     /// Closed to every app, so not something the user can change. Listed, but no failure.
     pub root_only: bool,
+    /// Where to look at it in Finder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+}
+
+impl Left {
+    /// May the user decide about it, or does something else need it?
+    pub fn is_open(&self) -> bool {
+        self.path.is_some() && !self.action.starts_with("Leave it")
+    }
 }
 
 /// What a fresh search found after the removal.
@@ -220,6 +315,9 @@ pub struct Residue {
     pub left: Vec<Left>,
     /// What could not be checked at all.
     pub unchecked: Vec<Left>,
+    /// How much more is left that another app of the same removal lists.
+    #[serde(skip)]
+    pub elsewhere: usize,
 }
 
 impl Residue {
@@ -229,6 +327,9 @@ impl Residue {
 
     pub fn verdict(&self, name: &str) -> String {
         match (self.left.len(), self.unchecked.len()) {
+            (0, _) if self.elsewhere > 0 => {
+                format!("What is left of {name} is listed with the other apps.")
+            }
             (0, 0) => format!("Nothing of {name} is left."),
             (0, n) => format!(
                 "Owl found nothing left of {name}, but could not check {}.",
@@ -470,6 +571,243 @@ fn wait_for_settings(env: &Env, id: &Identity, items: &[Item], ctl: &Ctl) -> boo
     true
 }
 
+fn uses(app: &str) -> String {
+    format!("{app} uses it too")
+}
+
+/// What may only go once other apps are gone, although it is listed for an app that leaves.
+struct Needed {
+    apps: Vec<Other>,
+    /// An item, the app that needs it, and why.
+    items: Vec<(PathBuf, usize, String)>,
+    /// The same for what macOS remembers.
+    steps: Vec<(Step, usize, String)>,
+}
+
+impl Needed {
+    /// The first apps are those of the plans, in their order. Then come those that stay. When
+    /// `ctl` was stopped, the answer is not complete.
+    fn find(env: &Env, plans: &[&Plan], others: &[Other], staying: Vec<Other>, ctl: &Ctl) -> Self {
+        let mut apps: Vec<Other> = plans
+            .iter()
+            .map(|p| Identity::light(&p.identity.app.path).unwrap_or_default())
+            .collect();
+        apps.extend(staying);
+        let mut items = Vec::new();
+        let mut steps = Vec::new();
+        for (n, p) in plans.iter().enumerate() {
+            let rivals: Vec<usize> = (0..apps.len())
+                .filter(|m| *m != n && !apps[*m].id.is_empty())
+                .collect();
+            if p.reset || rivals.is_empty() {
+                continue;
+            }
+            ctl.say("Checking what the apps share");
+            let chosen: Vec<Item> = p.items.iter().filter(|i| i.active()).cloned().collect();
+            let there = |more: &[usize]| {
+                let mut v = others.to_vec();
+                v.retain(|o| !apps.iter().any(|a| a.path == o.path));
+                v.extend(more.iter().map(|m| apps[*m].clone()));
+                v
+            };
+            let name = &p.identity.app.name;
+            let free = |more: &[usize]| -> Vec<Step> {
+                let v = regs::find(env, &p.identity, &there(more), &p.places);
+                (v.into_iter().filter(|r| r.blocked.is_none()))
+                    .map(|r| r.step)
+                    .collect()
+            };
+            let (all, none) = (free(&rivals), free(&[]));
+            let lost = |with: &[Step]| -> Vec<Step> {
+                p.regs
+                    .iter()
+                    .filter(|r| r.selected && none.contains(&r.step) && !with.contains(&r.step))
+                    .map(|r| r.step.clone())
+                    .collect()
+            };
+            let needed = lost(&all);
+            if !needed.is_empty() {
+                for m in &rivals {
+                    let why = uses(&apps[*m].name);
+                    steps.extend(lost(&free(&[*m])).into_iter().map(|s| (s, *m, why.clone())));
+                }
+                let why = uses(name);
+                steps.extend(needed.into_iter().map(|s| (s, n, why.clone())));
+            }
+            let with = |more: &[usize]| find::held(env, &p.identity, &there(more), &chosen, ctl);
+            // Only what is held back with all of them there is looked at for each.
+            let mut open = with(&rivals);
+            if open.is_empty() {
+                continue;
+            }
+            // What the search does not list even without them says nothing about them.
+            let alone = with(&[]);
+            open.retain(|(path, _)| !alone.iter().any(|(a, _)| a == path));
+            // The app it is listed for needs it as well, should that one stay after all.
+            items.extend((open.iter()).map(|(path, _)| (path.clone(), n, uses(name))));
+            for m in rivals {
+                let held = with(&[m]);
+                items.extend(
+                    held.into_iter()
+                        .filter(|(path, _)| open.iter().any(|(o, _)| o == path))
+                        .map(|(path, why)| (path, m, why)),
+                );
+            }
+        }
+        Self { apps, items, steps }
+    }
+
+    /// The last app other than `n` that is still there and needs this, and why.
+    fn by<T: PartialEq>(
+        &self,
+        what: &T,
+        list: &[(T, usize, String)],
+        n: usize,
+    ) -> Option<(usize, String)> {
+        list.iter()
+            .filter(|(x, m, _)| x == what && *m != n && fsutil::exists(&self.apps[*m].path))
+            .max_by_key(|(_, m, _)| *m)
+            .map(|(_, m, why)| (*m, why.clone()))
+    }
+}
+
+/// Which lines this removal already took out of shell profiles, by the places they had in the scan.
+#[derive(Default)]
+struct Profiles(std::collections::HashMap<PathBuf, Vec<usize>>);
+
+impl Profiles {
+    /// Where these lines are now, without those that are gone.
+    fn moved(&self, file: &Path, lines: Vec<(usize, String)>) -> Vec<(usize, String)> {
+        let Some(gone) = self.0.get(file) else {
+            return lines;
+        };
+        lines
+            .into_iter()
+            .filter(|(n, _)| !gone.contains(n))
+            .map(|(n, l)| (n - gone.iter().filter(|g| **g < n).count(), l))
+            .collect()
+    }
+
+    /// Remembers what an uninstall took out.
+    fn learn(&mut self, regs: &[Reg], failed: &[crate::ops::Failure], env: &Env) {
+        for r in regs {
+            if let Step::Lines { file, lines } = &r.step
+                && !failed.iter().any(|f| f.what == r.step.describe(env))
+            {
+                let gone = self.0.entry(file.clone()).or_default();
+                let new: Vec<usize> = (lines.iter().map(|l| l.0))
+                    .filter(|n| !gone.contains(n))
+                    .collect();
+                gone.extend(new);
+            }
+        }
+    }
+}
+
+/// Lines of one file go in one edit: each names the places its lines had before.
+fn one_edit_each(regs: &mut Vec<Reg>) {
+    let mut done: Vec<Reg> = Vec::new();
+    for r in regs.drain(..) {
+        if let Step::Lines { file, lines } = &r.step
+            && let Some(Step::Lines { lines: all, .. }) = (done.iter_mut().map(|d| &mut d.step))
+                .find(|s| matches!(s, Step::Lines { file: f, .. } if f == file))
+        {
+            all.extend(lines.iter().cloned());
+            all.sort_by_key(|(n, _)| *n);
+            all.dedup();
+        } else {
+            done.push(r);
+        }
+    }
+    *regs = done;
+}
+
+/// The installed apps, of which `staying` are known to stay although a plan lists them.
+fn installed(env: &Env, leaving: &[&Plan], staying: &[Other]) -> Vec<Other> {
+    let leaving: Vec<PathBuf> = (leaving.iter())
+        .map(|p| p.identity.app.path.clone())
+        .collect();
+    let mut others = identity::others(env, &leaving);
+    others.retain(|o| !staying.iter().any(|s| s.path == o.path));
+    others.extend(staying.iter().cloned());
+    others
+}
+
+/// Marks what the apps that go share with those that stay after all. `run` keeps it anyway;
+/// this lets the numbers and the list say so before.
+pub fn hold_back(env: &Env, plans: &mut [Plan], ctl: &Ctl) {
+    let (stay, go): (Vec<&Plan>, Vec<&Plan>) = plans.iter().partition(|p| p.stays());
+    if stay.is_empty() || go.is_empty() {
+        return;
+    }
+    let staying: Vec<Other> = (stay.iter())
+        .filter_map(|p| Identity::light(&p.identity.app.path))
+        .collect();
+    let others = installed(env, &go, &staying);
+    let first = go.len();
+    let needed = Needed::find(env, &go, &others, staying, ctl);
+    for p in plans.iter_mut().filter(|p| !p.stays()) {
+        for i in p.items.iter_mut().filter(|i| i.active()) {
+            let mut held = needed.items.iter().filter(|(_, m, _)| *m >= first);
+            if let Some((_, _, why)) = held.find(|(path, _, _)| *path == i.path) {
+                i.blocked = Some(why.clone());
+                i.selected = false;
+            }
+        }
+        for r in p.regs.iter_mut().filter(|r| r.selected) {
+            let mut held = needed.steps.iter().filter(|(_, m, _)| *m >= first);
+            if let Some((_, _, why)) = held.find(|(step, _, _)| *step == r.step) {
+                r.blocked = Some(why.clone());
+                r.selected = false;
+            }
+        }
+    }
+}
+
+/// Quits the apps and what they started. For each: was anything of it running since the scan?
+/// Only then may its files have changed by themselves. None when it did not quit.
+fn quit_all(
+    env: &Env,
+    plans: &[&Plan],
+    jobs: &[Vec<services::Job>],
+    loaded: &HashMap<String, Option<i32>>,
+    paused: &mut Paused,
+    force: bool,
+    ctl: &Ctl,
+) -> Vec<Option<bool>> {
+    let before = Running::scan(env);
+    let one = |(p, j): (&&Plan, &Vec<services::Job>)| {
+        ctl.say(format!("Quitting {}", p.identity.app.name));
+        let stopped = paused.0.len();
+        paused.stop(env, p, j, loaded);
+        // An app may also run programs from its data folder.
+        let mut places = vec![p.identity.app.path.clone()];
+        places.extend(
+            p.items
+                .iter()
+                .filter(|i| i.active() && !i.document)
+                .map(|i| i.path.clone()),
+        );
+        let ran = !p.running.is_empty()
+            || paused.0.len() > stopped
+            || places.iter().any(|d| !before.pids_in(d).is_empty());
+        let wait = Duration::from_secs(if force { 5 } else { 12 });
+        let mut left = quit(env, &places, force, wait);
+        if !left.is_empty() {
+            // Not stopped at first, because Owl cannot start these again; the app does.
+            let inside = registered(p, loaded);
+            if !inside.is_empty() {
+                for l in &inside {
+                    let _ = services::unload(env, l);
+                }
+                left = quit(env, &places, force, wait);
+            }
+        }
+        left.is_empty().then_some(ran)
+    };
+    plans.iter().zip(jobs).map(one).collect()
+}
+
 pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Outcome {
     let mut out = Outcome {
         report: Report::default(),
@@ -477,19 +815,18 @@ pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Out
         still_running: vec![],
     };
     // Hold the operation lock before stopping services or quitting apps.
-    let Some(op_lock) = crate::journal::Lock::take(env) else {
+    let Some(mut op_lock) = crate::journal::Lock::take(env) else {
         out.report =
             Report::refused("Owl is already removing something. Try again when it is done");
         return out;
     };
-    let mut op_lock = Some(op_lock);
     // Any app whose bundle cannot be removed stays installed and keeps protecting shared data.
     let fresh_env = ops::checked_environment(env)
         .map(|(_, e)| e)
         .unwrap_or_else(|_| env.clone());
     let guard = crate::safety::Guard::new(&fresh_env);
     let mut allowed_plans: Vec<&Plan> = Vec::new();
-    let mut blocked_apps: Vec<Other> = Vec::new();
+    let mut staying: Vec<Other> = Vec::new();
     for p in plans {
         if !p.reset && fsutil::exists(&p.identity.app.path) {
             let app_item = p.items.iter().find(|i| i.path == p.identity.app.path);
@@ -507,15 +844,7 @@ pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Out
                     what: env.pretty(&p.identity.app.path),
                     why,
                 });
-                blocked_apps.push(Other {
-                    path: p.identity.app.path.clone(),
-                    name: p.identity.app.name.clone(),
-                    id: p.identity.main_id().to_owned(),
-                    ids: p.identity.ids.clone(),
-                    names: p.identity.names.clone(),
-                    team: p.identity.team.clone(),
-                    groups: p.identity.groups.clone(),
-                });
+                staying.extend(Identity::light(&p.identity.app.path));
                 continue;
             }
         }
@@ -524,15 +853,10 @@ pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Out
     if allowed_plans.is_empty() {
         return out;
     }
-    let leaving: Vec<PathBuf> = allowed_plans
-        .iter()
-        .map(|p| p.identity.app.path.clone())
-        .collect();
-    let mut others = identity::others(env, &leaving);
-    others.extend(blocked_apps.iter().cloned());
+    let mut others = installed(env, &allowed_plans, &staying);
     // Services are read fresh; a helper may have started or ended since the scan.
     let loaded = services::loaded(env);
-    let jobs: Vec<Vec<services::Job>> = allowed_plans
+    let mut jobs: Vec<Vec<services::Job>> = allowed_plans
         .iter()
         .map(|p| {
             services::of_app_checked(env, &p.identity, &others)
@@ -545,42 +869,12 @@ pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Out
         })
         .collect();
     let mut paused = Paused::default();
-    let before = Running::scan(env);
-    let mut active: Vec<bool> = Vec::new();
-    for (p, j) in allowed_plans.iter().zip(&jobs) {
-        ctl.say(format!("Quitting {}", p.identity.app.name));
-        let stopped = paused.0.len();
-        paused.stop(env, p, j, &loaded);
-        // An app may also run programs from its data folder.
-        let mut places = vec![p.identity.app.path.clone()];
-        places.extend(
-            p.items
-                .iter()
-                .filter(|i| i.active() && !i.document)
-                .map(|i| i.path.clone()),
-        );
-        // Did anything of the app run since the scan? Only then may its files have changed by themselves.
-        active.push(
-            !p.running.is_empty()
-                || paused.0.len() > stopped
-                || places.iter().any(|d| !before.pids_in(d).is_empty()),
-        );
-        let wait = Duration::from_secs(if force { 5 } else { 12 });
-        let mut left = quit(env, &places, force, wait);
-        if !left.is_empty() {
-            // Not stopped at first, because Owl cannot start these again; the app does.
-            let inside = registered(p, &loaded);
-            if !inside.is_empty() {
-                for l in &inside {
-                    let _ = services::unload(env, l);
-                }
-                left = quit(env, &places, force, wait);
-            }
-        }
-        if !left.is_empty() {
-            out.still_running.push(p.identity.app.name.clone());
-        }
-    }
+    let active = quit_all(env, &allowed_plans, &jobs, &loaded, &mut paused, force, ctl);
+    let still = active
+        .iter()
+        .zip(&allowed_plans)
+        .filter(|(a, _)| a.is_none());
+    out.still_running = still.map(|(_, p)| p.identity.app.name.clone()).collect();
     if !out.still_running.is_empty() {
         let resume_err = paused.resume(env);
         out.report = Report::refused(format!(
@@ -590,30 +884,25 @@ pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Out
         out.report.failed.extend(resume_err);
         return out;
     }
+    let needed = Needed::find(env, &allowed_plans, &others, staying, ctl);
+    if ctl.stopped() {
+        out.report.cancelled = true;
+        out.report.failed.extend(paused.resume(env));
+        return out;
+    }
+    let mut waiting: Vec<Vec<Item>> = vec![Vec::new(); allowed_plans.len()];
+    let mut waiting_regs: Vec<Vec<Reg>> = vec![Vec::new(); allowed_plans.len()];
     let mut gone: Vec<PathBuf> = Vec::new();
     let mut changed: Vec<&Plan> = Vec::new();
-    let mut edited_profiles: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-    for ((p, jobs), active) in allowed_plans.iter().zip(jobs).zip(active) {
-        // Something may have left inside a folder of the app before, or be shared with a blocked app.
-        let mut items: Vec<Item> = p
-            .items
-            .iter()
+    let mut profiles = Profiles::default();
+    for (n, (p, active)) in allowed_plans
+        .iter()
+        .zip(active.into_iter().flatten())
+        .enumerate()
+    {
+        // Something may have left inside a folder of the app before.
+        let mut items: Vec<Item> = (p.items.iter())
             .filter(|i| i.active() && !gone.iter().any(|g| i.path.starts_with(g)))
-            .filter(|i| {
-                if i.path == p.identity.app.path || blocked_apps.is_empty() {
-                    return true;
-                }
-                match find::judge(&fsutil::name(&i.path), &p.identity, &blocked_apps) {
-                    Some(find::Verdict::Shared(why)) => {
-                        out.report.kept.push(crate::ops::Failure {
-                            what: env.pretty(&i.path),
-                            why,
-                        });
-                        false
-                    }
-                    _ => true,
-                }
-            })
             .cloned()
             .collect();
         // The app may also have ended a moment before the scan.
@@ -622,11 +911,37 @@ pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Out
             settle(&fresh_env, app, &mut items, &mut out.report.failed, ctl);
             items.extend(late_settings(&fresh_env, p, &allowed_plans, &others, ctl));
         }
+        // What an app needs that is still there goes after that app, or not at all.
+        let ready = std::mem::take(&mut waiting[n]);
+        items.extend(
+            ready
+                .into_iter()
+                .filter(|i| !gone.iter().any(|g| i.path.starts_with(g))),
+        );
+        items.retain(|i| match needed.by(&i.path, &needed.items, n) {
+            None => true,
+            Some((m, _)) if m > n && m < waiting.len() => {
+                let with: Vec<_> = (jobs[n].iter())
+                    .filter(|j| j.plist.starts_with(&i.path))
+                    .cloned()
+                    .collect();
+                jobs[m].extend(with);
+                waiting[m].push(i.clone());
+                false
+            }
+            Some((_, why)) => {
+                out.report.kept.push(crate::ops::Failure {
+                    what: env.pretty(&i.path),
+                    why,
+                });
+                false
+            }
+        });
         // Never replace reviewed items with their unreviewed parent directory.
         let lead = !p.reset && items.iter().any(|i| i.path == p.identity.app.path);
         items.sort_by_key(|i| i.path != p.identity.app.path);
         let mut extra: Vec<Step> = Vec::new();
-        for j in jobs {
+        for j in std::mem::take(&mut jobs[n]) {
             if items.iter().any(|i| j.plist.starts_with(&i.path)) {
                 let was_loaded = if j.system {
                     services::system_loaded(env, &j.label)
@@ -657,47 +972,41 @@ pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Out
             }
         }
         let mut extra_meta: Vec<Option<serde_json::Value>> = vec![None; extra.len()];
-        for r in p
-            .regs
-            .iter()
-            .filter(|r| r.selected && (lead || !matches!(r.step, Step::Unregister { .. })))
-        {
-            // If an earlier plan in this batch edited the same shell profile, re-resolve line indices by content.
-            if let Step::Lines { file, lines } = &r.step
-                && edited_profiles.contains(file)
-                && let Ok(text) = std::fs::read_to_string(file)
-            {
-                let cur: Vec<&str> = text.split('\n').collect();
-                let mut resolved = Vec::new();
-                for (_, line) in lines {
-                    let hits: Vec<usize> = cur
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, l)| **l == line.as_str())
-                        .map(|(i, _)| i)
-                        .collect();
-                    if hits.len() == 1 {
-                        resolved.push((hits[0], line.clone()));
-                    } else {
-                        resolved.clear();
-                        break;
+        let mut chosen: Vec<Reg> = (p.regs.iter())
+            .filter(|r| r.selected && r.blocked.is_none())
+            .filter(|r| lead || !matches!(r.step, Step::Unregister { .. }))
+            .cloned()
+            .collect();
+        chosen.append(&mut waiting_regs[n]);
+        chosen.retain(|r| match needed.by(&r.step, &needed.steps, n) {
+            None => true,
+            Some((m, _)) if m > n && m < waiting_regs.len() => {
+                waiting_regs[m].push(r.clone());
+                false
+            }
+            Some((_, why)) => {
+                out.report.kept.push(crate::ops::Failure {
+                    what: r.title.clone(),
+                    why,
+                });
+                false
+            }
+        });
+        one_edit_each(&mut chosen);
+        let edits = chosen.clone();
+        for r in chosen {
+            let step = match r.step {
+                Step::Lines { file, lines } => {
+                    let lines = profiles.moved(&file, lines);
+                    if lines.is_empty() {
+                        continue;
                     }
+                    Step::Lines { file, lines }
                 }
-                if !resolved.is_empty() {
-                    resolved.sort_by_key(|(i, _)| *i);
-                    extra.push(Step::Lines {
-                        file: file.clone(),
-                        lines: resolved,
-                    });
-                    extra_meta.push(r.meta.clone());
-                    continue;
-                }
-            }
-            if let Step::Lines { file, .. } = &r.step {
-                edited_profiles.insert(file.clone());
-            }
-            extra.push(r.step.clone());
-            extra_meta.push(r.meta.clone());
+                s => s,
+            };
+            extra.push(step);
+            extra_meta.push(r.meta);
         }
         let name = &p.identity.app.name;
         let (title, kind) = if p.reset {
@@ -706,48 +1015,31 @@ pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Out
             (format!("Uninstall {name}"), "uninstall")
         };
         let paths: Vec<PathBuf> = items.iter().map(|i| i.path.clone()).collect();
-        let r = if let Some(lock) = op_lock.take() {
-            let (r, returned) = ops::execute_locked(
-                env,
-                Work {
-                    title,
-                    kind,
-                    mode,
-                    app: serde_json::to_value(&p.identity).ok(),
-                    items,
-                    extra,
-                    lead,
-                    keep_groups: vec![],
-                    extra_meta,
-                },
-                ctl,
-                lock,
-            );
-            op_lock = Some(returned);
-            r
-        } else {
-            ops::execute(
-                env,
-                Work {
-                    title,
-                    kind,
-                    mode,
-                    app: serde_json::to_value(&p.identity).ok(),
-                    items,
-                    extra,
-                    lead,
-                    keep_groups: vec![],
-                    extra_meta,
-                },
-                ctl,
-            )
+        let work = Work {
+            title,
+            kind,
+            mode,
+            app: serde_json::to_value(&p.identity).ok(),
+            items,
+            extra,
+            lead,
+            keep_groups: vec![],
+            extra_meta,
         };
+        let (r, returned) = ops::execute_locked(env, work, ctl, op_lock);
+        op_lock = returned;
         gone.extend(paths.into_iter().filter(|p| !fsutil::exists(p)));
         let stop = r.cancelled;
         if !r.ids.is_empty() {
             changed.push(p);
+            if !lead || !fsutil::exists(&p.identity.app.path) {
+                profiles.learn(&edits, &r.failed, env);
+            }
         }
         out.report.merge(r);
+        if !p.reset && fsutil::exists(&p.identity.app.path) {
+            others.extend(Identity::light(&p.identity.app.path));
+        }
         if stop {
             break;
         }
@@ -757,11 +1049,36 @@ pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Out
     regs::forget_emptied(env, &gone);
     out.report.failed.extend(paused.resume(env));
     // Only now, when no app that leaves can count as one that still needs something.
+    check_residue(env, plans, &changed, mode, &mut out, ctl);
+    out
+}
+
+/// Searches once more for what is left of each app, and says every place only once.
+fn check_residue(
+    env: &Env,
+    plans: &[Plan],
+    changed: &[&Plan],
+    mode: Mode,
+    out: &mut Outcome,
+    ctl: &Ctl,
+) {
+    let reviewed: Vec<&Plan> = plans.iter().collect();
     for p in changed {
         let app = &p.identity.app;
         ctl.say(format!("Checking what is left of {}", app.name));
-        out.residue
-            .push((app.name.clone(), verify(env, p, &out.report)));
+        let mut left = verify(env, p, &reviewed, &out.report);
+        // What two apps used is said once.
+        let said = |l: &Left| {
+            l.what.contains('/')
+                && out
+                    .residue
+                    .iter()
+                    .any(|(_, r)| r.left.iter().any(|x| x.what == l.what))
+        };
+        let all = left.left.len();
+        left.left.retain(|l| !said(l));
+        left.elsewhere += all - left.left.len();
+        out.residue.push((app.name.clone(), left));
         if mode == Mode::Erase
             && !p.reset
             && !fsutil::exists(&app.path)
@@ -773,7 +1090,6 @@ pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Out
             });
         }
     }
-    out
 }
 
 /// Removes developers' folders that are empty now. Only `rmdir`, so nothing can be lost, and an
@@ -789,16 +1105,35 @@ fn tidy(env: &Env, guard: &crate::safety::Guard, gone: &[PathBuf], others: &[Oth
     }
 }
 
+const LATE: &str = "It came after the scan";
+const EDIT_LINES: &str = "Edit the file yourself if the lines are no longer needed";
+
+/// Something chosen for removal is there: the same as before, or a new one in its place?
+fn still_there(old: &Item) -> &'static str {
+    if old.id.is_some() && crate::fsutil::FileId::of(&old.path) == old.id {
+        "It is still there after the removal"
+    } else {
+        "It was created again after the removal"
+    }
+}
+
 fn advice(why: &str) -> String {
     if why.contains("Full Disk Access") {
         "Allow Full Disk Access for Owl in System Settings > Privacy & Security, then scan again"
     } else if why.contains("App Management") {
         "Allow Owl under App Management, then scan again"
+    } else if why.contains("could not inspect") {
+        "Check access and scan again"
+    } else if why.contains("you stopped") {
+        "Try again"
     } else if why.contains("System Integrity") {
         "Leave it. macOS manages it"
     } else if why.contains("is running") {
         "Quit it and try again"
-    } else if why.contains("uses") || why.contains("same") || why.contains("installed") {
+    } else if ["uses", "same", "installed", "keeps files"]
+        .iter()
+        .any(|w| why.contains(w))
+    {
         "Leave it. Another app needs it"
     } else if why.contains("password") || why.contains("credentials") {
         "Delete it in Finder if you are sure you no longer need it"
@@ -808,44 +1143,137 @@ fn advice(why: &str) -> String {
     .into()
 }
 
-/// Searches again from scratch, with the identity taken before the removal.
-pub fn verify(env: &Env, p: &Plan, rep: &Report) -> Residue {
+/// Why something of an app that was to go is still there, and what to do about it. `now` is what a
+/// search says about it, `old` what the plan said.
+fn left_over(env: &Env, p: &Plan, now: &Item, old: Option<&Item>, rep: &Report) -> Left {
+    let what = env.pretty(&now.path);
+    let app = &p.identity.app;
+    // Its own data stays with an app that could not be removed.
+    let stuck = !p.reset && now.path != app.path && fsutil::exists(&app.path);
+    let failed = rep.failed.iter().find(|f| f.what == what);
+    let kept = rep.kept.iter().find(|k| k.what == what);
+    let own = || Left {
+        what: what.clone(),
+        why: format!("Kept: {} is still installed", app.name),
+        action: "Try again".into(),
+        root_only: false,
+        path: None,
+    };
+    let why = if let Some(b) = &now.blocked {
+        format!("Kept: {b}")
+    } else if let Some(f) = failed {
+        format!("Could not be removed: {}", f.why)
+    } else if let Some(b) = old.and_then(|o| o.blocked.as_ref()) {
+        format!("Kept: {b}")
+    } else if let Some(k) = kept {
+        if stuck && k.why == uses(&app.name) {
+            return own();
+        }
+        format!("Kept: {}", k.why)
+    } else if old.is_some_and(|o| !o.selected) {
+        if now.document {
+            "Kept: it may be your own work".into()
+        } else {
+            format!("Kept: you did not select it ({})", now.why)
+        }
+    } else if stuck && old.is_some() {
+        return own();
+    } else if rep.cancelled && old.is_some() {
+        "Kept: you stopped before it was removed".into()
+    } else {
+        old.map_or(LATE, still_there).into()
+    };
+    let action = if old.is_none_or(|o| o.selected) || now.blocked.is_some() {
+        advice(&why)
+    } else if p.reset || fsutil::exists(&app.path) {
+        "Select it and remove it if you do not need it".into()
+    } else {
+        // Once the app is gone, it cannot be chosen in Owl any more.
+        "Delete it in Finder if you are sure you no longer need it".into()
+    };
+    Left {
+        what,
+        why,
+        action,
+        root_only: false,
+        path: None,
+    }
+}
+
+/// What lies in a folder and was in no plan. Folders that hold planned items are looked into.
+fn unplanned(dir: &Path, planned: &[&Item]) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    for c in fsutil::list(dir) {
+        if fsutil::name(&c) == ".DS_Store" || planned.iter().any(|i| i.path == c) {
+            continue;
+        }
+        if planned.iter().any(|i| i.path.starts_with(&c)) {
+            v.extend(unplanned(&c, planned));
+        } else {
+            v.push(c);
+        }
+    }
+    v
+}
+
+/// Searches again from scratch, with the identity taken before the removal. `all` are the plans
+/// that were carried out together, this one among them.
+pub fn verify(env: &Env, p: &Plan, all: &[&Plan], rep: &Report) -> Residue {
     let id = &p.identity;
     let ctl = Ctl::default();
     let others = identity::others(env, std::slice::from_ref(&id.app.path));
     let mut r = Residue::default();
     let found = find::search(env, id, &others, &ctl);
+    let planned: Vec<&Item> = all.iter().flat_map(|p| &p.items).collect();
     for i in found.items {
         if p.reset && !p.items.iter().any(|x| x.path == i.path) {
             continue;
         }
-        let shown = env.pretty(&i.path);
-        let old = p.items.iter().find(|x| x.path == i.path);
-        let failed = rep.failed.iter().find(|f| f.what == shown);
-        let why = if let Some(b) = &i.blocked {
-            format!("Kept: {b}")
-        } else if let Some(f) = failed {
-            format!("Could not be removed: {}", f.why)
-        } else if old.is_some_and(|o| !o.selected) {
-            if i.document {
-                "Kept: it may be your own work".into()
-            } else {
-                format!("Kept: you did not select it ({})", i.why)
+        let own = p.items.iter().any(|x| x.path == i.path);
+        if !own && planned.iter().any(|x| i.path.starts_with(&x.path)) {
+            // Said about that item, below or under the other app, unless that app is still there.
+            let holder = all.iter().find(|q| {
+                !std::ptr::eq(**q, p)
+                    && !q.reset
+                    && fsutil::exists(&q.identity.app.path)
+                    && q.items.iter().any(|x| i.path.starts_with(&x.path))
+            });
+            // Where this plan lists what is inside, that is said one by one below.
+            let opened = p.items.iter().any(|x| x.path.starts_with(&i.path));
+            if let Some(q) = holder.filter(|_| !opened) {
+                let why = match &i.blocked {
+                    Some(b) => format!("Kept: {b}"),
+                    None => format!("Kept: {} is still installed", q.identity.app.name),
+                };
+                r.left.push(Left {
+                    what: env.pretty(&i.path),
+                    action: advice(&why),
+                    why,
+                    root_only: false,
+                    path: None,
+                });
+            } else if !opened {
+                r.elsewhere += 1;
             }
-        } else {
-            "It was created again after the removal".into()
-        };
-        let action = if old.is_some_and(|o| !o.selected) && i.blocked.is_none() {
-            "Select it and remove it if you do not need it".into()
-        } else {
-            advice(&why)
-        };
-        r.left.push(Left {
-            what: shown,
-            why,
-            action,
-            root_only: false,
-        });
+            continue;
+        }
+        if !own && planned.iter().any(|x| x.path.starts_with(&i.path)) {
+            // Its contents were listed in its place, and are looked at one by one below.
+            let listed = |x: &&&Item| x.path.starts_with(&i.path) && fsutil::exists(&x.path);
+            r.elsewhere += planned.iter().filter(listed).count();
+            for c in unplanned(&i.path, &planned) {
+                r.left.push(Left {
+                    what: env.pretty(&c),
+                    why: LATE.into(),
+                    action: advice(LATE),
+                    root_only: false,
+                    path: None,
+                });
+            }
+            continue;
+        }
+        let old = p.items.iter().find(|x| x.path == i.path);
+        r.left.push(left_over(env, p, &i, old, rep));
     }
     // Keep checking every path from the original plan, even if its receipt/cask/trace was just removed.
     for old in &p.items {
@@ -856,31 +1284,20 @@ pub fn verify(env: &Env, p: &Plan, rep: &Report) -> Residue {
         if r.left.iter().any(|l| l.what == shown) {
             continue;
         }
-        let failed = rep.failed.iter().find(|f| f.what == shown);
-        let why = if let Some(b) = &old.blocked {
-            format!("Kept: {b}")
-        } else if let Some(f) = failed {
-            format!("Could not be removed: {}", f.why)
-        } else if !old.selected {
-            if old.document {
-                "Kept: it may be your own work".into()
-            } else {
-                format!("Kept: you did not select it ({})", old.why)
-            }
-        } else {
-            "It is still there after the removal".into()
-        };
-        let action = if !old.selected && old.blocked.is_none() {
-            "Select it and remove it if you do not need it".into()
-        } else {
-            advice(&why)
-        };
-        r.left.push(Left {
-            what: shown,
-            why,
-            action,
-            root_only: false,
-        });
+        // What this app was the last to need may still be of use to one that had to go with it.
+        let stays = all
+            .iter()
+            .find(|q| !std::ptr::eq(**q, p) && !q.reset && fsutil::exists(&q.identity.app.path));
+        let mut left = left_over(env, p, old, Some(old), rep);
+        if let Some(q) = stays.filter(|_| !old.selected && !old.document && !p.reset) {
+            let why = format!(
+                "Kept: you did not select it, and {} is still installed",
+                q.identity.app.name
+            );
+            left.action = advice(&why);
+            left.why = why;
+        }
+        r.left.push(left);
     }
     if !p.reset {
         let gone: Vec<PathBuf> = p
@@ -895,34 +1312,71 @@ pub fn verify(env: &Env, p: &Plan, rep: &Report) -> Residue {
                 why: "The folder is empty now, but Owl may not remove it".into(),
                 action: "Delete it in Finder".into(),
                 root_only: false,
+                path: None,
             });
         }
+        let app_stays = fsutil::exists(&id.app.path);
         for g in &p.regs {
             if regs::present_for(env, &g.step, Some(p.identity.main_id())) {
+                let kept = rep.kept.iter().find(|k| k.what == g.title);
                 let f = rep.failed.iter().find(|f| f.what == g.step.describe(env));
+                if g.selected && g.blocked.is_none() && !lines_there(p, &g.step) {
+                    continue;
+                }
+                let own = kept.is_none_or(|k| k.why == uses(&id.app.name));
+                if g.selected && f.is_none() && own && app_stays {
+                    r.left.push(Left {
+                        what: g.title.clone(),
+                        why: format!("Kept: {} is still installed", id.app.name),
+                        action: "Try again".into(),
+                        root_only: false,
+                        path: None,
+                    });
+                    continue;
+                }
+                if let Some(k) = kept {
+                    let why = format!("Kept: {}", k.why);
+                    r.left.push(Left {
+                        what: g.title.clone(),
+                        action: advice(&why),
+                        why,
+                        root_only: false,
+                        path: None,
+                    });
+                    continue;
+                }
                 let why = match f {
                     Some(f) => format!("Could not be removed: {}", f.why),
+                    None if let Some(b) = &g.blocked => format!("Kept: {b}"),
+                    None if !g.selected && matches!(g.step, Step::Lines { .. }) => {
+                        format!("Kept: you did not select it ({})", g.why)
+                    }
                     None if !g.selected => "Kept: you did not select it".into(),
                     None => "macOS still lists it".into(),
                 };
-                let action = if matches!(g.step, Step::Keychain { .. }) {
-                    // The app is gone, so it cannot be chosen in Owl any more.
-                    "Delete it in Keychain Access if you no longer need it"
-                } else {
-                    "Scan again after the next login"
+                // The app is gone, so nothing can be chosen in Owl any more.
+                let action = match g.step {
+                    Step::Keychain { .. } => {
+                        "Delete it in Keychain Access if you no longer need it"
+                    }
+                    _ if g.selected => "Scan again after the next login",
+                    Step::Lines { .. } => EDIT_LINES,
+                    Step::Privacy { .. } => "Remove it in System Settings > Privacy & Security",
+                    Step::LoginItem { .. } => regs::LOGIN_ITEMS,
+                    Step::Unregister { .. } => {
+                        "Run Maintenance > Rebuild the Launch Services database"
+                    }
+                    _ => "Leave it, or change it in the Dock or in Finder",
                 };
                 r.left.push(Left {
                     what: g.title.clone(),
                     why,
-                    action: action.into(),
+                    action: match &g.blocked {
+                        Some(b) => advice(b),
+                        None => action.into(),
+                    },
                     root_only: false,
-                });
-            } else if !g.selected && matches!(g.step, Step::Lines { .. }) {
-                r.left.push(Left {
-                    what: g.title.clone(),
-                    why: "Kept: you did not select it".into(),
-                    action: "Edit the file yourself if the lines are no longer needed".into(),
-                    root_only: false,
+                    path: None,
                 });
             }
         }
@@ -941,8 +1395,9 @@ pub fn verify(env: &Env, p: &Plan, rep: &Report) -> Residue {
                     r.left.push(Left {
                         what,
                         why: "macOS still lists this app bundle or nested app".into(),
-                        action: "Run Maintenance > Rebuild Launch Services".into(),
+                        action: "Run Maintenance > Rebuild the Launch Services database".into(),
                         root_only: false,
+                        path: None,
                     });
                 }
             }
@@ -954,6 +1409,7 @@ pub fn verify(env: &Env, p: &Plan, rep: &Report) -> Residue {
                     why: f.why.clone(),
                     action: "Remove it in System Settings > Privacy & Security".into(),
                     root_only: false,
+                    path: None,
                 });
             }
         }
@@ -965,6 +1421,7 @@ pub fn verify(env: &Env, p: &Plan, rep: &Report) -> Residue {
                         why: "launchd still has it loaded".into(),
                         action: "Log out and in again".into(),
                         root_only: false,
+                        path: None,
                     });
                 }
             }
@@ -974,6 +1431,7 @@ pub fn verify(env: &Env, p: &Plan, rep: &Report) -> Residue {
                     why: e,
                     action: "Check running background items with launchctl list".into(),
                     root_only: false,
+                    path: None,
                 });
             }
         }
@@ -984,6 +1442,7 @@ pub fn verify(env: &Env, p: &Plan, rep: &Report) -> Residue {
                 action: regs::NOTIFICATIONS.into(),
                 // Without Full Disk Access other places count already. With it, Owl cannot do better.
                 root_only: true,
+                path: None,
             });
         }
         for m in regs::manual(env, id) {
@@ -992,6 +1451,7 @@ pub fn verify(env: &Env, p: &Plan, rep: &Report) -> Residue {
                 why: m.why,
                 action: m.action,
                 root_only: false,
+                path: None,
             });
         }
         if id.app.path.exists() && !r.left.iter().any(|l| l.what == env.pretty(&id.app.path)) {
@@ -1000,6 +1460,7 @@ pub fn verify(env: &Env, p: &Plan, rep: &Report) -> Residue {
                 why: "The app is still there".into(),
                 action: "Try again".into(),
                 root_only: false,
+                path: None,
             });
         }
     }
@@ -1010,7 +1471,8 @@ pub fn verify(env: &Env, p: &Plan, rep: &Report) -> Residue {
     all_unread.dedup();
     for u in all_unread {
         // Owl's own data/vault folders are never unchecked residue.
-        if u.starts_with(&env.data) || u.starts_with(&vault) {
+        let listed = r.left.iter().any(|l| l.what == env.pretty(&u));
+        if u.starts_with(&env.data) || u.starts_with(&vault) || listed {
             continue;
         }
         let is_root = u.starts_with(&root_dir);
@@ -1030,6 +1492,7 @@ pub fn verify(env: &Env, p: &Plan, rep: &Report) -> Residue {
             why: why.into(),
             action: action.into(),
             root_only: is_root,
+            path: None,
         });
     }
     let hidden = regs::privacy_unchecked(env);
@@ -1046,7 +1509,48 @@ pub fn verify(env: &Env, p: &Plan, rep: &Report) -> Residue {
         r.unchecked
             .push(privacy_unseen(env.full_disk_access(), reset));
     }
+    for l in &mut r.left {
+        l.path = shown_at(env, p, &l.what);
+    }
     r
+}
+
+/// Are these lines of a shell profile still there? The same words may stand in lines that were
+/// not chosen, so it counts them. True for every other step.
+fn lines_there(p: &Plan, step: &Step) -> bool {
+    let Step::Lines { file, lines } = step else {
+        return true;
+    };
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return true;
+    };
+    let stay = |l: &str| {
+        (p.regs.iter())
+            .filter(|r| !r.selected || r.blocked.is_some())
+            .filter_map(|r| match &r.step {
+                Step::Lines { file: f, lines } if f == file => Some(lines),
+                _ => None,
+            })
+            .flatten()
+            .filter(|(_, x)| x == l)
+            .count()
+    };
+    (lines.iter()).any(|(_, l)| text.split('\n').filter(|x| x == l).count() > stay(l))
+}
+
+/// The file behind what the report names, or the one that holds it.
+fn shown_at(env: &Env, p: &Plan, what: &str) -> Option<PathBuf> {
+    let path = if let Some(r) = what.strip_prefix("~/") {
+        env.h(r)
+    } else if let Some(r) = what.strip_prefix('/') {
+        env.s(r)
+    } else {
+        p.regs.iter().find_map(|g| match &g.step {
+            Step::Lines { file, .. } if g.title == what => Some(file.clone()),
+            _ => None,
+        })?
+    };
+    fsutil::exists(&path).then_some(path)
 }
 
 /// macOS 27 keeps the user's privacy permissions where Full Disk Access may not reach. After a
@@ -1071,6 +1575,7 @@ fn privacy_unseen(fda: bool, reset: bool) -> Left {
         why: why.into(),
         action: action.into(),
         root_only: fda && reset,
+        path: None,
     }
 }
 

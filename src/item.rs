@@ -50,6 +50,8 @@ pub struct Item {
     pub root: bool,
     /// Something the user made, such as a project folder. Never preselected.
     pub document: bool,
+    /// Too little speaks for the app. Taken only when the user picks this very item.
+    pub by_hand: bool,
 }
 
 impl Item {
@@ -75,6 +77,7 @@ impl Item {
             unread: false,
             root: false,
             document: false,
+            by_hand: false,
         }
     }
     pub fn label(mut self, l: impl Into<String>) -> Self {
@@ -87,6 +90,12 @@ impl Item {
     }
     pub fn active(&self) -> bool {
         self.selected && self.blocked.is_none()
+    }
+    /// Selects or leaves it together with everything else in the list.
+    pub fn select_with_all(&mut self, on: bool) {
+        if !self.document && self.blocked.is_none() && (!on || !self.by_hand) {
+            self.selected = on;
+        }
     }
     pub fn size_text(&self) -> String {
         if self.unread && self.size == 0 {

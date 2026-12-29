@@ -260,3 +260,59 @@ fn quit_checks_start_time_and_does_not_signal_reused_pid() {
     child.wait().unwrap();
     let _ = (Mode::Recoverable, ops::Report::default());
 }
+
+#[test]
+fn keychain_accounts_are_matched_by_the_whole_name_of_one_app() {
+    let f = Fx::new();
+    let foo = f.app("Foobar", "com.acme.Foobar");
+    let id = Identity::of(&f.env, &foo).unwrap();
+    let own = |a: &str| {
+        regs::account_of(
+            a,
+            &id,
+            &crate::identity::others(&f.env, std::slice::from_ref(&foo)),
+        )
+    };
+    assert!(own("foobar-unified") && own("Foobar_login"));
+    assert!(!own("foobars-login") && !own("someone") && !own("foobar"));
+    f.app("Foobar-Pro", "com.other.pro");
+    assert!(own("foobar-unified") && !own("foobar-pro-login"));
+}
+
+#[test]
+fn a_keychain_item_known_by_its_account_is_only_shown() {
+    use crate::item::Certainty;
+    let f = Fx::new();
+    let foo = f.app("Foobar", "com.acme.Foobar");
+    let id = Identity::of(&f.env, &foo).unwrap();
+    let entry = |service: &str, account: &str| {
+        let k = keychain::KeyItem {
+            service: service.into(),
+            account: account.into(),
+            ..Default::default()
+        };
+        regs::keychain_item(k, &id, &[]).map(|r| (r.certainty, r.selected))
+    };
+    assert_eq!(
+        entry("shared", "foobar-login"),
+        Some((Certainty::Possible, false))
+    );
+    assert_eq!(
+        entry("com.acme.Foobar", "me"),
+        Some((Certainty::Certain, false))
+    );
+    assert_eq!(
+        entry("Foobar Safe Storage", "Foobar"),
+        Some((Certainty::Likely, false))
+    );
+    assert_eq!(entry("shared", "me"), None);
+    assert_eq!(entry("com.apple.account", "foobar-login"), None);
+    f.app("Helper", "com.acme.Foobar.helper");
+    let others = crate::identity::others(&f.env, std::slice::from_ref(&foo));
+    let theirs = keychain::KeyItem {
+        service: "com.acme.Foobar.helper".into(),
+        ..Default::default()
+    };
+    assert!(regs::keychain_item(theirs.clone(), &id, &[]).is_some());
+    assert!(regs::keychain_item(theirs, &id, &others).is_none());
+}

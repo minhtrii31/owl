@@ -405,7 +405,7 @@ fn verify_is_honest() {
     );
     assert!(!r.verdict("Foo").starts_with("Nothing"));
     f.h("Library/Caches/com.acme.Foo/again");
-    let r = uninstall::verify(&f.env, &p, &o.report);
+    let r = uninstall::verify(&f.env, &p, &[&p], &o.report);
     assert!(
         r.left.iter().any(|l| l.why.contains("created again")),
         "{r:?}"

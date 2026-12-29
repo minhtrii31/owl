@@ -156,7 +156,11 @@ fn table() -> &'static Table {
                 exact.insert(lower(&key), (out, is_upper(&key)));
             }
         }
-        patterns.sort_by_key(|p| std::cmp::Reverse(p.fixed.iter().map(String::len).sum::<usize>()));
+        // A label such as "Kept: " comes before what is said after it.
+        patterns.sort_by_key(|p: &Pattern| {
+            let length = p.fixed.iter().map(String::len).sum::<usize>();
+            (!p.fixed[0].contains(": "), std::cmp::Reverse(length))
+        });
         let nouns = include_str!("vi.txt")
             .lines()
             .filter_map(|l| l.strip_prefix('@')?.split_once(" → "))
@@ -474,6 +478,84 @@ mod tests {
         }
         set(Lang::En);
         assert!(gone.is_empty(), "no translation for:\n{}", gone.join("\n"));
+    }
+
+    #[test]
+    fn every_reason_an_uninstall_gives_has_a_translation() {
+        let known: std::collections::HashSet<String> = pairs().map(|(a, _)| frame(&a)).collect();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        // Paths, and parts of a sentence that are never shown alone.
+        let part = |l: &str| {
+            l.starts_with("Library/")
+                || l.starts_with("{}: {")
+                // Has a line for each of its forms.
+                || l.contains("{first}{more}")
+                || l.contains("{missing}")
+                || l.contains("safe storage")
+                // For a program, or a part of a shell profile.
+                || l.starts_with("SELECT ")
+                || l.starts_with("Data/")
+                || l.starts_with("export PATH")
+                || l.starts_with('[')
+                // Put together before they are shown.
+                || l.starts_with("type of file or link")
+                || l.starts_with("types of files or links")
+                || l == "port {p}"
+                || l.trim() != l
+                || [
+                    "Application Support",
+                    "System Integrity",
+                    "is running",
+                    "keeps files",
+                    "could not inspect",
+                    "you stopped",
+                    "Leave it",
+                ]
+                .contains(&l)
+        };
+        let mut gone = Vec::new();
+        set(Lang::Vi);
+        for f in ["uninstall.rs", "find.rs", "trace.rs", "regs.rs"] {
+            let text = std::fs::read_to_string(dir.join(f)).unwrap();
+            let text = text.split("#[cfg(test)]").next().unwrap();
+            for l in literals(text) {
+                if l.contains(' ') && !part(&l) && find(&l).is_none() && !known.contains(&frame(&l))
+                {
+                    gone.push(format!("{f}: {l}"));
+                }
+            }
+        }
+        set(Lang::En);
+        assert!(gone.is_empty(), "no translation for:\n{}", gone.join("\n"));
+    }
+
+    #[test]
+    fn a_reason_is_translated_after_a_label_too() {
+        set(Lang::Vi);
+        let reasons = [
+            "Bar uses it too",
+            "Bar may use it too",
+            "Bar keeps files there too",
+            "Bar has the same name",
+            "Bar uses the same identifier",
+            "Bar is running",
+            "Bar is still installed",
+            "it runs a program inside Bar",
+            "Owl could not inspect everything inside",
+        ];
+        let labels = [
+            ("Kept: ", "Giữ lại: "),
+            ("Stays: ", "Giữ lại: "),
+            ("Could not be removed: ", "Không xóa được: "),
+        ];
+        for r in reasons {
+            let alone = find(r).unwrap_or_else(|| panic!("no translation for: {r}"));
+            for (en, vi) in labels {
+                let both = find(&format!("{en}{r}")).unwrap().to_lowercase();
+                assert_eq!(both, format!("{vi}{alone}").to_lowercase());
+            }
+        }
+        set(Lang::En);
     }
 
     #[test]

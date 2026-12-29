@@ -76,6 +76,20 @@ pub struct Entry {
     pub flags: u32,
 }
 
+/// The same text with every accented letter as one character. A name can be written both ways, and
+/// macOS takes both for the same.
+pub fn composed(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.is_ascii() {
+        return s.into();
+    }
+    objc2::rc::autoreleasepool(|_| {
+        objc2_foundation::NSString::from_str(s)
+            .precomposedStringWithCanonicalMapping()
+            .to_string()
+            .into()
+    })
+}
+
 pub fn cstr(p: impl AsRef<OsStr>) -> io::Result<CString> {
     CString::new(p.as_ref().as_bytes()).map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
 }

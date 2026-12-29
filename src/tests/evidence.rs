@@ -3,7 +3,7 @@ use super::fx::Fx;
 use crate::fsutil::{self, Ctl};
 use crate::identity::{self, Identity};
 use crate::item::{Certainty, Item};
-use crate::journal::Mode;
+use crate::journal::{Mode, Step};
 use crate::{brew, clean, disk, find, ops, purge, trace, uninstall};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -444,7 +444,7 @@ fn receipts_do_not_claim_shared_directories_or_unread_boms() {
         fs::Permissions::from_mode(0o644),
     )
     .unwrap();
-    assert!(find_item(&p2, &owned_file).is_none());
+    assert!(!find_item(&p2, &owned_file).is_some_and(Item::active));
     assert!(!p2.unread.is_empty());
 }
 
@@ -642,4 +642,2204 @@ fn leftovers_treat_dotted_personal_folder_as_possible_and_mail_telegram_strictly
         );
     }
     let _ = PathBuf::from(&mail);
+}
+
+fn record(f: &Fx, app: PathBuf, started: i64, entries: &[(&Path, trace::How)]) {
+    record_as(f, "Foo", "com.acme.Foo", app, started, entries);
+}
+
+fn record_as(
+    f: &Fx,
+    name: &str,
+    id: &str,
+    app: PathBuf,
+    started: i64,
+    entries: &[(&Path, trace::How)],
+) {
+    let t = trace::AppTrace {
+        id: id.into(),
+        name: name.into(),
+        app,
+        started,
+        entries: entries
+            .iter()
+            .map(|(p, how)| trace::Trace {
+                path: p.to_path_buf(),
+                how: *how,
+                at: fsutil::now(),
+                by: name.into(),
+                id: fsutil::FileId::of(p),
+            })
+            .collect(),
+    };
+    f.file(
+        f.env
+            .data
+            .join(format!("trace/apps/{}.json", id.to_lowercase())),
+        &serde_json::to_string(&t).unwrap(),
+    );
+}
+
+/// Homebrew's record of a cask that installed the app and names these paths as its own.
+fn cask(f: &Fx, token: &str, id: &str, zap: &[&str]) {
+    f.file(
+        f.env.s(format!(
+            "opt/homebrew/Caskroom/{token}/.metadata/INSTALL_RECEIPT.json"
+        )),
+        &serde_json::json!({"uninstall_artifacts": [
+            {"uninstall": [{"quit": id, "pkgutil": format!("{id}.pkg")}]},
+            {"zap": [{"trash": zap}]}
+        ]})
+        .to_string(),
+    );
+}
+
+#[test]
+fn files_recorded_by_time_alone_must_fit_the_installation_and_no_other_app() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    f.app("Barista", "com.other.Barista");
+    let folder = |p: &str| f.h(p).parent().unwrap().to_path_buf();
+    let odd = folder("Library/Application Support/Zebra/x");
+    let inside = folder("Library/Application Support/Barista/Default/x");
+    let by_id = f.h("Library/Caches/com.other.Barista/Cache.db");
+    let timed = [
+        (odd.as_path(), trace::How::Timing),
+        (inside.as_path(), trace::How::Timing),
+        (by_id.as_path(), trace::How::Timing),
+    ];
+
+    record(&f, app.clone(), fsutil::now(), &timed);
+    let p = plan(&f, &app);
+    assert!(find_item(&p, &odd).is_some_and(|i| !i.active()));
+    assert!(find_item(&p, &inside).is_none(), "in another app's folder");
+    assert!(find_item(&p, &by_id).is_none(), "in another app's folder");
+
+    // The app arrived long before these files did.
+    record(&f, f.env.s("Applications/Gone.app"), 1, &timed);
+    assert!(find_item(&plan(&f, &app), &odd).is_none());
+}
+
+#[test]
+fn a_sure_part_of_a_shared_hidden_folder_goes_and_the_rest_stays() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    cask(&f, "foo", "com.acme.Foo", &["~/.suite/foo"]);
+    let own = f.h(".suite/foo/state.db");
+    let settings = f.h(".suite/settings.json");
+    let suite = f.env.h(".suite");
+    f.h(".suite/.DS_Store");
+    record(
+        &f,
+        app.clone(),
+        fsutil::now(),
+        &[(suite.as_path(), trace::How::Observed)],
+    );
+    let p = plan(&f, &app);
+    assert!(find_item(&p, own.parent().unwrap()).is_some_and(Item::active));
+    assert!(find_item(&p, &settings).is_some_and(|i| !i.active()));
+    assert!(find_item(&p, &suite).is_none(), "nothing is listed twice");
+    let o = uninstall::run(&f.env, &[p], Mode::Recoverable, false, &ctl());
+    assert!(o.report.failed.is_empty(), "{:?}", o.report.failed);
+    assert!(!own.exists() && settings.exists());
+    let left = &o.residue[0].1.left;
+    assert!(
+        left.iter().all(|l| !l.why.contains("created again")),
+        "{left:?}"
+    );
+    assert!(
+        left.iter()
+            .any(|l| l.what.ends_with("settings.json") && l.action.contains("Finder"))
+    );
+}
+
+#[test]
+fn a_hidden_folder_emptied_piece_by_piece_goes_too() {
+    let f = Fx::new();
+    let part = f.h(".suite/foo/state.db").parent().unwrap().to_path_buf();
+    f.h(".config/foo/x");
+    fs::remove_dir_all(&part).unwrap();
+    fs::remove_dir_all(f.env.h(".config/foo")).unwrap();
+    let gone = [part, f.env.h(".config/foo")];
+    assert_eq!(
+        find::emptied(&f.env, &gone, &[]),
+        [f.env.h(".suite")],
+        "shared places stay"
+    );
+    f.app("Suite", "com.other.Suite");
+    let others = identity::others(&f.env, &[]);
+    assert!(find::emptied(&f.env, &gone, &others).is_empty());
+}
+
+#[test]
+fn nothing_inside_another_apps_folder_is_taken_however_it_was_recorded() {
+    use trace::How::{Observed, SameSoftware};
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let other = f.app("Barista", "com.other.Barista");
+    let folder = |p: &str| f.h(p).parent().unwrap().to_path_buf();
+    let by_name = folder("Library/Application Support/Barista/Default/x");
+    let by_id = f.h("Library/Caches/com.other.Barista/Cache.db");
+    let seen = folder("Library/Application Support/Beans/Default/x");
+    let own = folder("Library/Application Support/Zebra/x");
+    record(
+        &f,
+        app.clone(),
+        fsutil::now(),
+        &[
+            (&by_name, Observed),
+            (&by_id, SameSoftware),
+            (&seen, Observed),
+            (&own, Observed),
+        ],
+    );
+    let beans = f.env.h("Library/Application Support/Beans");
+    record_as(
+        &f,
+        "Barista",
+        "com.other.Barista",
+        other,
+        fsutil::now(),
+        &[(&beans, Observed)],
+    );
+    let p = plan(&f, &app);
+    for theirs in [&by_name, &by_id, &seen] {
+        let i = find_item(&p, theirs).unwrap();
+        assert!(!i.selected && i.blocked.is_some(), "{}", theirs.display());
+    }
+    assert!(find_item(&p, &own).is_some_and(Item::active));
+}
+
+#[test]
+fn a_time_hint_in_a_folder_another_app_was_seen_writing_is_dropped() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let other = f.app("Barista", "com.other.Barista");
+    let x = f.h("Library/Application Support/Beans/x.db");
+    let beans = x.parent().unwrap();
+    record(&f, app.clone(), fsutil::now(), &[(&x, trace::How::Timing)]);
+    assert!(find_item(&plan(&f, &app), &x).is_some());
+    record_as(
+        &f,
+        "Barista",
+        "com.other.Barista",
+        other,
+        fsutil::now(),
+        &[(beans, trace::How::Observed)],
+    );
+    assert!(find_item(&plan(&f, &app), &x).is_none());
+}
+
+#[test]
+fn each_part_of_an_opened_folder_is_checked_against_other_apps() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let other = f.app("Barista", "com.other.Barista");
+    f.app("Mocha", "com.third.Mocha");
+    cask(&f, "foo", "com.acme.Foo", &["~/.suite/foo"]);
+    let foo = f.h(".suite/foo/x").parent().unwrap().to_path_buf();
+    let seen = f.h(".suite/beans/x").parent().unwrap().to_path_buf();
+    let theirs = [
+        seen.clone(),
+        f.h(".suite/mocha.json"),
+        f.h(".suite/com.third.Mocha/x").parent().unwrap().into(),
+    ];
+    let by_id = f.h(".suite/com.acme.Foo.json");
+    let suite = f.env.h(".suite");
+    f.h(".suite/.DS_Store");
+    let seen_foo = [(suite.as_path(), trace::How::Observed)];
+    record(&f, app.clone(), fsutil::now(), &seen_foo);
+    record_as(
+        &f,
+        "Barista",
+        "com.other.Barista",
+        other.clone(),
+        fsutil::now(),
+        &[(&seen, trace::How::Observed)],
+    );
+    let check = |rest_stays: bool| {
+        let p = plan(&f, &app);
+        assert!(find_item(&p, &foo).is_some_and(Item::active));
+        assert!(find_item(&p, &by_id).is_some_and(Item::active));
+        for t in &theirs {
+            assert!(find_item(&p, t).is_some_and(|i| i.blocked.is_some()));
+        }
+        assert!(find_item(&p, &suite.join(".DS_Store")).is_none());
+        let rest = find_item(&p, &suite.join("rest")).unwrap();
+        assert!(!rest.selected);
+        assert_eq!(rest.blocked.is_some(), rest_stays);
+    };
+    f.h(".suite/rest");
+    check(true);
+    // Both apps were seen writing the folder itself.
+    record_as(
+        &f,
+        "Barista",
+        "com.other.Barista",
+        other,
+        fsutil::now(),
+        &[(&suite, trace::How::Observed)],
+    );
+    check(true);
+}
+
+#[test]
+fn a_folder_stays_whole_when_its_parts_may_not_go() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    cask(
+        &f,
+        "foo",
+        "com.acme.Foo",
+        &["~/.suite/shared/foo", "~/.work/foo"],
+    );
+    f.h(".suite/shared/foo/x");
+    let mine = f.h(".work/foo/x").parent().unwrap().to_path_buf();
+    let suite = f.env.h(".suite");
+    record(
+        &f,
+        app.clone(),
+        fsutil::now(),
+        &[(&suite, trace::How::Observed)],
+    );
+    let p = plan(&f, &app);
+    let whole = find_item(&p, &suite).expect("still listed as one");
+    assert!(!whole.selected && whole.blocked.is_none());
+
+    // A part of the user's own repository is not the app's to take.
+    assert!(find_item(&p, &mine).is_some_and(Item::active));
+    f.h(".work/.git/HEAD");
+    assert!(find_item(&plan(&f, &app), &mine).is_some_and(|i| i.blocked.is_some()));
+}
+
+#[test]
+fn apps_that_leave_together_share_a_folder_and_the_report_tells_the_truth() {
+    let f = Fx::new();
+    let foo = f.app("Foo", "com.acme.Foo");
+    let bar = f.app("Barista", "com.other.Barista");
+    cask(&f, "foo", "com.acme.Foo", &["~/.suite/foo"]);
+    cask(&f, "barista", "com.other.Barista", &["~/.suite/barista"]);
+    let parts = [".suite/foo/x", ".suite/barista/x"].map(|p| f.h(p));
+    let rest = f.h(".suite/settings.json");
+    let suite = f.env.h(".suite");
+    let seen = [(suite.as_path(), trace::How::Observed)];
+    let now = fsutil::now();
+    record(&f, foo.clone(), now, &seen);
+    record_as(&f, "Barista", "com.other.Barista", bar.clone(), now, &seen);
+    let plans = uninstall::plan_many(&f.env, &[foo, bar], &ctl()).unwrap();
+    let all: Vec<&Item> = plans.iter().flat_map(|p| &p.items).collect();
+    for (n, i) in all.iter().enumerate() {
+        assert!(
+            !all.iter()
+                .enumerate()
+                .any(|(m, x)| m != n && x.path.starts_with(&i.path)),
+            "{} is listed twice",
+            i.path.display()
+        );
+    }
+    assert!(all.iter().any(|i| i.path == rest && i.blocked.is_none()));
+    let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    assert!(o.report.failed.is_empty(), "{:?}", o.report.failed);
+    assert!(parts.iter().all(|p| !p.exists()) && rest.exists());
+    let left: Vec<_> = o.residue.iter().flat_map(|(_, r)| &r.left).collect();
+    let about: Vec<_> = left.iter().filter(|l| l.what.contains(".suite")).collect();
+    assert_eq!(about.len(), 1, "{about:?}");
+    assert!(about[0].what.ends_with("settings.json") && about[0].why.contains("did not select"));
+}
+
+#[test]
+fn what_came_after_the_scan_is_not_called_created_again() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    cask(&f, "foo", "com.acme.Foo", &["~/.suite/foo"]);
+    let own = f.h(".suite/foo/x");
+    let suite = f.env.h(".suite");
+    f.h(".suite/settings.json");
+    record(
+        &f,
+        app.clone(),
+        fsutil::now(),
+        &[(&suite, trace::How::Observed)],
+    );
+    let p = plan(&f, &app);
+    f.h(".suite/other-app-log");
+    let o = uninstall::run(
+        &f.env,
+        std::slice::from_ref(&p),
+        Mode::Recoverable,
+        false,
+        &ctl(),
+    );
+    assert!(!own.exists());
+    let why = |r: &uninstall::Residue, end: &str| {
+        let l = r.left.iter().find(|l| l.what.ends_with(end));
+        l.map(|l| l.why.clone()).unwrap_or_default()
+    };
+    let r = &o.residue[0].1;
+    assert_eq!(why(r, "other-app-log"), "It came after the scan");
+    assert_eq!(why(r, "/.suite"), "");
+    // What was removed and is there again is called just that.
+    f.app("Foo", "com.acme.Foo");
+    cask(&f, "foo", "com.acme.Foo", &["~/.suite/foo"]);
+    f.h(".suite/foo/x");
+    let r = uninstall::verify(&f.env, &p, &[&p], &ops::Report::default());
+    assert!(!why(&r, "/.suite/foo").contains("after the scan"));
+    assert!(!why(&r, "/.suite/foo").is_empty());
+}
+
+fn saw(f: &Fx, name: &str, id: &str, app: &Path, entries: &[(&Path, trace::How)]) {
+    record_as(f, name, id, app.into(), fsutil::now(), entries);
+}
+
+#[test]
+fn a_sure_item_stays_when_another_app_was_seen_writing_it() {
+    use trace::How::{Observed, Timing};
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let other = f.app("Barista", "com.other.Barista");
+    cask(&f, "foo", "com.acme.Foo", &["~/.suite/foo"]);
+    let part = f.h(".suite/foo/x").parent().unwrap().to_path_buf();
+    let cache = f.h("Library/Caches/com.acme.Foo/deep/x");
+    let caches = f.env.h("Library/Caches/com.acme.Foo");
+    let selected = |p: &Path| find_item(&plan(&f, &app), p).is_some_and(Item::active);
+    assert!(selected(&part) && selected(&caches));
+    let see = |entries: &[(&Path, trace::How)]| {
+        saw(&f, "Barista", "com.other.Barista", &other, entries);
+    };
+    see(&[(&part, Timing), (&cache, Timing)]);
+    assert!(selected(&part) && selected(&caches), "time is no claim");
+    see(&[(&f.env.h(".suite"), Observed)]);
+    assert!(
+        selected(&part),
+        "a shared folder may hold a part of its own"
+    );
+    see(&[(&part, Observed), (&cache, Observed)]);
+    assert!(!selected(&part) && !selected(&caches));
+}
+
+#[test]
+fn folders_under_any_spelling_of_another_apps_name_are_its_own() {
+    use trace::How::Observed;
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    f.app("Cold Brew", "com.other.Brew");
+    let beans = f.app("Barista", "com.other.Barista");
+    fs::create_dir_all(beans.join("Contents/Frameworks/Electron Framework.framework")).unwrap();
+    f.file(
+        beans.join("Contents/Resources/app/package.json"),
+        r#"{"name":"beans-desktop"}"#,
+    );
+    let names = [
+        "cold-brew",
+        "ColdBrew",
+        "Cold Brew",
+        "cold_brew",
+        "cold.brew",
+        "beans-desktop",
+    ];
+    let theirs = names.map(|n| {
+        let x = f.h(&format!("Library/Application Support/{n}/Default/x"));
+        x.parent().unwrap().to_path_buf()
+    });
+    let entries: Vec<_> = theirs.iter().map(|p| (p.as_path(), Observed)).collect();
+    record(&f, app.clone(), fsutil::now(), &entries);
+    let p = plan(&f, &app);
+    for t in &theirs {
+        assert!(
+            find_item(&p, t).is_some_and(|i| i.blocked.is_some()),
+            "{}",
+            t.display()
+        );
+    }
+}
+
+#[test]
+fn a_record_named_by_the_exact_bundle_id_is_sure() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let dir = f.env.h("Library/Unusual");
+    let exact = f.file(dir.join("com.acme.Foo.data"), "x");
+    let loose = f.file(dir.join("foo helper"), "x");
+    let named = trace::How::Named;
+    record(
+        &f,
+        app.clone(),
+        fsutil::now(),
+        &[(&exact, named), (&loose, named)],
+    );
+    let id = Identity::of(&f.env, &app).unwrap();
+    let items = trace::evidence(&f.env, &id, &[]);
+    let sure = |p: &Path| items.iter().find(|i| i.path == p).unwrap().certainty;
+    assert_eq!(sure(&exact), Certainty::Certain);
+    assert_eq!(sure(&loose), Certainty::Likely);
+}
+
+#[test]
+fn parts_of_a_folder_that_may_go_are_blocked_one_by_one() {
+    use trace::How::{Observed, Timing};
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let other = f.app("Barista", "com.other.Barista");
+    f.app("Mocha", "com.third.Mocha");
+    f.app("Latte", "com.third.Latte");
+    cask(&f, "foo", "com.acme.Foo", &["~/.foo/foo"]);
+    f.h(".foo/foo/x");
+    let [mocha, latte, by_id, seen, timed, rest] = [
+        ".foo/mocha.json",
+        ".foo/latte",
+        ".foo/com.third.Latte",
+        ".foo/seen",
+        ".foo/timed",
+        ".foo/rest",
+    ]
+    .map(|p| f.h(p));
+    saw(
+        &f,
+        "Barista",
+        "com.other.Barista",
+        &other,
+        &[(&seen, Observed), (&timed, Timing)],
+    );
+    let p = plan(&f, &app);
+    assert!(find_item(&p, &f.env.h(".foo/foo")).is_some_and(Item::active));
+    for t in [&mocha, &latte, &by_id, &seen, &timed] {
+        assert!(
+            find_item(&p, t).is_some_and(|i| i.blocked.is_some()),
+            "{}",
+            t.display()
+        );
+    }
+    let i = find_item(&p, &rest).unwrap();
+    assert!(!i.selected && i.blocked.is_none());
+    assert!(
+        i.why.starts_with("in a folder listed for this reason: "),
+        "the reason is about the folder: {}",
+        i.why
+    );
+}
+
+#[test]
+fn a_recorded_folder_with_a_repository_is_not_opened() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    cask(&f, "foo", "com.acme.Foo", &["~/.work/foo"]);
+    f.h(".work/foo/x");
+    f.h(".work/.git/HEAD");
+    let work = f.env.h(".work");
+    record(
+        &f,
+        app.clone(),
+        fsutil::now(),
+        &[(&work, trace::How::Observed)],
+    );
+    let p = plan(&f, &app);
+    assert!(find_item(&p, &work).is_some_and(|i| !i.selected));
+    assert!(
+        !p.items
+            .iter()
+            .any(|i| i.path.starts_with(&work) && i.path != work)
+    );
+}
+
+#[test]
+fn a_time_hint_fits_the_arrival_of_the_app_or_the_start_of_its_record() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let odd = f.h("Library/Application Support/Zebra/x");
+    record(&f, app.clone(), 1, &[(&odd, trace::How::Timing)]);
+    assert!(find_item(&plan(&f, &app), &odd).is_some());
+    // An update has replaced the app since; the record still knows when it first came.
+    let gone = f.env.s("Applications/Gone.app");
+    record(&f, gone, fsutil::now(), &[(&odd, trace::How::Timing)]);
+    assert!(find_item(&plan(&f, &app), &odd).is_some());
+}
+
+#[test]
+fn a_part_only_the_second_leaving_app_is_sure_of_goes_with_it() {
+    let f = Fx::new();
+    let foo = f.app("Foo", "com.acme.Foo");
+    let bar = f.app("Barista", "com.other.Barista");
+    cask(&f, "barista", "com.other.Barista", &["~/.suite/barista"]);
+    let part = f.h(".suite/barista/x").parent().unwrap().to_path_buf();
+    let rest = f.h(".suite/rest");
+    let suite = f.env.h(".suite");
+    // Only the first app was seen writing the folder, so only its plan lists it.
+    record(
+        &f,
+        foo.clone(),
+        fsutil::now(),
+        &[(&suite, trace::How::Observed)],
+    );
+    let plans = uninstall::plan_many(&f.env, &[foo, bar], &ctl()).unwrap();
+    assert!(find_item(&plans[0], &suite).is_none(), "opened");
+    assert!(find_item(&plans[0], &rest).is_some());
+    assert!(find_item(&plans[0], &part).is_none());
+    assert!(find_item(&plans[1], &part).is_some_and(Item::active));
+}
+
+#[test]
+fn the_report_tells_new_kept_and_failed_things_apart() {
+    let f = Fx::new();
+    let foo = f.app("Foo", "com.acme.Foo");
+    let bar = f.app("Barista", "com.other.Barista");
+    f.h(".suite/rest");
+    let suite = f.env.h(".suite");
+    let seen = [(suite.as_path(), trace::How::Observed)];
+    record(&f, foo.clone(), fsutil::now(), &seen);
+    saw(&f, "Barista", "com.other.Barista", &bar, &seen);
+    let support = f.h("Library/Application Support/com.acme.Foo/x");
+    let said = |r: &uninstall::Residue, end: &str| -> Vec<(String, String)> {
+        r.left
+            .iter()
+            .filter(|l| l.what.ends_with(end))
+            .map(|l| (l.why.clone(), l.action.clone()))
+            .collect()
+    };
+    let check = |p: &uninstall::Plan| uninstall::verify(&f.env, p, &[p], &ops::Report::default());
+
+    // Kept for another app that has gone by the time of the report.
+    let p = plan(&f, &foo);
+    assert!(find_item(&p, &suite).is_some_and(|i| i.blocked.is_some()));
+    let bar_away = f.env.root.join("away");
+    fs::rename(&bar, &bar_away).unwrap();
+    let why = said(&check(&p), "/.suite");
+    assert_eq!(why.len(), 1);
+    assert_eq!(why[0].0, "Kept: Barista uses it too");
+
+    // Still the same folder, a new one in its place, and one nobody had seen.
+    let end = "/com.acme.Foo";
+    let foo_away = f.env.root.join("away too");
+    fs::rename(&foo, &foo_away).unwrap();
+    assert!(said(&check(&p), end)[0].0.contains("still there"));
+    let dir = support.parent().unwrap();
+    fs::rename(dir, f.env.root.join("old")).unwrap();
+    assert!(said(&check(&p), end).is_empty());
+    f.h("Library/Application Support/com.acme.Foo/x");
+    assert!(said(&check(&p), end)[0].0.contains("created again"));
+    f.h("Library/Logs/com.acme.Foo.new/x");
+    assert_eq!(said(&check(&p), "Foo.new")[0].0, "It came after the scan");
+
+    // What the other app's plan lists is said there, once.
+    fs::rename(&foo_away, &foo).unwrap();
+    fs::rename(&bar_away, &bar).unwrap();
+    let plans = uninstall::plan_many(&f.env, &[foo.clone(), bar.clone()], &ctl()).unwrap();
+    fs::rename(&foo, &foo_away).unwrap();
+    fs::rename(&bar, &bar_away).unwrap();
+    let all: Vec<&uninstall::Plan> = plans.iter().collect();
+    let lines: Vec<_> = plans
+        .iter()
+        .flat_map(|p| {
+            said(
+                &uninstall::verify(&f.env, p, &all, &ops::Report::default()),
+                "/.suite",
+            )
+        })
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+
+    // After a reset the app is still there to choose things for.
+    fs::rename(&foo_away, &foo).unwrap();
+    fs::remove_dir_all(f.env.data.join("trace")).unwrap();
+    let odd = f.h(".foo/x").parent().unwrap().to_path_buf();
+    let p = uninstall::plan_reset(&f.env, &foo, &ctl()).unwrap();
+    assert!(find_item(&p, &odd).is_some_and(|i| !i.selected));
+    assert!(said(&check(&p), "/.foo")[0].1.starts_with("Select it"));
+}
+
+#[test]
+fn a_folder_that_could_not_go_is_reported_once_and_not_as_created_again() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    f.h("Library/Application Support/Acme/Foo/x");
+    f.h("Library/Application Support/Acme/com.acme.Foo/x");
+    let p = plan(&f, &app);
+    let acme = f.env.h("Library/Application Support/Acme");
+    let mut p = p;
+    p.items.retain(|i| !i.path.starts_with(&acme));
+    let mut whole = Item::new(
+        acme.clone(),
+        "App data",
+        "x",
+        crate::safety::Scope::Uninstall,
+    );
+    whole.selected = true;
+    p.items.push(whole);
+    let rep = ops::Report {
+        failed: vec![ops::Failure {
+            what: f.env.pretty(&acme),
+            why: "Permission denied".into(),
+        }],
+        ..Default::default()
+    };
+    let r = uninstall::verify(&f.env, &p, &[&p], &rep);
+    let about: Vec<_> = r.left.iter().filter(|l| l.what.contains("/Acme")).collect();
+    assert_eq!(about.len(), 1, "{about:?}");
+    assert!(about[0].why.contains("Permission denied"));
+}
+
+/// Two apps, and data of the first that the second was seen writing or that has its name.
+fn entangled(f: &Fx, second: &str) -> (PathBuf, PathBuf, Vec<PathBuf>, PathBuf) {
+    use trace::How::Observed;
+    let foo = f.app("Foo", "com.acme.Foo");
+    let bar = f.app(second, "com.other.Barista");
+    cask(f, "foo", "com.acme.Foo", &["~/.suite/foo"]);
+    let dir = |p: &str| f.h(p).parent().unwrap().to_path_buf();
+    let zebra = dir("Library/Application Support/Zebra/x");
+    let part = dir(".suite/foo/x");
+    let named = dir("Library/Application Support/Barista/Default/x");
+    let own = dir("Library/Caches/com.acme.Foo/x");
+    record(
+        f,
+        foo.clone(),
+        fsutil::now(),
+        &[(&zebra, Observed), (&named, Observed)],
+    );
+    saw(
+        f,
+        "Barista",
+        "com.other.Barista",
+        &bar,
+        &[(&zebra, Observed), (&part, Observed)],
+    );
+    (foo, bar, vec![zebra, part, named], own)
+}
+
+#[test]
+fn an_app_that_may_not_go_keeps_its_data_from_the_apps_that_do() {
+    let mut f = Fx::new();
+    let (foo, bar, theirs, own) = entangled(&f, "Barista");
+    let settings = serde_json::json!({ "exclusions": [bar] }).to_string();
+    f.file(f.env.data.join("settings.json"), &settings);
+    f.env.reload_exclusions();
+    let plans = uninstall::plan_many(&f.env, &[foo.clone(), bar.clone()], &ctl()).unwrap();
+    for t in &theirs {
+        let of_foo = find_item(&plans[0], t);
+        assert!(!of_foo.is_some_and(Item::active), "{}", t.display());
+    }
+    assert!(find_item(&plans[0], &own).is_some_and(Item::active));
+    assert!(!plans[0].stays() && plans[1].stays());
+    assert_eq!(plans[1].total(), (0, 0));
+    assert!(plans[1].regs.iter().all(|r| !r.selected));
+    let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    assert!(!foo.exists() && bar.exists() && !own.exists());
+    assert!(theirs.iter().all(|t| t.exists()));
+    let left = &o.residue[0].1.left;
+    assert!(left.iter().all(|l| l.why == "Kept: Barista uses it too"));
+}
+
+#[test]
+fn an_app_that_was_unticked_keeps_its_data_from_the_apps_that_go() {
+    let f = Fx::new();
+    let (foo, bar, theirs, own) = entangled(&f, "Barista");
+    let mut plans = uninstall::plan_many(&f.env, &[foo.clone(), bar.clone()], &ctl()).unwrap();
+    for t in &theirs[..2] {
+        assert!(
+            plans
+                .iter()
+                .any(|p| find_item(p, t).is_some_and(Item::active)),
+            "both leave: {}",
+            t.display()
+        );
+    }
+    let app = plans[1].items.iter_mut().find(|i| i.path == bar).unwrap();
+    app.selected = false;
+    assert_eq!(plans[1].total(), (0, 0));
+    uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    assert!(!foo.exists() && bar.exists() && !own.exists());
+    assert!(theirs.iter().all(|t| t.exists()));
+}
+
+#[test]
+fn an_app_that_could_not_be_removed_keeps_its_data_in_either_order() {
+    for swap in [false, true] {
+        let f = Fx::new();
+        let (foo, bar, theirs, own) = entangled(&f, "Locked/Barista");
+        let mut apps = vec![foo.clone(), bar.clone()];
+        if swap {
+            apps.reverse();
+        }
+        let plans = uninstall::plan_many(&f.env, &apps, &ctl()).unwrap();
+        let locked = bar.parent().unwrap();
+        fs::set_permissions(locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+        fs::set_permissions(locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!foo.exists() && bar.exists() && !own.exists());
+        for t in &theirs {
+            assert!(t.exists(), "{swap} {}", t.display());
+            let shown = f.env.pretty(t);
+            let lines = (o.residue.iter())
+                .flat_map(|(_, r)| &r.left)
+                .filter(|l| l.what == shown);
+            assert_eq!(lines.count(), 1, "said once: {shown}");
+        }
+    }
+}
+
+#[test]
+fn what_two_leaving_apps_used_goes_after_both_and_comes_back() {
+    let f = Fx::new();
+    let (foo, bar, theirs, own) = entangled(&f, "Barista");
+    let plans = uninstall::plan_many(&f.env, &[foo.clone(), bar.clone()], &ctl()).unwrap();
+    let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    assert!(!foo.exists() && !bar.exists() && !own.exists());
+    assert!(theirs.iter().all(|t| !t.exists()));
+    assert!(o.report.kept.is_empty() && o.report.failed.is_empty());
+    assert!(o.residue.iter().all(|(_, r)| r.left.is_empty()));
+    for id in o.report.ids.iter().rev() {
+        assert!(ops::undo(&f.env, *id, &ctl()).failed.is_empty());
+    }
+    assert!(theirs.iter().all(|t| t.exists()) && foo.exists() && bar.exists() && own.exists());
+}
+
+#[test]
+fn a_recorded_folder_with_a_folder_named_after_another_app_stays() {
+    let f = Fx::new();
+    let app = f.app("Brew", "com.tree.Brew");
+    f.app("Brew Nightly", "com.tree.Brew.nightly");
+    let dir = f.env.h("Library/Application Support/TreeSoftware");
+    let theirs = f.h("Library/Application Support/TreeSoftware/Brew-Nightly/x");
+    f.h("Library/Application Support/TreeSoftware/Brew/x");
+    let seen = [(dir.as_path(), trace::How::Observed)];
+    saw(&f, "Brew", "com.tree.Brew", &app, &seen);
+    let p = plan(&f, &app);
+    assert!(!(p.items.iter()).any(|i| i.selected && theirs.starts_with(&i.path)));
+    assert!(find_item(&p, &dir).is_some_and(|i| i.blocked.is_some()));
+    let r = uninstall::verify(&f.env, &p, &[&p], &ops::Report::default());
+    let l = (r.left.iter())
+        .find(|l| l.what == f.env.pretty(&dir))
+        .unwrap();
+    assert!(l.why.ends_with("keeps files there too") && l.action.starts_with("Leave it"));
+}
+
+#[test]
+fn a_second_copy_of_the_app_keeps_recorded_and_listed_data() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let zebra = f.h("Library/Application Support/Zebra");
+    let rc = f.h(".foorc");
+    // Installed without a package.
+    f.file(
+        f.env
+            .s("opt/homebrew/Caskroom/foo/.metadata/INSTALL_RECEIPT.json"),
+        r#"{"uninstall_artifacts":[{"uninstall":[{"quit":"com.acme.Foo"}]},{"zap":[{"trash":["~/.foorc"]}]}]}"#,
+    );
+    let version = f.env.s("opt/homebrew/Caskroom/foo/1.0");
+    fs::create_dir_all(&version).unwrap();
+    std::os::unix::fs::symlink(&app, version.join("Foo.app")).unwrap();
+    record(
+        &f,
+        app.clone(),
+        fsutil::now(),
+        &[(&zebra, trace::How::Observed)],
+    );
+    let stays = |p: &Path| find_item(&plan(&f, &app), p).is_some_and(|i| i.blocked.is_some());
+    assert!(!stays(&zebra) && !stays(&rc));
+    assert!(find_item(&plan(&f, &app), &rc).is_some());
+    let copy = f.env.h("Applications/Foo Old.app");
+    f.file(
+        copy.join("Contents/Info.plist"),
+        &super::fx::info("Foo", "com.acme.Foo"),
+    );
+    f.file(copy.join("Contents/MacOS/Foo"), "#!/bin/sh\n");
+    assert!(stays(&zebra) && stays(&rc) && !stays(&app));
+}
+
+#[test]
+fn an_unreadable_app_casts_doubt_on_parts_of_an_opened_folder_too() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    cask(&f, "foo", "com.acme.Foo", &["~/.suite/foo"]);
+    let foo = f.h(".suite/foo/x").parent().unwrap().to_path_buf();
+    let pro = f.h(".suite/com.acme.Foo.pro");
+    let suite = f.env.h(".suite");
+    let seen = [(suite.as_path(), trace::How::Observed)];
+    record(&f, app.clone(), fsutil::now(), &seen);
+    let closed = f.env.s("Applications/Vendor");
+    fs::create_dir_all(&closed).unwrap();
+    let active = |p: &Path| find_item(&plan(&f, &app), p).is_some_and(Item::active);
+    assert!(active(&pro));
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let (pro_active, foo_active) = (active(&pro), active(&foo));
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!pro_active && foo_active);
+}
+
+#[test]
+fn a_folder_named_by_bundle_id_is_opened_when_another_app_wrote_in_it() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let other = f.app("Barista", "com.other.Barista");
+    let base = "Library/Application Support/com.acme.Foo";
+    let [db, beans, rest] =
+        ["com.acme.Foo.db", "beans", "rest"].map(|n| f.h(&format!("{base}/{n}")));
+    let seen = [(beans.as_path(), trace::How::Observed)];
+    saw(&f, "Barista", "com.other.Barista", &other, &seen);
+    let p = plan(&f, &app);
+    assert!(find_item(&p, &db).is_some_and(Item::active));
+    assert!(find_item(&p, &beans).is_some_and(|i| i.blocked.is_some()));
+    let rest = find_item(&p, &rest).unwrap();
+    assert!(!rest.selected && rest.blocked.is_none());
+}
+
+#[test]
+fn a_folder_of_another_app_is_not_opened_for_a_file_with_this_apps_name() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    f.app("Barista", "com.other.Barista");
+    let theirs = f.h(".barista/com.acme.Foo.json");
+    let dir = theirs.parent().unwrap();
+    record(
+        &f,
+        app.clone(),
+        fsutil::now(),
+        &[(dir, trace::How::Observed)],
+    );
+    let p = plan(&f, &app);
+    assert!(find_item(&p, dir).is_some_and(|i| i.blocked.is_some()));
+    assert!(find_item(&p, &theirs).is_none());
+}
+
+#[test]
+fn a_part_with_the_longer_bundle_id_of_another_app_stays() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    f.app("Foo Pro", "com.acme.Foo.pro");
+    cask(&f, "foo", "com.acme.Foo", &["~/.suite/foo"]);
+    f.h(".suite/foo/x");
+    let pro = f.h(".suite/com.acme.Foo.pro.json");
+    record(
+        &f,
+        app.clone(),
+        fsutil::now(),
+        &[(&f.env.h(".suite"), trace::How::Observed)],
+    );
+    assert!(find_item(&plan(&f, &app), &pro).is_some_and(|i| i.blocked.is_some()));
+}
+
+#[test]
+fn a_folder_opened_for_two_leaving_apps_still_holds_back_a_third() {
+    let f = Fx::new();
+    let foo = f.app("Foo", "com.acme.Foo");
+    let bar = f.app("Barista", "com.other.Barista");
+    let third = f.app("Mocha", "com.third.Mocha");
+    cask(&f, "barista", "com.other.Barista", &["~/.foo/barista"]);
+    f.h(".foo/barista/x");
+    let mixed = f.h(".foo/mixed/deep/com.third.Mocha/x");
+    let written = f.h(".foo/written/deep");
+    // It has the first app's name, so only the parts of the third are held back.
+    let rest = f.h(".foo/rest");
+    let folder = f.env.h(".foo");
+    let seen = [(folder.as_path(), trace::How::Observed)];
+    record(&f, foo.clone(), fsutil::now(), &seen);
+    let seen = [(written.as_path(), trace::How::Observed)];
+    saw(&f, "Mocha", "com.third.Mocha", &third, &seen);
+    let plans = uninstall::plan_many(&f.env, &[foo, bar], &ctl()).unwrap();
+    for t in [&mixed, &written] {
+        let i = (plans[0].items.iter())
+            .find(|i| t.starts_with(&i.path))
+            .unwrap();
+        assert!(i.blocked.is_some(), "{}", i.path.display());
+    }
+    assert!(find_item(&plans[0], &rest).is_some_and(|i| i.blocked.is_none()));
+}
+
+#[test]
+fn the_advice_about_kept_settings_can_be_followed() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let line = format!("export FOO=\"{}/Contents/MacOS\"\n", app.display());
+    f.file(f.env.h(".zshrc"), &line);
+    let p = plan(&f, &app);
+    let o = uninstall::run(&f.env, &[p], Mode::Recoverable, false, &ctl());
+    let left = &o.residue[0].1.left;
+    assert_eq!(left.len(), 1);
+    assert!(left[0].action.starts_with("Edit the file yourself"));
+}
+
+#[test]
+fn permissions_stay_when_the_other_copy_of_the_app_does() {
+    for swap in [false, true] {
+        let f = Fx::new();
+        let first = f.app("Foo", "com.acme.Foo");
+        let second = f.app("Old/Foo", "com.acme.Foo");
+        let cache = f.h("Library/Caches/com.acme.Foo/x");
+        let mut apps = vec![first.clone(), second.clone()];
+        if swap {
+            apps.reverse();
+        }
+        let plans = uninstall::plan_many(&f.env, &apps, &ctl()).unwrap();
+        let shared: Vec<&str> = (plans.iter().flat_map(|p| &p.regs))
+            .filter(|r| r.selected && r.title.starts_with("Privacy permissions"))
+            .map(|r| r.title.as_str())
+            .collect();
+        assert_eq!(shared.len(), 1);
+        let locked = second.parent().unwrap();
+        fs::set_permissions(locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+        fs::set_permissions(locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!first.exists() && second.exists() && cache.exists());
+        assert_eq!(o.report.ids.len(), 2);
+        let entries = crate::journal::all(&f.env);
+        let reset = |r: &crate::journal::Record| matches!(r.step, Step::Privacy { .. });
+        assert!(!entries.iter().flat_map(|e| e.done()).any(reset), "{swap}");
+    }
+}
+
+/// Homebrew's record of a cask that is a plain app, without a package.
+fn plain_cask(f: &Fx, token: &str, id: &str, app: &Path, zap: &[&str]) {
+    f.file(
+        f.env.s(format!(
+            "opt/homebrew/Caskroom/{token}/.metadata/INSTALL_RECEIPT.json"
+        )),
+        &serde_json::json!({"uninstall_artifacts": [
+            {"uninstall": [{"quit": id}]},
+            {"zap": [{"trash": zap}]}
+        ]})
+        .to_string(),
+    );
+    let version = f.env.s(format!("opt/homebrew/Caskroom/{token}/1.0"));
+    fs::create_dir_all(&version).unwrap();
+    std::os::unix::fs::symlink(app, version.join(app.file_name().unwrap())).unwrap();
+}
+
+#[test]
+fn what_homebrew_lists_stays_when_it_has_another_apps_name() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    f.app("Barista", "com.other.Barista");
+    let zap = [
+        "~/Library/Application Support/Barista",
+        "~/Library/Logs/Barista.log",
+        "~/Library/Caches/Barista/shared",
+        "~/Library/Application Support/Zebra",
+    ];
+    plain_cask(&f, "foo", "com.acme.Foo", &app, &zap);
+    f.h("Library/Application Support/Barista/x");
+    f.h("Library/Logs/Barista.log");
+    f.h("Library/Caches/Barista/shared/x");
+    f.h("Library/Application Support/Zebra/x");
+    let p = plan(&f, &app);
+    for theirs in &zap[..3] {
+        let i = find_item(&p, &f.env.h(&theirs[2..])).unwrap();
+        assert_eq!(i.blocked.as_deref(), Some("Barista uses it too"));
+    }
+    let own = find_item(&p, &f.env.h(&zap[3][2..])).unwrap();
+    assert!(own.blocked.is_none());
+}
+
+#[test]
+fn an_app_that_was_moved_keeps_what_it_was_seen_writing() {
+    use trace::How::Observed;
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let other = f.app("Barista", "com.other.Barista");
+    let zebra = f.h("Library/Application Support/Zebra/x");
+    let zebra = zebra.parent().unwrap();
+    record(&f, app.clone(), fsutil::now(), &[(zebra, Observed)]);
+    saw(
+        &f,
+        "Barista",
+        "com.other.Barista",
+        &other,
+        &[(zebra, Observed)],
+    );
+    let stays = || find_item(&plan(&f, &app), zebra).is_some_and(|i| i.blocked.is_some());
+    assert!(stays());
+    let moved = f.env.s("Applications/Coffee/Barista 2.app");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::rename(&other, &moved).unwrap();
+    assert!(stays());
+    fs::remove_dir_all(&moved).unwrap();
+    assert!(!stays(), "an app that is gone needs nothing");
+}
+
+#[test]
+fn accented_names_are_the_same_however_they_are_written() {
+    let (one, two) = ("Caf\u{e9} Noir", "Cafe\u{301} Noir");
+    assert_eq!(fsutil::composed(two), one);
+    for (app_name, folder) in [(one, two), (two, one)] {
+        let f = Fx::new();
+        let app = f.app(app_name, "com.acme.Noir");
+        let foo = f.app("Foo", "com.acme.Foo");
+        let dir = f.h(&format!("Library/Application Support/{folder}/x"));
+        let dir = dir.parent().unwrap();
+        assert!(find_item(&plan(&f, &app), dir).is_some());
+        record(
+            &f,
+            foo.clone(),
+            fsutil::now(),
+            &[(dir, trace::How::Observed)],
+        );
+        let p = plan(&f, &foo);
+        assert!(find_item(&p, dir).is_some_and(|i| i.blocked.is_some()));
+    }
+}
+
+#[test]
+fn a_recorded_file_named_after_another_app_stays() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    f.app("Barista", "com.other.Barista");
+    f.app("Logs", "com.third.Logs"); // the name of a place says nothing
+    let theirs = ["Library/Logs/Barista.log", "Library/Caches/Barista.json"].map(|p| f.h(p));
+    let own = f.h("Library/Logs/zebra.log");
+    let seen: Vec<(&Path, trace::How)> = (theirs.iter())
+        .chain([&own])
+        .map(|p| (p.as_path(), trace::How::Observed))
+        .collect();
+    record(&f, app.clone(), fsutil::now(), &seen);
+    let p = plan(&f, &app);
+    for t in &theirs {
+        assert!(find_item(&p, t).is_some_and(|i| i.blocked.is_some()));
+    }
+    assert!(find_item(&p, &own).is_some_and(Item::active));
+}
+
+#[test]
+fn a_folder_that_is_not_selected_is_opened_for_what_has_the_apps_id() {
+    let mut f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let own = f.h(".suite/com.acme.Foo.json");
+    let rest = f.h(".suite/rest");
+    let suite = f.env.h(".suite");
+    let seen = [(suite.as_path(), trace::How::Observed)];
+    record(&f, app.clone(), fsutil::now(), &seen);
+    let p = plan(&f, &app);
+    assert!(find_item(&p, &own).is_some_and(Item::active));
+    assert!(find_item(&p, &rest).is_some_and(|i| !i.selected && i.blocked.is_none()));
+
+    // Nothing is gained by opening it when that one thing may not go.
+    let settings = serde_json::json!({ "exclusions": [own] }).to_string();
+    f.file(f.env.data.join("settings.json"), &settings);
+    f.env.reload_exclusions();
+    let p = plan(&f, &app);
+    assert!(find_item(&p, &rest).is_none() && find_item(&p, &own).is_none());
+    assert!(find_item(&p, &suite).is_some_and(|i| !i.active()));
+}
+
+#[test]
+fn an_app_named_twice_is_planned_once() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let cache = f.h("Library/Caches/com.acme.Foo/x");
+    let twice = [app.clone(), app.clone()];
+    let plans = uninstall::plan_many(&f.env, &twice, &ctl()).unwrap();
+    assert_eq!(plans.len(), 1);
+    assert!(find_item(&plans[0], cache.parent().unwrap()).is_some_and(Item::active));
+}
+
+#[test]
+fn the_report_says_that_an_app_that_did_not_go_keeps_its_own_data() {
+    use trace::How::Observed;
+    let f = Fx::new();
+    let foo = f.app("Locked/Foo", "com.acme.Foo");
+    let bar = f.app("Barista", "com.other.Barista");
+    let cache = f.h("Library/Caches/com.acme.Foo/x");
+    let cache = cache.parent().unwrap();
+    let zebra = f.h("Library/Application Support/Zebra/x");
+    let zebra = zebra.parent().unwrap();
+    record(&f, foo.clone(), fsutil::now(), &[(zebra, Observed)]);
+    saw(
+        &f,
+        "Barista",
+        "com.other.Barista",
+        &bar,
+        &[(zebra, Observed)],
+    );
+    let plans = uninstall::plan_many(&f.env, &[foo.clone(), bar.clone()], &ctl()).unwrap();
+    let locked = foo.parent().unwrap();
+    fs::set_permissions(locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    fs::set_permissions(locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(foo.exists() && !bar.exists() && cache.exists() && zebra.exists());
+    let (name, of_foo) = &o.residue[0];
+    assert_eq!(name, "Foo");
+    let about = |p: &Path| {
+        let shown = f.env.pretty(p);
+        let l = of_foo.left.iter().find(|l| l.what == shown).unwrap();
+        (l.why.clone(), l.action.clone())
+    };
+    assert!(about(&foo).0.starts_with("Could not be removed"));
+    for own in [cache, zebra] {
+        let expected = ("Kept: Foo is still installed".into(), "Try again".into());
+        assert_eq!(about(own), expected);
+    }
+    let remembered = (of_foo.left.iter()).filter(|l| l.what.starts_with("Privacy"));
+    assert!(remembered.into_iter().all(|l| l.why.contains("Foo is")));
+}
+
+#[test]
+fn a_folder_listed_piece_by_piece_is_not_named_again_as_a_whole() {
+    let f = Fx::new();
+    let foo = f.app("Foo", "com.acme.Foo");
+    let bar = f.app("Barista", "com.other.Barista");
+    cask(&f, "foo", "com.acme.Foo", &["~/.suite/foo"]);
+    f.h(".suite/foo/x");
+    let rest = f.h(".suite/rest");
+    let suite = f.env.h(".suite");
+    let seen = [(suite.as_path(), trace::How::Observed)];
+    record(&f, foo.clone(), fsutil::now(), &seen);
+    saw(&f, "Barista", "com.other.Barista", &bar, &seen);
+    let of_foo = plan(&f, &foo);
+    assert!(find_item(&of_foo, &rest).is_some_and(|i| i.blocked.is_some()));
+    // The other app is still there and lists the whole folder.
+    let mut of_bar = plan(&f, &bar);
+    of_bar.items.retain(|i| !i.path.starts_with(&suite));
+    of_bar.items.push(Item::new(
+        suite.clone(),
+        "App data",
+        "x",
+        crate::safety::Scope::Uninstall,
+    ));
+    fs::remove_dir_all(&foo).unwrap();
+    fs::remove_dir_all(f.env.h(".suite/foo")).unwrap();
+    let rep = ops::Report::default();
+    let r = uninstall::verify(&f.env, &of_foo, &[&of_foo, &of_bar], &rep);
+    let lines: Vec<&str> = (r.left.iter())
+        .filter(|l| l.what.contains(".suite"))
+        .map(|l| l.what.as_str())
+        .collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].ends_with("/rest"));
+}
+
+#[test]
+fn the_numbers_leave_out_what_an_unticked_app_needs() {
+    let f = Fx::new();
+    let (foo, bar, theirs, own) = entangled(&f, "Barista");
+    let apps = [foo.clone(), bar.clone()];
+    let mut plans = uninstall::plan_many(&f.env, &apps, &ctl()).unwrap();
+    let as_planned = serde_json::to_string(&plans).unwrap();
+    uninstall::hold_back(&f.env, &mut plans, &ctl());
+    assert_eq!(serde_json::to_string(&plans).unwrap(), as_planned);
+
+    let app = plans[1].items.iter_mut().find(|i| i.path == bar).unwrap();
+    app.selected = false;
+    uninstall::hold_back(&f.env, &mut plans, &ctl());
+    let why = |p: &Path| find_item(&plans[0], p).map(|i| (i.selected, i.blocked.as_deref()));
+    for t in &theirs[..2] {
+        assert_eq!(why(t), Some((false, Some("Barista uses it too"))));
+    }
+    assert_eq!(why(&own), Some((true, None)));
+    let (count, _) = plans[0].total();
+    let files = plans[0].items.iter().filter(|i| i.active()).count();
+    let regs = plans[0].regs.iter().filter(|r| r.selected).count();
+    assert_eq!(count, files + regs);
+    let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    assert_eq!(o.report.done, count);
+    assert!(theirs.iter().all(|t| t.exists()) && bar.exists() && !foo.exists());
+}
+
+#[test]
+fn a_shared_background_item_is_stopped_with_the_last_app_that_needs_it() {
+    let f = Fx::new();
+    let foo = f.app("Foo", "com.acme.Foo");
+    let bar = f.app("Barista", "com.other.Barista");
+    let agent = f.job(
+        f.env.h("Library/LaunchAgents/com.acme.Foo.sync.plist"),
+        "com.acme.Foo.sync",
+        Path::new("/usr/bin/true"),
+    );
+    let seen = [(agent.as_path(), trace::How::Observed)];
+    saw(&f, "Barista", "com.other.Barista", &bar, &seen);
+    let plans = uninstall::plan_many(&f.env, &[foo, bar], &ctl()).unwrap();
+    assert!(find_item(&plans[0], &agent).is_some_and(Item::active));
+    let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    assert!(!agent.exists() && o.report.failed.is_empty());
+    let stops = |title: &str| {
+        let all = crate::journal::all(&f.env);
+        let e = all.iter().find(|e| e.head.title == title).unwrap();
+        (e.done())
+            .filter(|r| matches!(&r.step, Step::Unload { plist, .. } if *plist == agent))
+            .count()
+    };
+    assert_eq!((stops("Uninstall Foo"), stops("Uninstall Barista")), (0, 1));
+}
+
+#[test]
+fn an_uninstall_that_was_cancelled_changes_nothing() {
+    let f = Fx::new();
+    let (foo, bar, theirs, own) = entangled(&f, "Barista");
+    let apps = [foo.clone(), bar.clone()];
+    let plans = uninstall::plan_many(&f.env, &apps, &ctl()).unwrap();
+    let stopped = ctl();
+    stopped.stop();
+    let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &stopped);
+    assert!(o.report.cancelled && o.report.ids.is_empty() && o.residue.is_empty());
+    assert!(foo.exists() && bar.exists() && own.exists() && theirs.iter().all(|t| t.exists()));
+}
+
+#[test]
+fn that_something_appeared_with_another_app_does_not_outweigh_better_signs() {
+    use trace::How::{Observed, Timing};
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let other = f.app("Barista", "com.other.Barista");
+    let own = f.h(".suite/com.acme.Foo.json");
+    let rest = f.h(".suite/rest");
+    let log = f.h("Library/Logs/zebra.log");
+    let odd = f.h("Library/Logs/odd.log");
+    let suite = f.env.h(".suite");
+    let seen = [
+        (suite.as_path(), Observed),
+        (&log, Observed),
+        (&odd, Timing),
+    ];
+    record(&f, app.clone(), fsutil::now(), &seen);
+    assert!(find_item(&plan(&f, &app), &odd).is_some());
+    let timed = [&rest, &log, &odd].map(|p| (p.as_path(), Timing));
+    saw(&f, "Barista", "com.other.Barista", &other, &timed);
+    let p = plan(&f, &app);
+    assert!(find_item(&p, &own).is_some_and(Item::active));
+    assert!(find_item(&p, &log).is_some_and(Item::active));
+    assert!(find_item(&p, &rest).is_some_and(|i| !i.selected && i.blocked.is_none()));
+    assert!(find_item(&p, &odd).is_none(), "either app's");
+}
+
+#[test]
+fn a_folder_with_the_apps_name_that_the_app_writes_in_goes_whole() {
+    use trace::How::{Observed, SameSoftware, Timing};
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let db = f.h("Library/Application Support/Foo/db");
+    let folder = db.parent().unwrap();
+    f.h("Library/Application Support/Foo/rest");
+    let tool = f.h(".foo/db");
+    let selected = || find_item(&plan(&f, &app), folder).is_some_and(Item::active);
+    for how in [Timing, SameSoftware] {
+        record(&f, app.clone(), fsutil::now(), &[(&db, how)]);
+        assert!(!selected());
+    }
+    let seen = [(db.as_path(), Observed), (&tool, Observed)];
+    record(&f, app.clone(), fsutil::now(), &seen);
+    assert!(selected());
+    let p = plan(&f, &app);
+    assert!(find_item(&p, &f.env.h(".foo")).is_some_and(|i| !i.selected));
+
+    // Another app that writes there as well has a say, and so does one of the same name.
+    let other = f.app("Barista", "com.other.Barista");
+    let theirs = f.h("Library/Application Support/Foo/beans");
+    saw(
+        &f,
+        "Barista",
+        "com.other.Barista",
+        &other,
+        &[(&theirs, Observed)],
+    );
+    let p = plan(&f, &app);
+    assert!(find_item(&p, folder).is_none());
+    assert!(find_item(&p, &theirs).is_some_and(|i| i.blocked.is_some()));
+    fs::remove_dir_all(&other).unwrap();
+    assert!(selected());
+    let inside = f.h("Library/Application Support/Foo/Mocha/x");
+    let mocha = f.app("Mocha", "com.third.Mocha");
+    assert!(!find_item(&plan(&f, &app), folder).is_some_and(Item::active) && inside.exists());
+    fs::remove_dir_all(&mocha).unwrap();
+    f.app("Old/Foo", "com.third.Foo");
+    assert!(!selected());
+}
+
+#[test]
+fn permissions_an_unticked_copy_needs_are_said_to_be_kept_for_it() {
+    let f = Fx::new();
+    let first = f.app("Foo", "com.acme.Foo");
+    let second = f.app("Old/Foo", "com.acme.Foo");
+    f.h("Library/Caches/com.acme.Foo/x");
+    let apps = [first.clone(), second.clone()];
+    let mut plans = uninstall::plan_many(&f.env, &apps, &ctl()).unwrap();
+    let app = (plans[1].items.iter_mut()).find(|i| i.path == second);
+    app.unwrap().selected = false;
+    uninstall::hold_back(&f.env, &mut plans, &ctl());
+    let of_first = |p: &uninstall::Plan| {
+        let r = (p.regs.iter()).find(|r| r.title.starts_with("Privacy permissions"));
+        r.map(|r| (r.selected, r.blocked.clone())).unwrap()
+    };
+    let expected = (false, Some("Foo uses it too".to_owned()));
+    assert_eq!(of_first(&plans[0]), expected);
+    let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    assert!(!first.exists() && second.exists());
+    assert_eq!(o.report.done, plans[0].total().0);
+}
+
+#[test]
+fn a_list_of_homebrew_and_writing_there_are_enough_only_for_a_lone_app() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let zap = "Library/Application Support/Zebra";
+    plain_cask(
+        &f,
+        "foo",
+        "com.acme.Foo",
+        &app,
+        &["~/Library/Application Support/Zebra"],
+    );
+    let db = f.h(&format!("{zap}/db"));
+    let rest = f.h(&format!("{zap}/rest"));
+    let seen = [(db.as_path(), trace::How::Observed)];
+    record(&f, app.clone(), fsutil::now(), &seen);
+    assert!(find_item(&plan(&f, &app), &f.env.h(zap)).is_some_and(Item::active));
+    f.app("Two", "com.acme.Two");
+    let p = plan(&f, &app);
+    assert!(find_item(&p, &db).is_some_and(Item::active));
+    assert!(find_item(&p, &rest).is_some_and(|i| !i.selected));
+}
+
+#[test]
+fn the_report_says_why_settings_and_documents_are_still_there() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let line = format!("export FOO=\"{}/Contents/MacOS\"\n", app.display());
+    f.file(f.env.h(".zshrc"), &line);
+    let work = f.h("Documents/Foo/letter.txt");
+    let mut p = plan(&f, &app);
+    let n = (p.regs.iter()).position(|r| matches!(r.step, Step::Lines { .. }));
+    let n = n.unwrap();
+    let title = p.regs[n].title.clone();
+    let shown = p.regs[n].step.describe(&f.env);
+    let said = |p: &uninstall::Plan, rep: &ops::Report, what: &str| {
+        let left = uninstall::verify(&f.env, p, &[p], rep).left;
+        let l = left.into_iter().find(|l| l.what == what).unwrap();
+        (l.why, l.action)
+    };
+    let nothing = ops::Report::default();
+    let own = |r: &(String, String)| r.0 == "Kept: Foo is still installed";
+    p.regs[n].selected = true;
+    assert!(own(&said(&p, &nothing, &title)));
+    p.regs[n].selected = false;
+    let why = said(&p, &nothing, &title).0;
+    assert!(why.starts_with("Kept: you did not select it (refers to the app: export FOO="));
+
+    fs::remove_dir_all(&app).unwrap();
+    p.regs[n].selected = true;
+    let note = |what: &str, why: &str| {
+        vec![ops::Failure {
+            what: what.into(),
+            why: why.into(),
+        }]
+    };
+    let kept = ops::Report {
+        kept: note(&title, "Barista uses it too"),
+        ..Default::default()
+    };
+    let failed = ops::Report {
+        failed: note(&shown, "it is locked"),
+        ..Default::default()
+    };
+    assert_eq!(said(&p, &nothing, &title).0, "macOS still lists it");
+    let (why, action) = said(&p, &kept, &title);
+    assert_eq!(why, "Kept: Barista uses it too");
+    assert!(action.starts_with("Leave it"));
+    assert_eq!(
+        said(&p, &failed, &title).0,
+        "Could not be removed: it is locked"
+    );
+    p.regs[n].selected = false;
+    p.regs[n].blocked = Some("Barista uses it too".into());
+    assert_eq!(said(&p, &nothing, &title).0, "Kept: Barista uses it too");
+
+    let folder = f.env.pretty(work.parent().unwrap());
+    let (why, action) = said(&p, &nothing, &folder);
+    assert_eq!(why, "Kept: it may be your own work");
+    assert!(action.starts_with("Delete it in Finder"));
+}
+
+/// Two apps with a hidden folder each and a profile that names both.
+fn profiled(f: &Fx, text: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let foo = f.app("Foo", "com.acme.Foo");
+    let bar = f.app("Barista", "com.other.Barista");
+    f.h(".foo/bin/x");
+    f.h(".barista/bin/x");
+    let zshrc = f.file(f.env.h(".zshrc"), text);
+    (foo, bar, zshrc)
+}
+
+fn select_lines(p: &mut uninstall::Plan) {
+    for r in &mut p.regs {
+        r.selected |= matches!(r.step, Step::Lines { .. }) && r.blocked.is_none();
+    }
+}
+
+#[test]
+fn lines_of_a_shell_profile_come_back_with_every_undo() {
+    let text = "export A=1\n# foo\nexport PATH=\"$HOME/.foo/bin:$PATH\"\nexport B=2\n\
+                alias foo=~/.foo/bin/x\nexport PATH=\"$HOME/.barista/bin:$PATH\"\n";
+    let f = Fx::new();
+    let (foo, bar, zshrc) = profiled(&f, text);
+    let mut plans = uninstall::plan_many(&f.env, &[foo, bar], &ctl()).unwrap();
+    plans.iter_mut().for_each(select_lines);
+    let said = |p: &uninstall::Plan| {
+        let r = p.regs.iter().find(|r| r.title.contains("zshrc")).unwrap();
+        (r.title.clone(), r.why.clone())
+    };
+    let (title, why) = said(&plans[0]);
+    assert_eq!(title, "3 lines in ~/.zshrc");
+    assert!(why.contains("# foo") && why.contains("$PATH") && why.contains("alias foo"));
+    let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    assert!(o.report.failed.is_empty(), "{:?}", o.report.failed);
+    assert_eq!(
+        fs::read_to_string(&zshrc).unwrap(),
+        "export A=1\nexport B=2\n"
+    );
+    for id in o.report.ids.iter().rev() {
+        let r = ops::undo(&f.env, *id, &ctl());
+        assert!(r.failed.is_empty(), "{:?}", r.failed);
+    }
+    assert_eq!(fs::read_to_string(&zshrc).unwrap(), text);
+}
+
+#[test]
+fn a_line_that_something_else_needs_too_stands_alone() {
+    let text = "export PATH=\"$HOME/.foo/bin:$HOME/.barista/bin:$PATH\"\n\
+                export PATH=\"${HOME}/.foo/bin:$HOME/tools:$PATH\"\n\
+                [ -s ~/.foo/env ] && . ~/.foo/env 2>/dev/null\n\
+                alias both='~/.foo/bin/x /Applications/Other.app/y'\n";
+    let f = Fx::new();
+    let (foo, bar, zshrc) = profiled(&f, text);
+    let mut p = plan(&f, &foo);
+    let used = Some("Barista uses it too".to_owned());
+    assert_eq!(
+        line_entries(&p),
+        [
+            (vec![0], Certainty::Possible, used),
+            (vec![1], Certainty::Possible, None),
+            (vec![3], Certainty::Possible, None),
+            (vec![2], Certainty::Likely, None),
+        ]
+    );
+    // With the other app gone too, nobody is known to need the first one.
+    let both = uninstall::plan_many(&f.env, &[foo, bar], &ctl()).unwrap();
+    assert!(line_entries(&both[0]).iter().all(|l| l.2.is_none()));
+
+    // Chosen by hand they go in one edit. What an installed app uses stays even then.
+    for r in &mut p.regs {
+        r.selected |= matches!(r.step, Step::Lines { .. });
+    }
+    let o = uninstall::run(&f.env, &[p], Mode::Recoverable, false, &ctl());
+    assert!(o.report.failed.is_empty(), "{:?}", o.report.failed);
+    let first = text.lines().next().unwrap();
+    assert_eq!(fs::read_to_string(&zshrc).unwrap(), format!("{first}\n"));
+    let kept = (o.residue[0].1.left.iter()).find(|l| l.what.contains("zshrc"));
+    assert_eq!(kept.unwrap().why, "Kept: Barista uses it too");
+    assert!(ops::undo(&f.env, o.report.ids[0], &ctl()).failed.is_empty());
+    assert_eq!(fs::read_to_string(&zshrc).unwrap(), text);
+}
+
+#[test]
+fn the_rest_of_a_developers_folder_is_shown_when_no_other_app_of_theirs_stays() {
+    let f = Fx::new();
+    let foo = f.app("Foo", "com.acme.Foo");
+    let own = f.h("Library/Application Support/Acme/Foo/x");
+    let rest = f.h("Library/Application Support/Acme/license.db");
+    f.app("Barista", "com.other.Barista");
+    let theirs = f.h("Library/Application Support/Acme/Barista/x");
+    let theirs = theirs.parent().unwrap();
+    let p = plan(&f, &foo);
+    assert!(find_item(&p, own.parent().unwrap()).is_some());
+    assert!(find_item(&p, &rest).is_some_and(|i| !i.selected && i.blocked.is_none()));
+    assert!(find_item(&p, theirs).is_some_and(|i| i.blocked.is_some()));
+    let o = uninstall::run(&f.env, &[p], Mode::Recoverable, false, &ctl());
+    let shown = f.env.pretty(&rest);
+    assert!(rest.exists() && o.residue[0].1.left.iter().any(|l| l.what == shown));
+
+    let foo = f.app("Foo", "com.acme.Foo");
+    let two = f.app("Two", "com.acme.Two");
+    assert!(find_item(&plan(&f, &foo), &rest).is_none());
+    let both = uninstall::plan_many(&f.env, &[foo, two], &ctl()).unwrap();
+    assert!(find_item(&both[0], &rest).is_some_and(|i| !i.selected));
+}
+
+#[test]
+fn a_file_with_the_id_of_an_app_that_leaves_too_goes_from_a_shared_folder() {
+    let f = Fx::new();
+    let foo = f.app("Foo", "com.acme.Foo");
+    let bar = f.app("Barista", "com.other.Barista");
+    let third = f.app("Mocha", "com.third.Mocha");
+    let [a, b, c, rest] = ["com.acme.Foo", "com.other.Barista", "com.third.Mocha", "x"]
+        .map(|n| f.h(&format!(".shared/{n}.json")));
+    let shared = f.env.h(".shared");
+    let seen = [(shared.as_path(), trace::How::Observed)];
+    record(&f, foo.clone(), fsutil::now(), &seen);
+    saw(&f, "Barista", "com.other.Barista", &bar, &seen);
+    // The third stays: its file does.
+    let plans = uninstall::plan_many(&f.env, &[foo.clone(), bar.clone()], &ctl()).unwrap();
+    assert!((plans.iter()).all(|p| !find_item(p, &c).is_some_and(Item::active)));
+    let plans = uninstall::plan_many(&f.env, &[foo, bar, third], &ctl()).unwrap();
+    let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    assert!(![a, b, c].iter().any(|p| p.exists()) && rest.exists());
+    assert_eq!(
+        o.residue.iter().map(|(_, r)| r.left.len()).sum::<usize>(),
+        1
+    );
+    // It is named once, but the other app that used the folder says so.
+    let count = |(n, r): &(String, uninstall::Residue)| r.verdict(n).starts_with("What is left");
+    assert_eq!(o.residue.iter().filter(|r| count(r)).count(), 1);
+}
+
+#[test]
+fn what_is_listed_for_another_app_still_counts_in_the_verdict() {
+    for swap in [false, true] {
+        let f = Fx::new();
+        let (foo, bar, theirs, _) = entangled(&f, "Locked/Barista");
+        let mut apps = vec![foo, bar.clone()];
+        if swap {
+            apps.reverse();
+        }
+        let plans = uninstall::plan_many(&f.env, &apps, &ctl()).unwrap();
+        let locked = bar.parent().unwrap();
+        fs::set_permissions(locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+        fs::set_permissions(locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(theirs.iter().all(|t| t.exists()));
+        let (name, r) = (o.residue.iter()).find(|(n, _)| n == "Foo").unwrap();
+        assert!(
+            !r.verdict(name).starts_with("Nothing"),
+            "{swap}: {}",
+            r.verdict(name)
+        );
+    }
+}
+
+#[test]
+fn a_folder_that_could_not_be_read_says_what_helps() {
+    use std::io::Error;
+    let closed = |n| find::closed(&Error::from_raw_os_error(n));
+    assert_eq!(closed(libc::EPERM), crate::item::NEEDS_FDA);
+    assert!(closed(libc::EACCES).contains("could not inspect"));
+
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let dir = f.h("Library/Application Support/com.acme.Foo/inner/x");
+    let inner = dir.parent().unwrap();
+    fs::set_permissions(inner, fs::Permissions::from_mode(0o000)).unwrap();
+    let p = plan(&f, &app);
+    let o = uninstall::run(&f.env, &[p], Mode::Recoverable, false, &ctl());
+    fs::set_permissions(inner, fs::Permissions::from_mode(0o755)).unwrap();
+    let l = (o.residue[0].1.left.iter()).find(|l| l.what.ends_with("com.acme.Foo"));
+    assert_eq!(l.unwrap().action, "Check access and scan again");
+
+    // A folder that is left is not said to be unchecked as well.
+    let app = f.app("Two", "com.acme.Two");
+    let dir = f.h("Library/Application Support/Acme/x");
+    let dir = dir.parent().unwrap();
+    let two = [(dir, trace::How::Observed)];
+    saw(&f, "Two", "com.acme.Two", &app, &two);
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let p = plan(&f, &app);
+    let o = uninstall::run(
+        &f.env,
+        std::slice::from_ref(&p),
+        Mode::Recoverable,
+        false,
+        &ctl(),
+    );
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+    let r = &o.residue[0].1;
+    let shown = f.env.pretty(dir);
+    assert!(p.unread.iter().any(|u| u == dir) && r.left.iter().any(|l| l.what == shown));
+    assert!(!r.unchecked.iter().any(|l| l.what == shown));
+
+    let mut items = p.items;
+    items[0].blocked = Some(crate::item::NEEDS_FDA.into());
+    assert_eq!(find::kept_from_owl(&items), [items[0].path.clone()]);
+}
+
+#[test]
+fn what_a_cancelled_uninstall_left_can_be_tried_again() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let cache = f.h("Library/Caches/com.acme.Foo/x");
+    let p = plan(&f, &app);
+    fs::remove_dir_all(&app).unwrap();
+    let rep = ops::Report {
+        cancelled: true,
+        ..Default::default()
+    };
+    let r = uninstall::verify(&f.env, &p, &[&p], &rep);
+    let shown = f.env.pretty(cache.parent().unwrap());
+    let l = r.left.iter().find(|l| l.what == shown).unwrap();
+    assert_eq!(l.why, "Kept: you stopped before it was removed");
+    assert_eq!(l.action, "Try again");
+}
+
+#[test]
+fn the_name_an_app_has_in_the_language_of_the_user_counts() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let own = f.h("Library/Application Support/Acme/Trò Chơi/x");
+    let own = own.parent().unwrap();
+    f.app("Two", "com.acme.Two");
+    f.file(
+        app.join("Contents/Resources/vi.lproj/InfoPlist.strings"),
+        "\"CFBundleDisplayName\" = \"Trò Chơi\";\n",
+    );
+    f.file(
+        app.join("Contents/Resources/fr.lproj/InfoPlist.strings"),
+        "\"CFBundleName\" = \"Jeu Simple\";\n",
+    );
+    assert!(find_item(&plan(&f, &app), own).is_none());
+    f.file(
+        f.env.h("Library/Preferences/.GlobalPreferences.plist"),
+        "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>AppleLanguages</key><array><string>vi-VN</string></array></dict></plist>",
+    );
+    assert!(find_item(&plan(&f, &app), own).is_some_and(|i| i.certainty == Certainty::Likely));
+    let names = Identity::of(&f.env, &app).unwrap().names;
+    assert!(!names.contains(&"jeu simple".to_owned()));
+}
+
+#[test]
+fn permissions_two_copies_share_go_once_with_the_last_one() {
+    let f = Fx::new();
+    let first = f.app("Foo", "com.acme.Foo");
+    let second = f.app("Old/Foo", "com.acme.Foo");
+    let plans = uninstall::plan_many(&f.env, &[first, second], &ctl()).unwrap();
+    let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    assert!(o.report.kept.is_empty(), "{:?}", o.report.kept);
+    let entries = crate::journal::all(&f.env);
+    let of = |id: u64| {
+        let e = entries.iter().find(|e| e.head.id == id).unwrap();
+        (e.records.iter())
+            .filter(|r| matches!(r.step, Step::Privacy { .. }))
+            .count()
+    };
+    assert_eq!((of(o.report.ids[0]), of(o.report.ids[1])), (0, 1));
+}
+
+#[test]
+fn a_repository_is_not_opened_for_what_lies_in_it() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let own = f.h("Library/Application Support/Zebra/com.acme.Foo.json");
+    let zebra = own.parent().unwrap();
+    let seen = [(zebra, trace::How::SameSoftware)];
+    record(&f, app.clone(), fsutil::now(), &seen);
+    assert!(find_item(&plan(&f, &app), &own).is_some_and(Item::active));
+    f.h("Library/Application Support/Zebra/.git/HEAD");
+    let p = plan(&f, &app);
+    assert!(find_item(&p, &own).is_none());
+    assert!(find_item(&p, zebra).is_some_and(|i| !i.active()));
+}
+
+#[test]
+fn an_app_outside_the_usual_places_keeps_what_it_was_seen_writing() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let zebra = f.h("Library/Application Support/Zebra/x");
+    let zebra = zebra.parent().unwrap();
+    let away = f.env.h("Games/Barista.app");
+    f.file(
+        away.join("Contents/Info.plist"),
+        &super::fx::info("Barista", "com.other.Barista"),
+    );
+    let seen = [(zebra, trace::How::Observed)];
+    record(&f, app.clone(), fsutil::now(), &seen);
+    saw(&f, "Barista", "com.other.Barista", &away, &seen);
+    let stays = || find_item(&plan(&f, &app), zebra).is_some_and(|i| i.blocked.is_some());
+    assert!(stays());
+    fs::remove_dir_all(&away).unwrap();
+    assert!(!stays());
+}
+
+#[test]
+fn a_product_folder_and_a_crash_report_are_told_by_the_name() {
+    let f = Fx::new();
+    let app = f.app("Caf\u{e9}", "com.acme.Bean");
+    f.app("Two", "com.acme.Two");
+    let report = f.file(
+        f.env
+            .h("Library/Logs/DiagnosticReports/Cafe\u{301}-2026-01-01.ips"),
+        "{\"bundleID\":\"com.acme.Bean\"}\n{}",
+    );
+    let product = f.h("Library/Application Support/Acme/Bean/x");
+    let product = product.parent().unwrap();
+    let p = plan(&f, &app);
+    assert!(find_item(&p, &report).is_some_and(Item::active));
+    assert!(find_item(&p, product).is_some_and(Item::active));
+    f.app("Bean", "com.other.Bean");
+    assert!(find_item(&plan(&f, &app), product).is_some_and(|i| i.blocked.is_some()));
+}
+
+#[test]
+fn an_empty_folder_of_an_app_that_did_not_go_stays() {
+    let f = Fx::new();
+    let foo = f.app("Foo", "com.acme.Foo");
+    let bar = f.app("Locked/Barista", "com.other.Barista");
+    let own = f.h("Library/Application Support/Barista/com.acme.Foo/x");
+    let folder = own.ancestors().nth(2).unwrap();
+    let plans = uninstall::plan_many(&f.env, &[bar.clone(), foo.clone()], &ctl()).unwrap();
+    let locked = bar.parent().unwrap();
+    fs::set_permissions(locked, fs::Permissions::from_mode(0o555)).unwrap();
+    uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    fs::set_permissions(locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!foo.exists() && bar.exists() && !own.exists() && folder.exists());
+}
+
+#[test]
+fn what_a_search_no_longer_lists_is_not_held_back_for_others() {
+    let f = Fx::new();
+    let foo = f.app("Foo", "com.acme.Foo");
+    let bar = f.app("Barista", "com.other.Barista");
+    let rc = f.h(".oddrc");
+    let seen = [(rc.as_path(), trace::How::Observed)];
+    record(&f, foo.clone(), fsutil::now(), &seen);
+    let apps = [foo.clone(), bar.clone()];
+    let mut plans = uninstall::plan_many(&f.env, &apps, &ctl()).unwrap();
+    plans[0]
+        .items
+        .iter_mut()
+        .find(|i| i.path == rc)
+        .unwrap()
+        .selected = true;
+    let app = plans[1].items.iter_mut().find(|i| i.path == bar).unwrap();
+    app.selected = false;
+    fs::remove_dir_all(f.env.data.join("trace")).unwrap();
+    uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    assert!(!foo.exists() && bar.exists() && !rc.exists());
+}
+
+#[test]
+fn an_unreadable_app_casts_doubt_on_files_of_the_other_apps_that_leave() {
+    let f = Fx::new();
+    let foo = f.app("Foo", "com.acme.Foo");
+    let bar = f.app("Barista", "com.other.Barista");
+    f.h(".suite/com.acme.Foo.json");
+    let pro = f.h(".suite/com.other.Barista.pro");
+    let suite = f.env.h(".suite");
+    let seen = [(suite.as_path(), trace::How::Observed)];
+    record(&f, foo.clone(), fsutil::now(), &seen);
+    let closed = f.env.s("Applications/Vendor");
+    fs::create_dir_all(&closed).unwrap();
+    let active = || {
+        let plans = uninstall::plan_many(&f.env, &[foo.clone(), bar.clone()], &ctl()).unwrap();
+        (plans.iter()).any(|p| find_item(p, &pro).is_some_and(Item::active))
+    };
+    assert!(active());
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let still = active();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!still);
+}
+
+/// The numbers of the lines each entry takes, and which app keeps them.
+fn line_entries(p: &uninstall::Plan) -> Vec<(Vec<usize>, Certainty, Option<String>)> {
+    (p.regs.iter())
+        .filter_map(|r| match &r.step {
+            Step::Lines { lines, .. } => Some((
+                lines.iter().map(|l| l.0).collect(),
+                r.certainty,
+                r.blocked.clone(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_line_is_kept_for_the_very_app_whose_path_it_has() {
+    let f = Fx::new();
+    let mocha = f.app("Big Mocha", "com.third.Mocha");
+    f.app("Big Latte", "com.third.Latte");
+    let gone = mocha.with_file_name("Big Tea.app");
+    let text = format!(
+        "export PATH=\"$HOME/.foo/bin:$HOME/.foo-extra/bin:$PATH\"\n\
+         alias a='~/.foo/bin/x \"{}/Contents/MacOS/x\"'\n\
+         alias b='~/.foo/bin/x \"{}/Contents/MacOS/x\"'\n",
+        mocha.display(),
+        gone.display()
+    );
+    let (foo, _, _) = profiled(&f, &text);
+    let used = Some("Big Mocha uses it too".to_owned());
+    assert_eq!(
+        line_entries(&plan(&f, &foo)),
+        [
+            (vec![0], Certainty::Possible, None),
+            (vec![1], Certainty::Possible, used),
+            (vec![2], Certainty::Possible, None),
+        ]
+    );
+}
+
+#[test]
+fn a_line_inside_a_longer_command_stands_alone() {
+    let text = "if [ -f ~/.foo/env ]; then\n  . ~/.foo/env\nfi\n\
+                if [ -f ~/.foo/env ]; then . ~/.foo/env; fi\n\
+                foo() {\n  ~/.foo/bin/x\n}\n\
+                x \\\n  ~/.foo/bin/x\n\
+                # if foo is there: ~/.foo/env\nalias foo=~/.foo/bin/x\n";
+    let f = Fx::new();
+    let (foo, _, _) = profiled(&f, text);
+    assert_eq!(
+        line_entries(&plan(&f, &foo)),
+        [
+            (vec![0], Certainty::Possible, None),
+            (vec![1], Certainty::Possible, None),
+            (vec![5], Certainty::Possible, None),
+            (vec![8], Certainty::Possible, None),
+            (vec![3, 9, 10], Certainty::Possible, None),
+        ]
+    );
+}
+
+#[test]
+fn a_shared_line_you_choose_stays_when_the_other_app_could_not_go() {
+    let f = Fx::new();
+    let foo = f.app("Foo", "com.acme.Foo");
+    let bar = f.app("Locked/Barista", "com.other.Barista");
+    f.h(".foo/bin/x");
+    f.h(".barista/bin/x");
+    let text = "export PATH=\"$HOME/.foo/bin:$HOME/.barista/bin:$PATH\"\n";
+    let zshrc = f.file(f.env.h(".zshrc"), text);
+    let mut plans = uninstall::plan_many(&f.env, &[foo.clone(), bar.clone()], &ctl()).unwrap();
+    plans.iter_mut().for_each(select_lines);
+    let locked = bar.parent().unwrap();
+    fs::set_permissions(locked, fs::Permissions::from_mode(0o555)).unwrap();
+    uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    fs::set_permissions(locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!foo.exists() && bar.exists());
+    assert_eq!(fs::read_to_string(&zshrc).unwrap(), text);
+}
+
+#[test]
+fn an_app_is_not_called_gone_when_what_it_left_is_listed_for_another() {
+    for locked in [false, true] {
+        let f = Fx::new();
+        let bar = f.app("Locked/Barista", "com.other.Barista");
+        let foo = f.app("Foo", "com.acme.Foo");
+        let zebra = f.h("Library/Application Support/Zebra/x");
+        let zebra = zebra.parent().unwrap();
+        let seen = [(zebra, trace::How::Observed)];
+        record(&f, foo.clone(), fsutil::now(), &seen);
+        saw(&f, "Barista", "com.other.Barista", &bar, &seen);
+        let mut plans = uninstall::plan_many(&f.env, &[bar.clone(), foo], &ctl()).unwrap();
+        let i = plans[0].items.iter_mut().find(|i| i.path == zebra).unwrap();
+        i.selected = false;
+        let folder = bar.parent().unwrap();
+        let mode = if locked { 0o555 } else { 0o755 };
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+        let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+        if locked {
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert!(zebra.exists() && bar.exists() == locked);
+        let (name, r) = &o.residue[1];
+        assert!(name == "Foo" && r.left.is_empty(), "{:?}", r.left);
+        assert_eq!(
+            r.verdict(name),
+            "What is left of Foo is listed with the other apps."
+        );
+    }
+}
+
+#[test]
+fn all_does_not_take_what_only_a_guess_ties_to_the_app() {
+    let f = Fx::new();
+    let app = f.app("Orbit", "com.nova.Orbit");
+    let names = [
+        "Library/Logs/Orbit.log",
+        "Library/Application Support/Orbit.db",
+        "Library/Application Support/orbit-extra/x",
+        ".cache/orbit-runtimes/x",
+        ".orbitrc",
+        ".orbit.json",
+    ];
+    let mut files: Vec<PathBuf> = names.iter().map(|n| f.h(n)).collect();
+    for k in [2, 3] {
+        files[k].pop();
+    }
+    let other = f.h("Library/Logs/Orbital.log");
+    let folder = f.h("Library/Application Support/Orbit/x");
+    let mut p = plan(&f, &app);
+    p.items.iter_mut().for_each(|i| i.select_with_all(true));
+    for x in &files {
+        let i = find_item(&p, x).unwrap_or_else(|| panic!("{} is not listed", x.display()));
+        assert!(i.by_hand && !i.selected && i.blocked.is_none(), "{i:?}");
+    }
+    assert!(find_item(&p, &other).is_none());
+    assert!(find_item(&p, folder.parent().unwrap()).is_some_and(Item::active));
+
+    // What another installed app may have named is not even listed.
+    f.app("Orbit Extra", "com.other.Extra");
+    assert!(find_item(&plan(&f, &app), &files[2]).is_none());
+}
+
+#[test]
+fn a_folder_every_app_uses_is_not_opened_for_an_app_with_its_name() {
+    let f = Fx::new();
+    let app = f.app("Local", "com.acme.Local");
+    let own = f.h(".local/share/com.acme.Local/x");
+    let history = f.h(".local/share/fish/fish_history");
+    let state = f.h(".local/state/other/x");
+    let mut p = plan(&f, &app);
+    p.items.iter_mut().for_each(|i| i.select_with_all(true));
+    assert!(find_item(&p, own.parent().unwrap()).is_some_and(Item::active));
+    for x in [&history, &state] {
+        assert!(!p.items.iter().any(|i| x.starts_with(&i.path)));
+    }
+}
+
+#[test]
+fn a_crash_report_of_another_program_is_not_listed_by_its_time() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let dir = "Library/Logs/DiagnosticReports";
+    let other = f.h(&format!("{dir}/helperd_2026-01-01.cpu_resource.diag"));
+    let own = f.h(&format!("{dir}/Foo_2026-01-01.cpu_resource.diag"));
+    let seen = [
+        (other.as_path(), trace::How::Timing),
+        (own.as_path(), trace::How::Timing),
+    ];
+    record(&f, app.clone(), fsutil::now(), &seen);
+    let p = plan(&f, &app);
+    assert!(find_item(&p, &other).is_none() && find_item(&p, &own).is_some());
+}
+
+#[test]
+fn what_the_shell_reads_as_one_command_is_not_taken_apart() {
+    let alone = [
+        "load() {\n  . ~/.foo/env\n}",
+        "load(){\n. ~/.foo/env\n}",
+        "(\n. ~/.foo/env\n)",
+        "command -v foo &&\n. ~/.foo/env",
+        "true |\n~/.foo/bin/x",
+        "export PATH=\"$HOME/.foo/bin:$PATH\"; export EDITOR=vim",
+        ". ~/.foo/env; eval \"$(starship init bash)\"",
+        ". ~/.foo/env && echo hello",
+        "cat <<EOF\n~/.foo/env\nEOF",
+        "X=\"one\n~/.foo/env\"",
+        "for f in ~/.foo/*.sh\ndo\n:\ndone",
+        "if true; then\necho fi\n. ~/.foo/env\nfi",
+    ];
+    let together = [
+        "[ -s ~/.foo/env ] && . ~/.foo/env 2>&1",
+        "export PATH=\"$HOME/.foo/bin:$PATH\"; export PATH # it's Foo",
+        "if [ -f ~/.foo/env ]; then . ~/.foo/env; fi",
+        "alias foo='~/.foo/bin/x; ~/.foo/bin/y'",
+        "echo done # don't\n. ~/.foo/env",
+    ];
+    let shown = |text: &str| {
+        let f = Fx::new();
+        let (foo, _, _) = profiled(&f, &format!("{text}\nexport LAST=1\n"));
+        let p = plan(&f, &foo);
+        let lines = p
+            .regs
+            .iter()
+            .filter(|r| matches!(r.step, Step::Lines { .. }));
+        lines.map(|r| r.why.clone()).collect::<Vec<_>>()
+    };
+    for t in alone {
+        let v = shown(t);
+        assert!(!v.is_empty(), "{t}");
+        assert!(
+            !v.iter().any(|w| w.starts_with("refers to the app: ")),
+            "{t}: {v:?}"
+        );
+    }
+    for t in together {
+        let v = shown(t);
+        assert!(
+            v.len() == 1 && v[0].starts_with("refers to the app: "),
+            "{t}: {v:?}"
+        );
+    }
+}
+
+#[test]
+fn lines_are_found_when_their_hidden_folder_is_looked_into() {
+    let f = Fx::new();
+    let app = f.app("Alpha", "com.acme.Alpha");
+    f.h(".acme/com.acme.Alpha.json");
+    let env = f.h(".acme/env");
+    let own = f.h("Library/Application Support/Alpha Tools/bin/x");
+    let text = ". ~/.acme/env\nalias x=~/Library/Application\\ Support/Alpha\\ Tools/bin/x\n";
+    let zshrc = f.file(f.env.h(".zshrc"), text);
+    let seen = [
+        (f.env.h(".acme"), trace::How::Observed),
+        (
+            own.ancestors().nth(2).unwrap().to_path_buf(),
+            trace::How::Observed,
+        ),
+    ];
+    let seen: Vec<_> = seen.iter().map(|(p, h)| (p.as_path(), *h)).collect();
+    saw(&f, "Alpha", "com.acme.Alpha", &app, &seen);
+    let p = plan(&f, &app);
+    assert!(find_item(&p, &env).is_some_and(|i| i.by_hand && !i.selected));
+    assert_eq!(
+        line_entries(&p),
+        [
+            (vec![0], Certainty::Possible, None),
+            (vec![1], Certainty::Likely, None),
+        ]
+    );
+    let o = uninstall::run(&f.env, &[p], Mode::Recoverable, false, &ctl());
+    let left: Vec<&str> = o.residue[0]
+        .1
+        .left
+        .iter()
+        .map(|l| l.what.as_str())
+        .collect();
+    assert!(left.contains(&"Line 1 in ~/.zshrc") && left.contains(&"Line 2 in ~/.zshrc"));
+    assert_eq!(fs::read_to_string(zshrc).unwrap(), text);
+}
+
+#[test]
+fn a_line_that_is_there_twice_goes_for_each_app() {
+    let text = ". ~/.foo/env\nA=1\n. ~/.barista/env\n. ~/.foo/env\nB=2\n. ~/.barista/env\n";
+    let f = Fx::new();
+    let (foo, bar, zshrc) = profiled(&f, text);
+    let mut plans = uninstall::plan_many(&f.env, &[foo, bar], &ctl()).unwrap();
+    plans.iter_mut().for_each(select_lines);
+    let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    assert!(o.report.failed.is_empty(), "{:?}", o.report.failed);
+    assert_eq!(fs::read_to_string(&zshrc).unwrap(), "A=1\nB=2\n");
+    for id in o.report.ids.iter().rev() {
+        assert!(ops::undo(&f.env, *id, &ctl()).failed.is_empty());
+    }
+    assert_eq!(fs::read_to_string(&zshrc).unwrap(), text);
+}
+
+#[test]
+fn what_an_app_that_stayed_may_need_is_not_to_be_deleted_by_hand() {
+    let f = Fx::new();
+    let foo = f.app("Foo", "com.acme.Foo");
+    let two = f.app("Locked/Two", "com.acme.Two");
+    f.h("Library/Application Support/Acme/Foo/x");
+    let rest = f.h("Library/Application Support/Acme/shared.db");
+    let plans = uninstall::plan_many(&f.env, &[foo.clone(), two.clone()], &ctl()).unwrap();
+    let locked = two.parent().unwrap();
+    fs::set_permissions(locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let o = uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    fs::set_permissions(locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!foo.exists() && two.exists() && rest.exists());
+    let shown = f.env.pretty(&rest);
+    let mut left = o.residue.iter().flat_map(|(_, r)| &r.left);
+    let l = left.find(|l| l.what == shown).unwrap();
+    assert!(l.why.contains("Two is still installed"), "{l:?}");
+    assert_eq!(l.action, "Leave it. Another app needs it");
+}
+
+#[test]
+fn a_fish_profile_is_read_the_way_fish_does() {
+    let text = "if test -e x\n  . ~/.foo/env\nelse if test -e y\n  echo\nend\n. ~/.foo/env\n\
+                switch x\ncase y\n  . ~/.foo/env\nend\n. ~/.foo/env\n";
+    let f = Fx::new();
+    let foo = f.app("Foo", "com.acme.Foo");
+    f.h(".foo/env");
+    f.file(f.env.h(".config/fish/config.fish"), text);
+    assert_eq!(
+        line_entries(&plan(&f, &foo)),
+        [
+            (vec![1], Certainty::Possible, None),
+            (vec![8], Certainty::Possible, None),
+            (vec![5, 10], Certainty::Likely, None),
+        ]
+    );
+}
+
+#[test]
+fn a_program_the_bundle_id_names_counts_as_a_name_too() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Nova");
+    let cache = f.h(".cache/nova-runtimes/x");
+    let cache = cache.parent().unwrap();
+    assert!(find_item(&plan(&f, &app), cache).is_none());
+    let program = app.join("Contents/MacOS/nova");
+    fs::write(&program, "").unwrap();
+    f.file(
+        app.join("Contents/Helpers/Nova.app/Contents/Info.plist"),
+        &super::fx::info("nova", "com.acme.Nova.cli"),
+    );
+    assert!(find_item(&plan(&f, &app), cache).is_some_and(|i| i.by_hand));
+    // An app with such a name is an app and no data.
+    let second = f.env.h("Library/Input Methods/Foo Beta.app/x");
+    f.file(second.clone(), "x");
+    let second = second.parent().unwrap();
+    assert!(find_item(&plan(&f, &app), second).is_none());
+}
+
+#[test]
+fn a_line_that_is_left_is_told_from_one_with_the_same_words_that_went() {
+    let text = "true &&\n. ~/.foo/env\nA=1\n. ~/.foo/env\n. ~/.foo/env; . ~/.barista/env\n";
+    let f = Fx::new();
+    let (foo, _, zshrc) = profiled(&f, text);
+    let mut p = plan(&f, &foo);
+    for r in &mut p.regs {
+        r.selected |= r.title.starts_with("Line 4");
+    }
+    let o = uninstall::run(&f.env, &[p], Mode::Recoverable, false, &ctl());
+    let left: Vec<_> = (o.residue[0]
+        .1
+        .left
+        .iter()
+        .filter(|l| l.what.starts_with("Line")))
+    .map(|l| (l.what.as_str(), l.why.as_str(), l.action.as_str()))
+    .collect();
+    assert_eq!(
+        left,
+        [
+            (
+                "Line 2 in ~/.zshrc",
+                "Kept: you did not select it (refers to the app inside a longer command: . ~/.foo/env)",
+                "Edit the file yourself if the lines are no longer needed"
+            ),
+            (
+                "Line 5 in ~/.zshrc",
+                "Kept: Barista uses it too",
+                "Leave it. Another app needs it"
+            ),
+        ]
+    );
+    let now = fs::read_to_string(&zshrc).unwrap();
+    assert_eq!(now, text.replacen("A=1\n. ~/.foo/env\n", "A=1\n", 1));
+}
+
+#[test]
+fn what_only_the_user_can_judge_can_be_shown_in_finder() {
+    let text = "true &&\n. ~/.foo/env\n. ~/.foo/env; . ~/.barista/env\n";
+    let f = Fx::new();
+    let (foo, _, zshrc) = profiled(&f, text);
+    let log = f.h("Library/Logs/Foo.log");
+    let o = uninstall::run(&f.env, &[plan(&f, &foo)], Mode::Recoverable, false, &ctl());
+    let left = &o.residue[0].1.left;
+    let of = |what: &str| left.iter().find(|l| l.what == what).unwrap();
+    let l = of("~/Library/Logs/Foo.log");
+    assert!(l.is_open() && l.path.as_ref() == Some(&log));
+    let l = of("Line 2 in ~/.zshrc");
+    assert!(l.is_open() && l.path.as_ref() == Some(&zshrc));
+    // Another app needs this one, so nobody is asked to look at it.
+    let l = of("Line 3 in ~/.zshrc");
+    assert!(!l.is_open() && l.path.is_some());
+}
+
+#[test]
+fn all_leaves_what_only_came_at_the_same_time() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let zebra = f.h("Library/Application Support/Zebra/x");
+    let zebra = zebra.parent().unwrap();
+    record(
+        &f,
+        app.clone(),
+        fsutil::now(),
+        &[(zebra, trace::How::Timing)],
+    );
+    let mut p = plan(&f, &app);
+    p.items.iter_mut().for_each(|i| i.select_with_all(true));
+    assert!(find_item(&p, zebra).is_some_and(|i| !i.selected && i.blocked.is_none()));
+}
+
+#[test]
+fn a_line_goes_from_its_place_when_the_app_before_it_could_not() {
+    let f = Fx::new();
+    let foo = f.app("Locked/Foo", "com.acme.Foo");
+    let bar = f.app("Barista", "com.other.Barista");
+    f.h(".foo/env");
+    f.h(".barista/env");
+    let zshrc = f.file(f.env.h(".zshrc"), ". ~/.foo/env\nA=1\n. ~/.barista/env\n");
+    let mut plans = uninstall::plan_many(&f.env, &[foo.clone(), bar], &ctl()).unwrap();
+    plans.iter_mut().for_each(select_lines);
+    let locked = foo.parent().unwrap();
+    fs::set_permissions(locked, fs::Permissions::from_mode(0o555)).unwrap();
+    uninstall::run(&f.env, &plans, Mode::Recoverable, false, &ctl());
+    fs::set_permissions(locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(foo.exists());
+    assert_eq!(fs::read_to_string(&zshrc).unwrap(), ". ~/.foo/env\nA=1\n");
 }

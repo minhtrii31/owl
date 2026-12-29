@@ -180,10 +180,12 @@ What is left → Những gì còn lại
 Allow Full Disk Access… → Cấp quyền truy cập ổ đĩa…
 Nothing of {} is left. → {} đã được gỡ sạch.
 Owl found nothing left of {}, but could not check {c}. → Owl không thấy gì còn sót của {}, nhưng có {} không kiểm tra được.
+What is left of {} is listed with the other apps. → Phần còn lại của {} đã được liệt kê ở các ứng dụng kia.
 {c} of {} is left. → Còn {} của {}.
 {c} of {} are left. → Còn {} của {}.
 {c} of {} is left, and Owl could not check {c}. → Còn {} của {}, và có {} Owl không kiểm tra được.
 {c} of {} are left, and Owl could not check {c}. → Còn {} của {}, và có {} Owl không kiểm tra được.
+Checking what the apps share → Đang xem các ứng dụng dùng chung những gì
 Checking what macOS remembers about the app → Đang xem macOS ghi nhớ gì về ứng dụng
 Checking what is left of {} → Đang kiểm tra xem {} còn sót gì
 This is Owl. Use Settings > Uninstall Owl, or: owl self-uninstall → Đây là Owl. Hãy dùng Cài đặt > Gỡ cài đặt Owl
@@ -207,9 +209,17 @@ Kept: it may be your own work → Giữ lại: có thể là công việc của 
 Kept: you did not select it → Giữ lại: bạn không chọn mục này
 Kept: you did not select it ({t}) → Giữ lại: bạn không chọn mục này ({})
 Could not be removed: {t} → Không xóa được: {}
+Kept: you stopped before it was removed → Giữ lại: bạn đã dừng trước khi mục này bị xóa
+Check access and scan again → Kiểm tra quyền truy cập rồi quét lại
+It came after the scan → Mục này xuất hiện sau khi quét
+It is still there after the removal → Mục này vẫn còn sau khi xóa
 It was created again after the removal → Mục này được tạo lại sau khi xóa
 Select it and remove it if you do not need it → Chọn và xóa nếu bạn không cần
 macOS still lists it → macOS vẫn còn ghi nhớ mục này
+macOS still lists this app bundle or nested app → macOS vẫn còn ghi nhớ gói ứng dụng này hoặc ứng dụng nằm trong đó
+Run Maintenance > Rebuild the Launch Services database → Chạy Bảo trì > Lập lại cơ sở dữ liệu Launch Services
+launchd loaded jobs → Các tác vụ launchd đang nạp
+Check running background items with launchctl list → Xem các mục nền đang chạy bằng launchctl list
 Scan again after the next login → Quét lại sau lần đăng nhập tới
 Delete it in Keychain Access if you no longer need it → Xóa trong Truy cập chuỗi khóa nếu bạn không còn cần
 Edit the file yourself if the lines are no longer needed → Tự sửa tệp nếu không còn cần các dòng đó
@@ -323,6 +333,15 @@ the app itself → chính ứng dụng
 another copy of {} uses it: {} → một bản khác của {} đang dùng: {}
 {} uses the same identifier → {} dùng cùng mã định danh
 {} uses the same app group → {} dùng cùng nhóm ứng dụng
+it is part of a Git repository → thuộc một kho Git
+the cask {} also installed {} → gói cask {} cũng đã cài {}
+matches generic identifier {} → khớp với mã định danh chung {}
+looks like the identifier {}, but no record proves an app created it → giống mã định danh {}, nhưng không có gì chứng minh một ứng dụng đã tạo ra
+could not restart service: {} → không khởi động lại được dịch vụ: {}
+Install Trace for {} → Theo dõi cài đặt của {}
+could not discard recording: {} → không bỏ được bản ghi: {}
+{t}; another installed app could not be read, so this might belong to it → {}; có một ứng dụng đang cài không đọc được, nên mục này có thể thuộc về nó
+the app itself is not selected for removal → chính ứng dụng không được chọn để xóa
 {} uses it too → {} cũng dùng mục này
 {} may use it too → {} có thể cũng dùng mục này
 named after its bundle id → đặt tên theo mã định danh của ứng dụng
@@ -333,11 +352,21 @@ carries its developer's team id {} → mang mã nhóm {} của nhà phát triể
 {} has the same name → {} có cùng tên
 has the app's name → có tên của ứng dụng
 named after the app → đặt tên theo ứng dụng
+its account is named after the app → tài khoản của nó đặt tên theo ứng dụng
 the data folder named in the app's own package file → thư mục dữ liệu được khai báo trong chính gói ứng dụng
+{t}, and the app was seen writing there → {}, và đã thấy ứng dụng ghi vào đó
 {t} and was created by the same software → {} và được tạo bởi cùng phần mềm
 links to a file inside the app → liên kết đến một tệp bên trong ứng dụng
 connects browsers to a program inside the app → kết nối trình duyệt với một chương trình bên trong ứng dụng
 developer and product folder of {} → thư mục nhà phát triển và sản phẩm của {}
+{t} stays, so nothing of it is removed → {} ở lại nên không mục nào của ứng dụng này bị xóa
+an app that stays installed may use it → một ứng dụng ở lại có thể đang dùng mục này
+another installed app keeps files in this folder → một ứng dụng khác đang cài cũng giữ tệp trong thư mục này
+{t} is still installed → {} vẫn đang được cài
+Leave it, or change it in the Dock or in Finder → Cứ để đó, hoặc tự đổi trong Dock hay Finder
+in a folder listed for this reason: {t} → nằm trong thư mục được liệt kê vì lý do này: {}
+in the folder of its developer, who has no other app here → nằm trong thư mục của nhà phát triển, và máy không còn ứng dụng nào khác của họ
+Owl could not inspect everything inside → Owl không kiểm tra được toàn bộ nội dung
 {t}, in its developer's folder → {}, trong thư mục của nhà phát triển
 product folder inside its developer's folder → thư mục sản phẩm trong thư mục của nhà phát triển
 report about {} → báo cáo về {}
@@ -360,6 +389,7 @@ a folder in {} with the app's name; it may hold your own work → thư mục man
 Reading which apps are installed → Đang xem những ứng dụng nào được cài đặt
 no installed app uses the identifier {} or another from its developer → không ứng dụng nào đang cài dùng mã định danh {} hay mã khác của nhà phát triển này
 the program it starts is gone: {} → chương trình mà mục này khởi chạy không còn nữa: {}
+it runs a program inside {} → chạy một chương trình bên trong {}
 it runs a program inside the app → chạy một chương trình bên trong ứng dụng
 it names the app as its owner → khai báo ứng dụng là chủ sở hữu
 its label starts with the app's bundle id {} → có nhãn bắt đầu bằng mã định danh {} của ứng dụng
@@ -381,6 +411,7 @@ Opens at login: {} → Mở khi đăng nhập: {}
 the login item opens this app → mục đăng nhập này mở ứng dụng
 Launch Services record → Bản ghi Launch Services
 Launch Services record of {} → Bản ghi Launch Services của {}
+Launch Services record for {} → Bản ghi Launch Services của {}
 lets macOS open files and links with the app → giúp macOS mở tệp và liên kết bằng ứng dụng
 Privacy permissions → Quyền riêng tư
 Privacy permissions, if it has any → Quyền riêng tư, nếu có
@@ -422,6 +453,21 @@ Camera → Camera
 Microphone → Micrô
 {c} in {} → {} trong {}
 {} in {c} → {} trong {}
+refers to the app and to something else: {} → nhắc đến ứng dụng và cả thứ khác: {}
+refers to the app inside a longer command: {} → nhắc đến ứng dụng bên trong một lệnh dài hơn: {}
+Without this line, the rest of the command may fail → Bỏ dòng này thì phần còn lại của lệnh có thể bị lỗi
+Without this line, the rest of it is gone too → Bỏ dòng này thì phần còn lại của dòng cũng mất
+refers to something that may be the app's: {} → nhắc đến thứ có thể là của ứng dụng: {}
+Line {n} in {} → Dòng {} trong {}
+its name begins with the app's name → tên bắt đầu bằng tên ứng dụng
+Kept: you did not select it, and {} is still installed → Giữ lại: bạn không chọn mục này, và {} vẫn còn cài
+nested app inside this bundle registered with macOS → ứng dụng con bên trong, đã đăng ký với macOS
+cannot tell which app's default-handler role to remove → không xác định được cần bỏ quyền mở tệp mặc định của ứng dụng nào
+cannot uniquely identify this keychain item → không xác định chắc chắn được mục chuỗi khóa này
+{t}; could not re-enable: {t} → {}; không bật lại được: {}
+cannot safely restore default-handler roles without app identity → không thể khôi phục an toàn quyền mở tệp mặc định khi không rõ ứng dụng
+the file changed since the removal → tệp đã thay đổi sau khi xóa
+the profile changed or was replaced since the removal → tệp cấu hình đã thay đổi hoặc bị thay thế sau khi xóa
 refers to the app: {} → nhắc đến ứng dụng: {}
 Check the lines before choosing this → Hãy xem lại các dòng trước khi chọn
 System extension {} → Phần mở rộng hệ thống {}
@@ -966,6 +1012,7 @@ a disk is mounted there → có ổ đĩa đang gắn ở đó
 macOS protects it (System Integrity Protection) → được macOS bảo vệ (Bảo vệ tính toàn vẹn hệ thống)
 its name is not valid text → tên không phải văn bản hợp lệ
 its path is not valid → đường dẫn không hợp lệ
+contains {}: {t} → có chứa {}: {}
 its path contains '..' → đường dẫn có chứa '..'
 it does not belong to Owl → không thuộc về Owl
 it belongs to Owl → thuộc về Owl
@@ -1066,6 +1113,8 @@ Open Owl → Mở Owl
 # ---- menus and the app itself
 Quick Look → Xem nhanh
 Show in Finder → Hiển thị trong Finder
+Owl was not sure about everything, so some of it is still there. → Có những thứ Owl không chắc nên vẫn để lại.
+Look at each one with the folder button, and delete it yourself only when you are sure. → Hãy bấm nút thư mục để xem kỹ từng mục, và chỉ tự xóa khi bạn chắc chắn.
 Copy Path → Sao chép đường dẫn
 Always Keep This → Luôn giữ mục này
 The setting was not saved → Chưa lưu được cài đặt

@@ -5,7 +5,7 @@
 //! to the process that has the file open for writing. What cannot be tied to one app by
 //! something stronger than timing is kept as a hint for review, not as proof.
 use crate::env::Env;
-use crate::find::{Verdict, claims, judge, shared_folder};
+use crate::find::{Verdict, claimed, claims, copy, judge, named_inside, shared_folder};
 use crate::fsutil::{self, FileId, Kind, name};
 use crate::identity::{self, Identity, Other};
 use crate::item::{Certainty, Item};
@@ -71,7 +71,7 @@ fn read<T: for<'a> Deserialize<'a>>(p: &Path) -> Option<T> {
 }
 
 /// The folders whose children are tracked, with depth.
-fn roots(env: &Env) -> Vec<(PathBuf, u8)> {
+pub fn roots(env: &Env) -> Vec<(PathBuf, u8)> {
     let mut v: Vec<(PathBuf, u8)> = HOME
         .iter()
         .map(|p| (env.h(p.dir), p.depth))
@@ -356,19 +356,80 @@ fn merge(env: &Env, t: &AppTrace) -> Result<(), String> {
     Ok(())
 }
 
+/// Records of the other apps that stay, also where an app was moved or renamed since. An app that
+/// leaves together with this one is no rival.
+pub fn rivals(env: &Env, id: &Identity, others: &[Other]) -> Vec<AppTrace> {
+    let mut here: Option<Vec<PathBuf>> = None;
+    all(env)
+        .into_iter()
+        .filter(|r| !r.id.eq_ignore_ascii_case(&id.app.id))
+        .filter(|r| {
+            (others.iter()).any(|o| o.path == r.app || o.id.eq_ignore_ascii_case(&r.id))
+                || fsutil::exists(&r.app)
+                    && !here
+                        .get_or_insert_with(|| identity::bundles(env))
+                        .contains(&r.app)
+        })
+        .collect()
+}
+
+/// Another app was seen writing this or something inside it, which a sure sign of this app's
+/// ownership does not outweigh.
+pub fn rival_inside(p: &Path, rivals: &[AppTrace]) -> Option<String> {
+    rivals
+        .iter()
+        .find(|r| {
+            r.entries
+                .iter()
+                .any(|x| x.how != How::Timing && x.path.starts_with(p))
+        })
+        .map(|r| format!("{} uses it too", r.name))
+}
+
+/// Why this is not only the app's: another app was seen writing it, around it or inside it. That it
+/// appeared while another app was being installed counts only against a claim that is no better.
+pub fn rival(p: &Path, rivals: &[AppTrace], timed: bool) -> Option<String> {
+    rivals
+        .iter()
+        .find(|r| {
+            r.entries.iter().any(|x| {
+                timed && x.path == p
+                    || x.how != How::Timing && (p.starts_with(&x.path) || x.path.starts_with(p))
+            })
+        })
+        .map(|r| format!("{} uses it too", r.name))
+}
+
+/// What this app is known to have written, by more than the time.
+pub fn written(env: &Env, id: &Identity) -> Vec<PathBuf> {
+    let entries = load(env, &id.app.id).map(|t| t.entries).unwrap_or_default();
+    (entries.into_iter())
+        .filter(|e| e.how != How::Timing)
+        .map(|e| e.path)
+        .collect()
+}
+
+/// What this app was seen writing, as far as that is still what lies there.
+pub fn seen(env: &Env, id: &Identity) -> Vec<PathBuf> {
+    let entries = load(env, &id.app.id).map(|t| t.entries).unwrap_or_default();
+    (entries.into_iter())
+        .filter(|e| e.how == How::Observed && proven(env, e, id))
+        .map(|e| e.path)
+        .collect()
+}
+
 /// What was recorded for this app, as uninstall items.
 pub fn evidence(env: &Env, id: &Identity, others: &[Other]) -> Vec<Item> {
     let Some(t) = load(env, &id.app.id) else {
         return Vec::new();
     };
-    let rivals: Vec<AppTrace> = all(env)
-        .into_iter()
-        .filter(|o| o.id != t.id && fsutil::exists(&o.app))
-        .collect();
+    let rivals = rivals(env, id, others);
+    let arrivals = [fsutil::added(&t.app), Some(t.started)];
     t.entries
         .iter()
         .filter(|e| fsutil::exists(&e.path))
-        .map(|e| {
+        .filter(|e| e.how != How::Timing || came_with(&e.path, &arrivals))
+        .filter_map(|e| {
             let (c, why) = match e.how {
                 How::Observed => (
                     if proven(env, e, id) {
@@ -379,7 +440,10 @@ pub fn evidence(env: &Env, id: &Identity, others: &[Other]) -> Vec<Item> {
                     format!("Install Trace saw {} write it", e.by),
                 ),
                 How::Named => (
-                    Certainty::Likely,
+                    match judge(&name(&e.path), id, others) {
+                        Some(Verdict::Mine(Certainty::Certain, _)) => Certainty::Certain,
+                        _ => Certainty::Likely,
+                    },
                     format!("recorded by Install Trace: {}", e.by),
                 ),
                 How::SameSoftware => (
@@ -393,23 +457,34 @@ pub fn evidence(env: &Env, id: &Identity, others: &[Other]) -> Vec<Item> {
             };
             let what = places::kind(env, &e.path).unwrap_or("Recorded file");
             let mut i = Item::new(e.path.clone(), what, why, Scope::Uninstall).sure(c);
-            let other = rivals
-                .iter()
-                .find(|r| r.entries.iter().any(|x| x.path == e.path))
-                .map(|r| format!("{} uses it too", r.name));
-            i.blocked = other.or_else(|| match judge(&name(&e.path), id, others) {
+            let verdict = judge(&name(&e.path), id, others);
+            let unnamed = verdict.is_none();
+            i.blocked = match verdict {
                 Some(Verdict::Shared(w)) => Some(w),
-                Some(Verdict::Mine(Certainty::Certain, _)) => None,
-                _ => others
-                    .iter()
-                    .find(|o| claims(&name(&e.path), o))
-                    .map(|o| format!("{} uses it too", o.name))
-                    .or_else(|| shared_folder(&e.path, id, others)),
-            });
+                Some(Verdict::Mine(Certainty::Certain, _)) => rival_inside(&e.path, &rivals),
+                // A folder with another app's name holds that app's files, whoever wrote them.
+                _ => rival(&e.path, &rivals, e.how == How::Timing)
+                    .or_else(|| claimed(env, &e.path, others))
+                    .or_else(|| shared_folder(&e.path, id, others))
+                    .or_else(|| named_inside(&e.path, others).filter(|_| unnamed))
+                    .or_else(|| copy(id, others)),
+            };
             i.selected = c == Certainty::Certain && i.blocked.is_none();
-            i
+            i.by_hand = e.how == How::Timing;
+            // Time alone says nothing about a file that is known to be another app's.
+            (e.how != How::Timing || i.blocked.is_none()).then_some(i)
         })
         .collect()
+}
+
+/// Did this arrive around the time the app did? Records may hold files that came much later.
+fn came_with(p: &Path, arrivals: &[Option<i64>]) -> bool {
+    fsutil::added(p).is_some_and(|a| {
+        arrivals
+            .iter()
+            .flatten()
+            .any(|t| a.abs_diff(*t) <= INSTALL_WINDOW as u64)
+    })
 }
 
 /// Is having been seen writing this enough to remove it with the app?

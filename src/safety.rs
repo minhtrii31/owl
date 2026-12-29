@@ -664,7 +664,8 @@ impl Guard {
                 return no("it may hold password manager data");
             }
         }
-        if !in_lib && is_password_manager(&first) {
+        let part = scope == Scope::Uninstall && depth == 2 && first.starts_with('.');
+        if !in_lib && is_password_manager(&first) || part && is_password_manager(&parts[1]) {
             return no("it may hold password manager data");
         }
         let ok = match scope {
@@ -674,6 +675,7 @@ impl Guard {
                     || in_places(places::HOME, rel)
                     || vendor_library(rel)
                     || (depth == 1 && first.starts_with('.'))
+                    || (part && open_hidden_folder(&first))
                     || homebrew_download(&low)
                     || user_folder(&low, depth)
             }
@@ -810,12 +812,29 @@ fn protected_why(t: &str) -> String {
     w.into()
 }
 
+/// A hidden folder in home that may be removed as a whole, so also in parts.
+fn open_hidden_folder(first: &str) -> bool {
+    first.starts_with('.')
+        && !PROTECTED_DOTFILES.contains(&first)
+        && !PROTECTED_TREES
+            .iter()
+            .any(|t| Path::new(t).starts_with(first))
+}
+
 pub fn is_app(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("app"))
 }
 
 /// A folder many apps use, or one that contains such a folder. A browser's own
 /// folder is the browser's, although other apps leave connections in it.
+/// Is this one of the standard places, or a folder around them?
+pub(crate) fn holds_places(env: &Env, p: &Path) -> bool {
+    p.strip_prefix(&env.home)
+        .is_ok_and(|r| shared_place(places::HOME, r))
+        || p.strip_prefix(&env.root)
+            .is_ok_and(|r| shared_place(places::SYSTEM, r))
+}
+
 fn shared_place(list: &[Place], rel: &Path) -> bool {
     list.iter().any(|q| {
         Path::new(q.dir) == rel || (q.what != places::BROWSER && Path::new(q.dir).starts_with(rel))

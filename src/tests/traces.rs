@@ -134,7 +134,7 @@ fn an_empty_folder_owl_cannot_remove_is_reported() {
     // As if the parent could not be written to: the app is gone, its folder is still there.
     p.items.retain(|i| i.path == app);
     fs::remove_dir_all(&app).unwrap();
-    let r = uninstall::verify(&f.env, &p, &ops::Report::default());
+    let r = uninstall::verify(&f.env, &p, &[&p], &ops::Report::default());
     let folder = f.env.pretty(app.parent().unwrap());
     assert!(r.left.iter().any(|l| l.what == folder), "{:?}", r.left);
 }

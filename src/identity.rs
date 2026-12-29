@@ -478,6 +478,7 @@ impl Identity {
         ]
         .into_iter()
         .chain(execs.first().cloned()) // the app's own; nested ones follow
+        .chain(localized_names(env, p))
         .map(|n| n.trim().to_lowercase())
         .filter(|n| {
             n.len() >= 3
@@ -548,6 +549,43 @@ pub fn vendor(id: &str) -> String {
         .take(2)
         .collect::<Vec<_>>()
         .join(".")
+}
+
+/// The app's names in the languages of the user. Some apps call their folders like that.
+fn localized_names(env: &Env, p: &Path) -> Vec<String> {
+    let global = env.h("Library/Preferences/.GlobalPreferences.plist");
+    let languages = plist::Value::from_file(global)
+        .ok()
+        .and_then(|v| v.into_dictionary()?.remove("AppleLanguages")?.into_array())
+        .unwrap_or_default();
+    let mut names = Vec::new();
+    for l in languages.iter().filter_map(plist::Value::as_string).take(3) {
+        let base = l.split('-').next().unwrap_or(l);
+        for d in [l, &l.replace('-', "_"), base] {
+            let f = p.join(format!("Contents/Resources/{d}.lproj/InfoPlist.strings"));
+            names.extend(strings(&f, &["CFBundleName", "CFBundleDisplayName"]));
+        }
+    }
+    names
+}
+
+/// Values of a `.strings` file, which comes in several formats that Foundation reads.
+fn strings(f: &Path, keys: &[&str]) -> Vec<String> {
+    use objc2::{rc::Retained, runtime::AnyObject};
+    use objc2_foundation::{NSDictionary, NSString, NSURL};
+    let Some(path) = f.to_str().filter(|_| f.is_file()) else {
+        return Vec::new();
+    };
+    objc2::rc::autoreleasepool(|_| {
+        let u = NSURL::fileURLWithPath(&NSString::from_str(path));
+        // SAFETY: the values are only used after a check of their class.
+        let d: Option<Retained<NSDictionary<NSString, AnyObject>>> =
+            unsafe { NSDictionary::dictionaryWithContentsOfURL_error(&u) }.ok();
+        (keys.iter())
+            .filter_map(|k| d.as_ref()?.objectForKey(&*NSString::from_str(k)))
+            .filter_map(|v| Some(v.downcast::<NSString>().ok()?.to_string()))
+            .collect()
+    })
 }
 
 /// The vendor's own uninstaller, inside the bundle or next to it.
@@ -656,7 +694,8 @@ fn scan_bundles(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, unread: &mut V
 }
 
 impl Identity {
-    fn light(p: &Path) -> Option<Other> {
+    /// The cheap version for an app at this path.
+    pub fn light(p: &Path) -> Option<Other> {
         let a = app_at(p)?;
         let d = info_plist(p)?;
         let sig = codesign::read(p).unwrap_or_default();
@@ -676,6 +715,8 @@ impl Identity {
             text(&d, "CFBundleName"),
             text(&d, "CFBundleDisplayName"),
             text(&d, "CFBundleExecutable"),
+            // Electron names the data folder after this.
+            electron_name(p).unwrap_or_default(),
         ]
         .iter()
         .map(|n| n.to_lowercase())

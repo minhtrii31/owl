@@ -78,9 +78,11 @@ OPTIONS
   --yes             do it. Without it, commands that remove something only show what they would do
   --erase           delete for good instead of moving to the Trash or the vault. Needs --yes too
   --all             also take items Owl is less sure about, or groups that need review
+                    uninstall: what only a guess ties to the app stays unless you --include it
   --include <path>  take this listed item too            (can be repeated)
   --exclude <path>  leave this listed item               (can be repeated)
-  --keychain        uninstall: delete the app's keychain items too. That cannot be undone
+  --keychain        uninstall: delete the app's keychain items too. That cannot be undone.
+                    Items that only their account ties to the app stay
   --force           force apps to quit
   --path <folder>   usage: filter to programs and builds from this project folder
   --since <time>    usage: look back (e.g. 30m, 6h, 2d, YYYY-MM-DD, unix time)
@@ -236,7 +238,7 @@ impl Args {
     /// Applies --all, --include and --exclude.
     fn choose(&self, items: &mut [Item]) -> Result<(), String> {
         if self.all {
-            items.iter_mut().for_each(take);
+            items.iter_mut().for_each(|i| i.select_with_all(true));
         }
         self.named(items.iter_mut().collect())
     }
@@ -259,9 +261,19 @@ impl Args {
     }
 }
 
-/// Selects an item unless it has to stay or the user made it.
-fn take(i: &mut Item) {
-    i.selected |= !i.document && i.blocked.is_none();
+impl Args {
+    /// Applies --all and --keychain to what macOS remembers about an app.
+    fn choose_regs(&self, regs: &mut [crate::regs::Reg]) {
+        for r in regs {
+            // Keychain items hold secrets and cannot be put back, so --all does not cover them.
+            let asked = if r.is_keychain() {
+                self.keychain
+            } else {
+                self.all
+            };
+            r.selected |= asked && r.certainty != Certainty::Possible && r.blocked.is_none();
+        }
+    }
 }
 
 macro_rules! out {
@@ -322,8 +334,17 @@ fn line(env: &Env, i: &Item) {
         i.what,
         i.blocked
             .as_ref()
-            .map_or_else(|| i.why.clone(), |b| format!("{}. Stays: {b}", i.why))
+            .map_or_else(|| i.why.clone(), |b| stays(&i.why, b))
     );
+}
+
+/// Why something is listed and why it stays, or only one when both are the same.
+fn stays(why: &str, blocked: &str) -> String {
+    if why == blocked {
+        format!("Stays: {blocked}")
+    } else {
+        format!("{why}. Stays: {blocked}")
+    }
 }
 
 fn report(env: &Env, r: &Report, erased: bool) -> u8 {
@@ -356,12 +377,12 @@ fn report(env: &Env, r: &Report, erased: bool) -> u8 {
 fn code(r: &Report) -> u8 {
     if r.cancelled {
         DENIED
+    } else if !r.failed.is_empty() {
+        FAILED
     } else if !r.kept.is_empty() {
         RESIDUE
-    } else if r.failed.is_empty() {
-        0
     } else {
-        FAILED
+        0
     }
 }
 
@@ -458,19 +479,26 @@ fn show_plan(env: &Env, p: &Plan) {
     for r in &p.regs {
         out!(
             "[{}]            {}",
-            if r.selected { "x" } else { " " },
+            match (&r.blocked, r.selected) {
+                (Some(_), _) => "-",
+                (_, true) => "x",
+                _ => " ",
+            },
             r.title
         );
         out!(
             "               {}{}",
             r.why,
-            r.note
-                .as_ref()
-                .map(|n| format!(". {n}"))
-                .unwrap_or_default()
+            match (&r.blocked, &r.note) {
+                (Some(b), _) => format!(". Stays: {b}"),
+                (_, Some(n)) => format!(". {n}"),
+                _ => String::new(),
+            }
         );
     }
-    if !p.running.is_empty() {
+    if p.stays() {
+        out!("\n{} stays, so nothing of it is removed.", id.app.name);
+    } else if !p.running.is_empty() {
         out!(
             "\nRunning now: {}. It will be asked to quit.",
             p.running.join(", ")
@@ -507,6 +535,7 @@ fn uninstall_cmd(env: &Env, a: &Args, reset: bool, ctl: &Ctl) -> u8 {
     let mut apps = Vec::new();
     for q in &a.pos {
         match identity::find_app(env, q) {
+            Ok(x) if apps.contains(&x.path) => {}
             Ok(x) => apps.push(x.path),
             Err(e) => {
                 eprintln!("{e}");
@@ -539,16 +568,10 @@ fn uninstall_cmd(env: &Env, a: &Args, reset: bool, ctl: &Ctl) -> u8 {
     } else {
         return usage("--include and --exclude work with one app at a time");
     }
-    if a.all {
-        // Keychain items hold secrets and cannot be put back, so --all does not cover them.
-        for r in plans.iter_mut().flat_map(|p| &mut p.regs) {
-            r.selected |= r.certainty != Certainty::Possible
-                && !matches!(r.step, journal::Step::Keychain { .. });
-        }
-    }
-    if a.keychain {
-        for r in plans.iter_mut().flat_map(|p| &mut p.regs) {
-            r.selected |= matches!(r.step, journal::Step::Keychain { .. });
+    for p in &mut plans {
+        a.choose_regs(&mut p.regs);
+        if p.stays() {
+            p.select_nothing();
         }
     }
     if !a.yes {
@@ -557,6 +580,11 @@ fn uninstall_cmd(env: &Env, a: &Args, reset: bool, ctl: &Ctl) -> u8 {
         } else {
             for p in &plans {
                 show_plan(env, p);
+                if a.keychain && p.regs.iter().any(|r| !r.selected && r.is_keychain()) {
+                    out!(
+                        "\n--keychain leaves items that only their account ties to the app. Choose them in the Owl window."
+                    );
+                }
                 out!("");
             }
             let (n, s) = plans
@@ -1462,7 +1490,7 @@ fn clean_cmd(env: &Env, a: &Args, ctl: &Ctl) -> u8 {
                 if is_orphans && i.certainty == crate::item::Certainty::Possible {
                     continue;
                 }
-                take(i);
+                i.select_with_all(true);
             }
         }
     }
@@ -3065,6 +3093,62 @@ pub fn run(args: &[String]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_failure_counts_for_more_than_what_was_kept() {
+        let f = || {
+            vec![crate::ops::Failure {
+                what: "x".into(),
+                why: "y".into(),
+            }]
+        };
+        let both = Report {
+            kept: f(),
+            failed: f(),
+            ..Report::default()
+        };
+        assert_eq!(code(&both), FAILED);
+    }
+
+    #[test]
+    fn keychain_items_need_their_own_option_and_a_sure_sign() {
+        let reg = |keychain: bool, certainty| crate::regs::Reg {
+            step: if keychain {
+                journal::Step::Keychain {
+                    service: "s".into(),
+                    account: "a".into(),
+                    internet: false,
+                }
+            } else {
+                journal::Step::Privacy { bundle: "b".into() }
+            },
+            title: String::new(),
+            why: String::new(),
+            certainty,
+            selected: false,
+            note: None,
+            meta: None,
+            blocked: None,
+        };
+        let chosen = |all, keychain| {
+            let mut v = [
+                reg(true, Certainty::Certain),
+                reg(true, Certainty::Likely),
+                reg(true, Certainty::Possible),
+                reg(false, Certainty::Likely),
+                reg(false, Certainty::Possible),
+            ];
+            Args {
+                all,
+                keychain,
+                ..Default::default()
+            }
+            .choose_regs(&mut v);
+            v.map(|r| r.selected)
+        };
+        assert_eq!(chosen(false, false), [false; 5]);
+        assert_eq!(chosen(true, false), [false, false, false, true, false]);
+        assert_eq!(chosen(false, true), [true, true, false, false, false]);
+    }
     #[test]
     fn options() {
         let p = |s: &str| parse(&s.split(' ').map(str::to_owned).collect::<Vec<_>>());

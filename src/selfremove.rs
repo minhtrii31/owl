@@ -193,6 +193,7 @@ pub fn run(env: &Env) -> Result<Residue, String> {
                 why: e,
                 action: "Remove Owl in System Settings > General > Login Items".into(),
                 root_only: false,
+                path: None,
             });
         }
         let tcc = crate::run::tool("/usr/bin/tccutil", &["reset", "All", BUNDLE_ID]);
@@ -202,6 +203,7 @@ pub fn run(env: &Env) -> Result<Residue, String> {
                 why: tcc.reason(),
                 action: "Remove Owl in System Settings > Privacy & Security".into(),
                 root_only: false,
+                path: None,
             });
         }
         let defs = crate::run::tool("/usr/bin/defaults", &["delete", BUNDLE_ID]);
@@ -211,6 +213,7 @@ pub fn run(env: &Env) -> Result<Residue, String> {
                 why: defs.reason(),
                 action: "Remove Owl's preferences manually".into(),
                 root_only: false,
+                path: None,
             });
         }
         if let Some(a) = crate::env::own_app() {
@@ -221,6 +224,7 @@ pub fn run(env: &Env) -> Result<Residue, String> {
                     why: ls.reason(),
                     action: "Restart or rebuild Launch Services".into(),
                     root_only: false,
+                    path: None,
                 });
             }
         }
@@ -240,6 +244,7 @@ pub fn run(env: &Env) -> Result<Residue, String> {
                 why,
                 action: "Move it to the Trash in Finder".into(),
                 root_only: false,
+                path: None,
             });
         }
     }
@@ -252,6 +257,7 @@ pub fn run(env: &Env) -> Result<Residue, String> {
                 why: "macOS created it again".into(),
                 action: "Move it to the Trash in Finder".into(),
                 root_only: false,
+                path: None,
             });
         }
     }
@@ -261,6 +267,7 @@ pub fn run(env: &Env) -> Result<Residue, String> {
             why: "macOS did not let Owl look there".into(),
             action: "Check this folder manually".into(),
             root_only: false,
+            path: None,
         });
     }
     if ops::has_vault(env) {
@@ -269,6 +276,7 @@ pub fn run(env: &Env) -> Result<Residue, String> {
             why: "the vault could not be deleted".into(),
             action: "Run owl self-uninstall again".into(),
             root_only: false,
+            path: None,
         });
     }
     Ok(res)
