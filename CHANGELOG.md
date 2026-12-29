@@ -11,10 +11,14 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - The figures in the menu bar can take half the room: with a small name above, without symbols, or as small levels. The temperature can stand beside the use of its chip. You drag them into your order.
 - Choose between one colour, as everything else in the menu bar, and colors, which also show when the battery is low or memory is short.
 - New figures: power, fan, battery time left, temperature of GPU and battery, reading and writing, battery of accessories, and connected devices.
+- An alert for the moment macOS runs short of memory, which is told again when it becomes critical, and one for a battery that is too hot.
 - Owl says so when macOS does not show it in the menu bar, and opens the place where that is changed.
 
 ### Changed
 - The panels in the menu bar are new. Every reading is a line with its name, a graph and the figure, all over the same last five minutes. Point at a moment and every figure shows what it was then. The name at the top leads to every other panel. The Overview page shows the same.
+- The alert for free space watches every disk that you can write to, and tells you again when almost nothing is left. Backup disks are left out.
+- The alert for the temperature of the CPU waits for a minute, and names the hottest core and the app that works the most.
+- `owl status` shows the hottest core beside the temperature of the CPU.
 - A click on a figure in the menu bar opens its panel, also when all stand together. Beside them, everything opens as before.
 - When you open a panel, its graphs already know the last minutes.
 - Optimize is new. It says whether memory, heat, disk and battery are normal, or names what is wrong and what helps.

@@ -33,12 +33,15 @@ pub struct Alert {
     pub limit: f64,
 }
 
+/// Its key, what the switch says, the unit and the limit at first. Without a unit there is no limit.
 pub const ALERTS: &[(&str, &str, &str, f64)] = &[
     ("cpu", "CPU use stays above", "%", 90.0),
     ("memory", "Memory use rises above", "%", 90.0),
+    ("pressure", "macOS runs short of memory", "", 0.0),
     ("disk", "Free disk space falls below", "GB", 10.0),
     ("temperature", "CPU temperature rises above", "°C", 95.0),
     ("battery", "Battery falls below", "%", 15.0),
+    ("battery_hot", "Battery temperature rises above", "°C", 45.0),
 ];
 
 /// Which groups of a panel are shown, and in which order. What is not named keeps the place Owl
@@ -192,7 +195,7 @@ impl Settings {
 
     fn parse(bytes: &[u8]) -> Result<Self, String> {
         let invalid = "Owl settings are damaged. Restore settings.json and try again";
-        let parsed: Self = serde_json::from_slice(bytes).map_err(|_| invalid)?;
+        let mut parsed: Self = serde_json::from_slice(bytes).map_err(|_| invalid)?;
         if serde_json::from_slice::<serde_json::Value>(bytes)
             .map_err(|_| invalid)?
             .get("exclusions")
@@ -204,6 +207,10 @@ impl Settings {
             })
         {
             return Err(invalid.into());
+        }
+        // Alerts that came with a later version than the one that saved this.
+        for (k, a) in Self::default().alerts {
+            parsed.alerts.entry(k).or_insert(a);
         }
         Ok(parsed)
     }
@@ -258,6 +265,15 @@ mod tests {
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn alerts_of_a_later_version_are_added_and_off() {
+        let old = br#"{"exclusions":[],"alerts":{"cpu":{"on":true,"limit":70.0}}}"#;
+        let s = Settings::parse(old).unwrap();
+        assert_eq!(s.alerts.len(), ALERTS.len());
+        assert!(s.alerts["cpu"].on && s.alerts["cpu"].limit == 70.0);
+        assert!(!s.alerts["battery_hot"].on && s.alerts["battery_hot"].limit == 45.0);
+    }
 
     #[test]
     fn damaged_or_missing_settings_never_reset_exclusions() {

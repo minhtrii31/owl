@@ -1210,7 +1210,7 @@ impl Monitor {
 
 // ---- alerts ----
 
-/// Decides when a reading is worth a notification: once per episode, not on every sample.
+/// Tells once when a limit is crossed, and again only after things were fine in between.
 #[derive(Default)]
 pub struct Alerts {
     since: HashMap<String, i64>,
@@ -1218,120 +1218,238 @@ pub struct Alerts {
     told: HashSet<String>,
 }
 
-const CPU_HOLD: i64 = 60;
+/// Something an alert looks at. One alert can have several, such as one for each disk.
+struct Case {
+    id: String,
+    bad: bool,
+    /// Far enough from the limit to tell again next time.
+    ok: bool,
+    /// Seconds it has to last.
+    hold: i64,
+    text: String,
+    /// A milder case of the same thing. It need not be told once this one is.
+    covers: Option<String>,
+}
+
+const HOLD: i64 = 60;
 /// Long enough to find out who uses it.
 const MEMORY_HOLD: i64 = 10;
 const MAX_SAMPLE_GAP: i64 = 120;
 
+/// The name of the group with the most of something.
+fn first_by(s: &Snap, by: impl Fn(&Group) -> f64, least: f64) -> Option<&Group> {
+    s.groups
+        .iter()
+        .filter(|g| g.name != "kernel_task")
+        .max_by(|a, b| by(a).total_cmp(&by(b)))
+        .filter(|g| by(g) >= least)
+}
+
+/// What an alert looks at, the worst first. None: it could not be read.
+fn cases(k: &str, l: f64, s: &Snap) -> Option<Vec<Case>> {
+    let one = |bad, ok, hold, text| {
+        vec![Case {
+            id: k.to_owned(),
+            bad,
+            ok,
+            hold,
+            text,
+            covers: None,
+        }]
+    };
+    let memory = |what: String| match first_by(s, |g| g.mem as f64, 1.0) {
+        Some(g) => format!(
+            "{what} Most used by {} ({}).",
+            g.name,
+            fsutil::human_mem(g.mem)
+        ),
+        None => what,
+    };
+    Some(match k {
+        "cpu" => {
+            if !s.cpu_ok {
+                return None;
+            }
+            let msg = match first_by(s, |g| g.cpu, 1.0) {
+                Some(g) => format!(
+                    "CPU use has been above {l:.0}% for a minute. Most used by {} ({:.0}% of one core).",
+                    g.name, g.cpu
+                ),
+                None => format!("CPU use has been above {l:.0}% for a minute."),
+            };
+            one(s.cpu >= l, s.cpu < l - 5.0, HOLD, msg)
+        }
+        "memory" => {
+            if !s.memory_ok || s.memory.total == 0 {
+                return None;
+            }
+            let p = s.mem_percent();
+            let msg = memory(format!("Memory use is {p:.0}%."));
+            one(p >= l, p < l - 3.0, MEMORY_HOLD, msg)
+        }
+        "pressure" => {
+            use host::Pressure::{Critical, Normal, Unknown, Warning};
+            let p = s.memory.pressure;
+            if !s.memory_ok || p == Unknown {
+                return None;
+            }
+            let case = |id: &str, bad, text: &str, covers| Case {
+                id: id.into(),
+                bad,
+                ok: p == Normal,
+                hold: MEMORY_HOLD,
+                text: memory(text.into()),
+                covers,
+            };
+            vec![
+                case(
+                    "pressure critical",
+                    p == Critical,
+                    "Memory is very short, and the Mac may become slow.",
+                    Some("pressure".into()),
+                ),
+                case(
+                    "pressure",
+                    matches!(p, Warning | Critical),
+                    "Memory is short.",
+                    None,
+                ),
+            ]
+        }
+        "disk" => {
+            let first = s.disk()?;
+            let mut v = vec![];
+            for d in s.volumes.iter().filter(|d| !d.quiet) {
+                let start = d.path == first.path;
+                // The limit is meant for the startup disk. A small one would always be below it.
+                let limit = if start {
+                    l
+                } else {
+                    l.min(d.total as f64 / 1e10)
+                };
+                let gb = d.available as f64 / 1e9;
+                let id = if start {
+                    k.to_owned()
+                } else {
+                    format!("{k} {}", d.path.display())
+                };
+                let left = fsutil::human(d.available);
+                let mut case = |id: String, limit: f64, text, covers| {
+                    v.push(Case {
+                        id,
+                        bad: gb < limit,
+                        ok: gb > limit + (limit * 0.1).min(1.0),
+                        hold: 0,
+                        text,
+                        covers,
+                    });
+                };
+                case(
+                    format!("{id} low"),
+                    (limit * 0.2).min(2.0),
+                    format!("Only {left} is left on {}.", d.name),
+                    Some(id.clone()),
+                );
+                case(
+                    id,
+                    limit,
+                    format!("{left} is available on {}.", d.name),
+                    None,
+                );
+            }
+            v
+        }
+        "temperature" => {
+            let t = s.temperatures.cpu?;
+            let most = s.temperatures.cpu_max.unwrap_or(t);
+            let mut msg = format!(
+                "The CPU has been above {l:.0} °C for a minute. The hottest core is at {most:.0} °C."
+            );
+            if let Some(g) = first_by(s, |g| g.cpu, 10.0) {
+                msg += &format!(" Most used by {}.", g.name);
+            }
+            one(t >= l, t < l - 5.0, HOLD, msg)
+        }
+        "battery" => {
+            let b = s.battery.as_ref()?;
+            let p = b.percent as f64;
+            one(
+                p <= l && !b.plugged,
+                b.plugged || p > l + 2.0,
+                0,
+                format!("The battery is at {}%.", b.percent),
+            )
+        }
+        "battery_hot" => {
+            let t = s.battery.as_ref()?.celsius?;
+            one(
+                t >= l,
+                t < l - 3.0,
+                HOLD,
+                format!("The battery is at {t:.0} °C. Heat makes it age faster."),
+            )
+        }
+        _ => return None,
+    })
+}
+
 impl Alerts {
     pub fn check(&mut self, set: &crate::settings::Settings, s: &Snap) -> Vec<(String, String)> {
-        let mut out = Vec::new();
+        let mut out: Vec<(String, String)> = Vec::new();
         for (k, a) in set.alerts.iter().filter(|(_, a)| a.on) {
-            let l = a.limit;
-            let (bad, ok, text) = match k.as_str() {
-                "cpu" => {
-                    if !s.cpu_ok {
-                        self.since.remove(k);
-                        continue;
-                    }
-                    let top = s
-                        .groups
-                        .iter()
-                        .filter(|g| g.name != "kernel_task")
-                        .max_by(|a, b| a.cpu.total_cmp(&b.cpu))
-                        .filter(|g| g.cpu >= 1.0);
-                    let msg = match top {
-                        Some(g) => format!(
-                            "CPU use has been above {l:.0}% for a minute. Most used by {} ({:.0}% of one core).",
-                            g.name, g.cpu
-                        ),
-                        None => format!("CPU use has been above {l:.0}% for a minute."),
-                    };
-                    (s.cpu >= l, s.cpu < l - 5.0, msg)
-                }
-                "memory" => {
-                    if !s.memory_ok || s.memory.total == 0 {
-                        self.since.remove(k);
-                        continue;
-                    }
-                    let top = s
-                        .groups
-                        .iter()
-                        .filter(|g| g.name != "kernel_task")
-                        .max_by_key(|g| g.mem)
-                        .filter(|g| g.mem > 0);
-                    let msg = match top {
-                        Some(g) => format!(
-                            "Memory use is {:.0}%. Most used by {} ({}).",
-                            s.mem_percent(),
-                            g.name,
-                            fsutil::human_mem(g.mem)
-                        ),
-                        None => format!("Memory use is {:.0}%.", s.mem_percent()),
-                    };
-                    (s.mem_percent() >= l, s.mem_percent() < l - 3.0, msg)
-                }
-                "disk" => {
-                    let Some(d) = s.disk() else { continue };
-                    let gb = d.available as f64 / 1e9;
-                    (
-                        gb < l,
-                        gb > l + 1.0,
-                        format!("{} is available on {}.", fsutil::human(d.available), d.name),
-                    )
-                }
-                "temperature" => {
-                    let Some(t) = s.temperatures.cpu else {
-                        continue;
-                    };
-                    (t >= l, t < l - 5.0, format!("The CPU is at {t:.0} °C."))
-                }
-                "battery" => {
-                    let Some(b) = &s.battery else { continue };
-                    (
-                        b.percent as f64 <= l && !b.plugged,
-                        b.plugged || b.percent as f64 > l + 2.0,
-                        format!("The battery is at {}%.", b.percent),
-                    )
-                }
-                _ => continue,
-            };
-            let gap_too_long = self
-                .last_seen
-                .insert(k.clone(), s.at)
-                .is_some_and(|prev| s.at - prev > MAX_SAMPLE_GAP || s.at < prev);
-            if ok {
-                self.since.remove(k);
-                self.told.remove(k);
+            let Some(cases) = cases(k, a.limit, s) else {
+                // Without a reading nobody knows whether it lasted.
+                self.since.retain(|id, _| id.split(' ').next() != Some(k));
                 continue;
-            }
-            if !bad {
-                // Dropping below threshold breaks continuous duration, while `told` waits for hysteresis.
-                self.since.remove(k);
-                continue;
-            }
-            if gap_too_long {
-                self.since.insert(k.clone(), s.at);
-            }
-            let since = *self.since.entry(k.clone()).or_insert(s.at);
-            let hold = match k.as_str() {
-                "cpu" => CPU_HOLD,
-                "memory" => MEMORY_HOLD,
-                _ => 0,
             };
-            if s.at - since >= hold && self.told.insert(k.clone()) {
-                out.push((k.clone(), text));
+            for c in cases {
+                if self.due(&c, s.at) {
+                    self.told.extend(c.covers);
+                    out.push((c.id, c.text));
+                }
             }
         }
+        // Both say the same, and this one says it better.
+        if out.iter().any(|o| o.0.starts_with("pressure")) {
+            out.retain(|o| o.0 != "memory");
+        }
         out
+    }
+
+    fn due(&mut self, c: &Case, at: i64) -> bool {
+        let gap_too_long = self
+            .last_seen
+            .insert(c.id.clone(), at)
+            .is_some_and(|prev| at - prev > MAX_SAMPLE_GAP || at < prev);
+        if c.ok {
+            self.since.remove(&c.id);
+            self.told.remove(&c.id);
+            return false;
+        }
+        if !c.bad {
+            // Dropping below threshold breaks continuous duration, while `told` waits for hysteresis.
+            self.since.remove(&c.id);
+            return false;
+        }
+        if gap_too_long {
+            self.since.insert(c.id.clone(), at);
+        }
+        let since = *self.since.entry(c.id.clone()).or_insert(at);
+        at - since >= c.hold && self.told.insert(c.id.clone())
     }
 
     /// What has to be measured for the alerts that are on. Processes are read as soon as one
     /// that names an app may be due.
     pub fn wants(&self, set: &crate::settings::Settings) -> u32 {
-        let near = ["cpu", "memory"]
-            .iter()
-            .any(|k| self.since.contains_key(*k) && !self.told.contains(*k));
+        let names_an_app = |id: &str| {
+            let k = id.split(' ').next().unwrap_or_default();
+            ["cpu", "memory", "pressure", "temperature"].contains(&k)
+                && set.alerts.get(k).is_some_and(|a| a.on)
+        };
+        let near = self
+            .since
+            .keys()
+            .any(|id| names_an_app(id) && !self.told.contains(id));
         let first = if near { PROCS } else { 0 };
         set.alerts
             .iter()
@@ -1339,8 +1457,8 @@ impl Alerts {
             .fold(first, |w, (k, _)| {
                 w | match k.as_str() {
                     "disk" => DISKS,
-                    "temperature" => SENSORS,
-                    "battery" => BATTERY,
+                    "temperature" => HEAT,
+                    "battery" | "battery_hot" => BATTERY,
                     _ => 0,
                 }
             })
@@ -1599,6 +1717,129 @@ mod tests {
         assert!(a.check(&set, &snap(1130, 10.0, 95, true)).is_empty());
         assert_eq!(a.check(&set, &snap(1140, 10.0, 95, true)).len(), 1);
         assert_eq!(a.wants(&set), 0);
+    }
+
+    fn alerts(on: &[&str]) -> Settings {
+        let mut set = Settings::default();
+        for k in on {
+            set.alerts.get_mut(*k).unwrap().on = true;
+        }
+        set
+    }
+
+    fn ids(v: &[(String, String)]) -> Vec<&str> {
+        v.iter().map(|x| x.0.as_str()).collect()
+    }
+
+    #[test]
+    fn short_memory_is_told_as_macos_sees_it_and_again_when_it_gets_worse() {
+        use host::Pressure::{Critical, Normal, Unknown, Warning};
+        let set = alerts(&["pressure", "memory"]);
+        let snap = |at, pressure, used| Snap {
+            at,
+            memory_ok: true,
+            memory: host::Memory {
+                total: 100,
+                used,
+                pressure,
+                ..Default::default()
+            },
+            groups: vec![Group {
+                name: "Foo".into(),
+                mem: 3 << 30,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut a = Alerts::default();
+        assert!(a.check(&set, &snap(0, Warning, 95)).is_empty());
+        assert_eq!(a.wants(&set), PROCS);
+        let v = a.check(&set, &snap(10, Warning, 95));
+        assert_eq!(ids(&v), ["pressure"], "not twice for the same thing");
+        assert_eq!(v[0].1, "Memory is short. Most used by Foo (3.0 GB).");
+        assert!(a.check(&set, &snap(20, Critical, 95)).is_empty());
+        let v = a.check(&set, &snap(30, Critical, 95));
+        assert_eq!(ids(&v), ["pressure critical"]);
+        assert!(a.check(&set, &snap(40, Warning, 95)).is_empty());
+        assert!(a.check(&set, &snap(50, Unknown, 95)).is_empty());
+        assert!(a.check(&set, &snap(60, Normal, 10)).is_empty());
+        // Critical from the start: one message, not two.
+        assert!(a.check(&set, &snap(70, Critical, 10)).is_empty());
+        let v = a.check(&set, &snap(80, Critical, 10));
+        assert_eq!(ids(&v), ["pressure critical"]);
+        assert!(a.check(&set, &snap(90, Critical, 10)).is_empty());
+    }
+
+    #[test]
+    fn every_disk_is_watched_and_told_again_when_almost_nothing_is_left() {
+        let set = alerts(&["disk"]);
+        let disk = |path: &str, total: u64, left: f64, quiet| crate::disk::Volume {
+            name: path.rsplit('/').next().unwrap().into(),
+            path: path.into(),
+            total: total * 1_000_000_000,
+            available: (left * 1e9) as u64,
+            quiet,
+            ..Default::default()
+        };
+        let snap = |at, start: f64, stick: f64| Snap {
+            at,
+            volumes: vec![
+                disk("/", 500, start, false),
+                disk("/Volumes/Stick", 16, stick, false),
+                disk("/Volumes/Backup", 500, 0.1, true),
+            ],
+            ..Default::default()
+        };
+        let mut a = Alerts::default();
+        // 5 GB are little on the startup disk, and much on a stick of 16 GB.
+        assert!(a.check(&set, &snap(0, 40.0, 5.0)).is_empty());
+        let v = a.check(&set, &snap(1, 9.0, 1.5));
+        assert_eq!(ids(&v), ["disk", "disk /Volumes/Stick"]);
+        assert!(a.check(&set, &snap(2, 8.0, 1.0)).is_empty());
+        let v = a.check(&set, &snap(3, 1.9, 0.2));
+        assert_eq!(ids(&v), ["disk low", "disk /Volumes/Stick low"]);
+        assert!(a.check(&set, &snap(4, 1.0, 0.1)).is_empty());
+        assert!(a.check(&set, &snap(5, 40.0, 5.0)).is_empty());
+        // Straight to almost nothing: only the worse of the two.
+        assert_eq!(ids(&a.check(&set, &snap(6, 1.0, 5.0))), ["disk low"]);
+    }
+
+    #[test]
+    fn heat_has_to_last() {
+        let set = alerts(&["temperature", "battery_hot"]);
+        let snap = |at, cpu: f64, battery: f64| Snap {
+            at,
+            temperatures: hid::Temperatures {
+                cpu: Some(cpu),
+                cpu_max: Some(cpu + 6.0),
+                ..Default::default()
+            },
+            battery: Some(battery::Battery {
+                celsius: Some(battery),
+                ..Default::default()
+            }),
+            groups: vec![Group {
+                name: "Foo".into(),
+                cpu: 300.0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut a = Alerts::default();
+        assert_eq!(a.wants(&set), HEAT | BATTERY);
+        assert!(a.check(&set, &snap(0, 97.0, 46.0)).is_empty());
+        assert_eq!(a.wants(&set), HEAT | BATTERY | PROCS);
+        // A short pause starts it anew.
+        assert!(a.check(&set, &snap(40, 90.0, 44.0)).is_empty());
+        assert!(a.check(&set, &snap(50, 97.0, 46.0)).is_empty());
+        assert!(a.check(&set, &snap(100, 97.0, 46.0)).is_empty());
+        let v = a.check(&set, &snap(110, 97.0, 46.0));
+        assert_eq!(ids(&v), ["battery_hot", "temperature"]);
+        assert_eq!(
+            v[1].1,
+            "The CPU has been above 95 °C for a minute. The hottest core is at 103 °C. Most used by Foo."
+        );
+        assert!(a.check(&set, &snap(200, 97.0, 46.0)).is_empty());
     }
 
     #[test]

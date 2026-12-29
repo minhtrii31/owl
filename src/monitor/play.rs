@@ -23,6 +23,7 @@ fn volume(name: &str, path: &str, total: u64, available: u64, removable: bool) -
         free: available * 900_000_000,
         available: available * 1_000_000_000,
         removable,
+        quiet: false,
         snapshots: vec![],
     }
 }

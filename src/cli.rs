@@ -775,7 +775,11 @@ fn print_status(n: &monitor::Snap) {
         ("storage", t.storage),
     ]
     .iter()
-    .filter_map(|(k, v)| v.map(|v| format!("{k} {v:.0} °C")))
+    .filter_map(|(k, v)| {
+        let highest = t.cpu_max.filter(|_| *k == "CPU");
+        let more = highest.map(|m| format!(" (hottest core {m:.0} °C)"));
+        v.map(|v| format!("{k} {v:.0} °C{}", more.unwrap_or_default()))
+    })
     .collect();
     if !temps.is_empty() {
         out!("Temperature  {}", temps.join(", "));
@@ -2435,10 +2439,14 @@ fn settings(env: &Env, a: &Args) -> u8 {
         );
         for (k, t, u, _) in ALERTS {
             if let Some(x) = s.alerts.get(*k) {
+                let limit = if u.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {} {u}", x.limit)
+                };
                 out!(
-                    "alert.{k:<12} {}   {t} {} {u}",
+                    "alert.{k:<12} {}   {t}{limit}",
                     if x.on { "on " } else { "off" },
-                    x.limit
                 );
             }
         }
@@ -2496,7 +2504,9 @@ fn settings(env: &Env, a: &Args) -> u8 {
         ("login", Some(on)) => crate::sys::loginitem_self::set(env, on),
         (k, f) => {
             let key = k.strip_prefix("alert.").unwrap_or_default();
-            let n = v.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0);
+            let limited = ALERTS.iter().any(|a| a.0 == key && !a.2.is_empty());
+            let n = v.parse::<f64>().ok();
+            let n = n.filter(|n| limited && n.is_finite() && *n > 0.0);
             if !s.alerts.contains_key(key) || (f.is_none() && n.is_none()) {
                 return usage(&format!("{k} cannot be set to {v}"));
             }

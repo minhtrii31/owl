@@ -1200,7 +1200,6 @@ Battery falls below → Pin xuống dưới
 CPU use has been above {s} for a minute. → Mức sử dụng CPU đã trên {} suốt một phút.
 Memory use is {s}. → Mức sử dụng bộ nhớ là {}.
 {s} is available on {}. → Còn {} khả dụng trên {}.
-The CPU is at {s}. → CPU đang ở {}.
 The battery is at {s}. → Pin còn {}.
 Owl never removes these files and folders, or anything inside them. → Owl không bao giờ xóa các tệp và thư mục này, cũng như mọi thứ bên trong.
 Kept files and folders → Tệp và thư mục được giữ lại
@@ -1870,3 +1869,13 @@ At its slowest, fastest is {n} rpm → Đang quay chậm nhất, tối đa {} v�
 At its fastest → Đang quay nhanh nhất
 At {n}% between {n} and {n} rpm → Ở mức {}% trong khoảng {} đến {} vòng/phút
 Load and Power → Tải và công suất
+macOS runs short of memory → macOS báo thiếu bộ nhớ
+Battery temperature rises above → Nhiệt độ pin vượt quá
+Memory is short. → Bộ nhớ đang thiếu.
+Memory is short. Most used by {} ({s}). → Bộ nhớ đang thiếu. Dùng nhiều nhất là {} ({}).
+Memory is very short, and the Mac may become slow. → Bộ nhớ thiếu nặng, máy có thể chậm đi.
+Memory is very short, and the Mac may become slow. Most used by {} ({s}). → Bộ nhớ thiếu nặng, máy có thể chậm đi. Dùng nhiều nhất là {} ({}).
+Only {s} is left on {}. → Chỉ còn {} trên {}.
+The CPU has been above {s} for a minute. The hottest core is at {s}. → CPU đã nóng trên {} suốt một phút. Nhân nóng nhất {}.
+The CPU has been above {s} for a minute. The hottest core is at {s}. Most used by {}. → CPU đã nóng trên {} suốt một phút. Nhân nóng nhất {}. Dùng nhiều nhất là {}.
+The battery is at {s}. Heat makes it age faster. → Pin đang ở {}. Nóng làm pin nhanh chai.

@@ -1239,6 +1239,7 @@ pub mod sample {
                 free: 190_000_000_000,
                 available: 212_000_000_000,
                 removable: false,
+                quiet: false,
                 snapshots: vec![],
             }),
             battery: Some(Battery {

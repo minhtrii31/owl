@@ -898,6 +898,9 @@ pub struct Volume {
     /// Free once macOS deletes what it can do without. This is the figure System Settings shows.
     pub available: u64,
     pub removable: bool,
+    /// Nobody can or should make room there: it is a backup, on a server, or cannot be written to.
+    #[serde(skip)]
+    pub quiet: bool,
     pub snapshots: Vec<String>,
 }
 
@@ -917,6 +920,7 @@ pub fn volumes(env: &Env) -> Vec<Volume> {
             free: 100_000_000_000,
             available: 120_000_000_000,
             removable: false,
+            quiet: false,
             snapshots: vec![],
         }];
     }
@@ -930,6 +934,8 @@ pub fn volumes(env: &Env) -> Vec<Volume> {
                 NSURLVolumeAvailableCapacityForImportantUsageKey,
                 NSURLVolumeIsRemovableKey,
                 NSURLVolumeIsEjectableKey,
+                NSURLVolumeIsLocalKey,
+                NSURLVolumeIsReadOnlyKey,
             ]);
             let list = NSFileManager::defaultManager()
                 .mountedVolumeURLsIncludingResourceValuesForKeys_options(
@@ -952,18 +958,20 @@ pub fn volumes(env: &Env) -> Vec<Volume> {
                         .unwrap_or_default();
                     let path = PathBuf::from(u.path()?.to_string());
                     let free = n(NSURLVolumeAvailableCapacityKey);
+                    let first = path == Path::new("/");
                     Some(Volume {
+                        // The startup volume itself is read-only, what belongs to it is not.
+                        quiet: !first
+                            && (n(NSURLVolumeIsLocalKey) == 0
+                                || n(NSURLVolumeIsReadOnlyKey) != 0
+                                || is_backup(&path)),
                         name,
                         total: n(NSURLVolumeTotalCapacityKey),
                         free,
                         available: n(NSURLVolumeAvailableCapacityForImportantUsageKey).max(free),
                         removable: n(NSURLVolumeIsRemovableKey) != 0
                             || n(NSURLVolumeIsEjectableKey) != 0,
-                        snapshots: if path == Path::new("/") {
-                            snapshots()
-                        } else {
-                            vec![]
-                        },
+                        snapshots: if first { snapshots() } else { vec![] },
                         path,
                     })
                 })
@@ -971,6 +979,23 @@ pub fn volumes(env: &Env) -> Vec<Volume> {
                 .collect()
         }
     })
+}
+
+/// What macOS uses an APFS volume for, such as "Backup". Empty for a volume of the user.
+fn roles(volume: &Path) -> Vec<String> {
+    crate::fsutil::mounted_from(volume)
+        .and_then(|n| crate::sys::iokit::media(&n))
+        .and_then(|m| m.get("Role"))
+        .map(|r| crate::sys::cf::items(&r))
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| crate::sys::cf::text(r))
+        .collect()
+}
+
+/// Time Machine fills its disk by design.
+fn is_backup(volume: &Path) -> bool {
+    roles(volume).iter().any(|r| r == "Backup") || volume.join("Backups.backupdb").exists()
 }
 
 /// Ejects a disk that can be taken out, unless something still uses it.
@@ -1022,6 +1047,12 @@ pub fn snapshots() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_role_of_a_volume_can_be_read() {
+        assert_eq!(roles(Path::new("/System/Volumes/VM")), ["VM"]);
+        assert!(!is_backup(Path::new("/")));
+    }
+
     #[test]
     fn closed_folders_stay_closed_when_something_in_them_changes() {
         let f = crate::tests::fx::Fx::new();

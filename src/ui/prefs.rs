@@ -411,6 +411,10 @@ fn alerts() -> View {
                 });
             }
         });
+        if unit.is_empty() {
+            rows.push(field(title, "", &sw));
+            continue;
+        }
         let f = NSTextField::textFieldWithString(&ns(&format!("{:.0}", a.limit)), mtm());
         f.setAlignment(NSTextAlignment::Right);
         f.setAccessibilityLabel(Some(&ns(&format!("{}, {unit}", tr(title)))));
