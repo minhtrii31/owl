@@ -759,8 +759,10 @@ fn judge(env: &Env, run: &Running, open: &[PathBuf], review: bool, items: &mut [
             && i.blocked.is_none()
             && let Some(a) = run.owner_of(env, &i.path).or_else(|| run.holds(&i.path))
         {
+            let app = run.app_to_quit(env, &i.path);
+            let a = app.map_or(a, fsutil::app_name);
             i.blocked = Some(format!("{a} is running"));
-            i.waits = certain.then(|| run.app_named(&a)).flatten();
+            i.waits = app.filter(|_| certain).map(Path::to_path_buf);
         }
         if i.scope == Scope::Clean
             && i.blocked.is_none()

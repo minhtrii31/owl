@@ -18,6 +18,51 @@ pub struct Running {
     pub procs: Vec<(i32, PathBuf)>,
     /// Folders the user's programs work in, shells included, with the program's name.
     cwds: Vec<(PathBuf, String)>,
+    programs: Vec<Program>,
+}
+
+/// An app with everything that runs inside it, or a program outside of any app.
+#[derive(Clone, Debug)]
+struct Program {
+    place: PathBuf,
+    name: String,
+    /// Lower-case bundle ids, those of helpers included.
+    ids: Vec<String>,
+}
+
+impl Program {
+    /// How closely a folder's name points to this program. Less is closer.
+    fn fits(&self, dir: &str) -> Option<u8> {
+        let n = crate::find::stem(dir);
+        let below = |a: &str, b: &str| a.strip_prefix(b).is_some_and(|r| r.starts_with('.'));
+        if self.ids.contains(&n) {
+            return Some(0);
+        }
+        if self.ids.iter().any(|i| below(&n, i) || below(i, &n)) {
+            return Some(1);
+        }
+        if n.matches('.').count() >= 2 {
+            return None;
+        }
+        if self.name == dir {
+            return Some(2);
+        }
+        let own: Vec<String> = self.ids.iter().flat_map(|i| tokens(i)).collect();
+        (self.called(dir) || words(&n).any(|w| own.contains(&w))).then_some(3)
+    }
+
+    /// Does the folder share a word with the name people know?
+    fn called(&self, dir: &str) -> bool {
+        let own = tokens(&self.name);
+        self.name == dir || words(dir).any(|w| own.contains(&w))
+    }
+}
+
+/// The words of a name that say something about its owner.
+fn words(s: &str) -> impl Iterator<Item = String> {
+    tokens(s)
+        .into_iter()
+        .filter(|w| w.len() >= 3 && !COMMON.contains(&w.as_str()))
 }
 
 /// Too common to identify an owner.
@@ -102,11 +147,22 @@ impl Running {
             .first()
             .and_then(|a| a.file_stem())
             .map(|s| s.to_string_lossy().into_owned());
+        let place = chain.first().map_or(exe.as_path(), |a| *a);
+        let at = self.programs.iter().position(|p| p.place == place);
+        let at = at.unwrap_or_else(|| {
+            self.programs.push(Program {
+                place: place.to_path_buf(),
+                name: outer.clone().unwrap_or_else(|| name(&exe)),
+                ids: vec![],
+            });
+            self.programs.len() - 1
+        });
         for a in &chain {
             if self.bundles.insert(a.to_path_buf())
                 && let Some(d) = info_plist(a)
                 && let Some(id) = d.get("CFBundleIdentifier").and_then(|v| v.as_string())
             {
+                self.programs[at].ids.push(id.to_lowercase());
                 self.add(id, outer.as_deref().unwrap_or(id));
             }
         }
@@ -121,10 +177,8 @@ impl Running {
         self.apps
             .entry(id.to_lowercase())
             .or_insert_with(|| name.into());
-        for w in tokens(id).into_iter().chain(tokens(name)) {
-            if w.len() >= 3 && !COMMON.contains(&w.as_str()) {
-                self.words.entry(w).or_insert_with(|| name.into());
-            }
+        for w in words(id).chain(words(name)) {
+            self.words.entry(w).or_insert_with(|| name.into());
         }
     }
 
@@ -159,30 +213,36 @@ impl Running {
 
     /// Looks at the first two path components below `Library/<kind>/`.
     pub fn owner_of(&self, env: &Env, p: &Path) -> Option<String> {
-        let rel = p
-            .strip_prefix(&env.home)
-            .or_else(|_| p.strip_prefix(&env.root))
-            .unwrap_or(p);
-        // A download is named after an app without being in use by it.
-        if rel.starts_with("Downloads") {
-            return None;
-        }
-        let parts: Vec<_> = rel
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy().into_owned())
-            .collect();
-        let start = parts
+        folders(env, p)
             .iter()
-            .position(|c| c == "Library")
-            .map_or(0, |i| i + 2);
-        parts
-            .iter()
-            .skip(start)
-            .take(2)
-            // "Code Cache" does not belong to an app called Code.
-            .filter(|c| !chromium_cache(c))
             .find_map(|c| self.owner(c))
             .map(str::to_owned)
+    }
+
+    /// The one app whose quitting would let go of this. None when several programs could own it,
+    /// or when the owner is not an app from an Applications folder, which people open and quit.
+    pub fn app_to_quit(&self, env: &Env, p: &Path) -> Option<&Path> {
+        let (dir, fits) = folders(env, p).into_iter().find_map(|c| {
+            let v: Vec<(u8, &Program)> = self
+                .programs
+                .iter()
+                .filter_map(|a| Some((a.fits(&c)?, a)))
+                .collect();
+            (!v.is_empty()).then_some((c, v))
+        })?;
+        let closest = fits.iter().map(|f| f.0).min()?;
+        let mut v = fits.into_iter().filter(|f| f.0 == closest).map(|f| f.1);
+        let (Some(app), None) = (v.next(), v.next()) else {
+            return None;
+        };
+        let opened = crate::safety::is_app(&app.place)
+            && [env.s("Applications"), env.h("Applications")]
+                .iter()
+                .any(|d| app.place.starts_with(d));
+        // A word that is only in the bundle id is often the maker's, who may have other apps.
+        let sure = closest < 3 || app.called(&dir);
+        let other = |e: &Path| e.starts_with(p) && !e.starts_with(&app.place);
+        (opened && sure && !self.procs.iter().any(|(_, e)| other(e))).then_some(&app.place)
     }
 
     /// The program that uses a project whose build output this is, so taking it would get in the way.
@@ -217,22 +277,6 @@ impl Running {
             })
     }
 
-    /// The app that `owner_of` and `holds` call by this name. None when it is not one app.
-    pub fn app_named(&self, name: &str) -> Option<PathBuf> {
-        let mut v: Vec<&Path> = self
-            .procs
-            .iter()
-            .filter_map(|(_, e)| e.ancestors().filter(|a| crate::safety::is_app(a)).last())
-            .filter(|a| a.file_stem().is_some_and(|s| s == name))
-            .collect();
-        v.sort_unstable();
-        v.dedup();
-        match v[..] {
-            [one] => Some(one.to_path_buf()),
-            _ => None,
-        }
-    }
-
     pub fn pids_in(&self, bundle: &Path) -> Vec<i32> {
         self.procs
             .iter()
@@ -240,6 +284,33 @@ impl Running {
             .map(|(p, _)| *p)
             .collect()
     }
+}
+
+/// The names in a path that can say whose it is.
+fn folders(env: &Env, p: &Path) -> Vec<String> {
+    let rel = p
+        .strip_prefix(&env.home)
+        .or_else(|_| p.strip_prefix(&env.root))
+        .unwrap_or(p);
+    // A download is named after an app without being in use by it.
+    if rel.starts_with("Downloads") {
+        return vec![];
+    }
+    let parts: Vec<_> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let start = parts
+        .iter()
+        .position(|c| c == "Library")
+        .map_or(0, |i| i + 2);
+    parts
+        .into_iter()
+        .skip(start)
+        .take(2)
+        // "Code Cache" does not belong to an app called Code.
+        .filter(|c| !chromium_cache(c))
+        .collect()
 }
 
 /// Asks everything running from these places to quit the normal way, or ends it when `force` is set by the user's explicit choice.
@@ -387,5 +458,60 @@ mod tests {
             r.owner_of(&e, &e.h("Downloads/Google Chrome.dmg"))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn only_the_app_that_surely_owns_a_file_is_offered_to_quit() {
+        let f = crate::tests::fx::Fx::new();
+        let e = f.env.clone();
+        let lib = |p: &str| e.h("Library").join(p);
+        let app = f.app("Quill", "com.acme.quilldesktop");
+        // The app keeps a program of its own with nearly the same name among its data.
+        let tool = lib("Application Support/Quill/tools/quill.app");
+        std::fs::create_dir_all(tool.parent().unwrap()).unwrap();
+        std::fs::rename(f.app("quill tool", "com.acme.quill-tool"), &tool).unwrap();
+        let (app_exe, tool_exe) = (
+            app.join("Contents/MacOS/Quill"),
+            tool.join("Contents/MacOS/quill"),
+        );
+        let cache = lib("Application Support/Quill/Cache.noindex");
+        // Whichever is seen first.
+        for order in [[&app_exe, &tool_exe], [&tool_exe, &app_exe]] {
+            let mut r = Running::default();
+            for (i, x) in order.into_iter().enumerate() {
+                r.see(i as i32 + 1, x.clone());
+            }
+            for p in [&cache, &lib("Caches/com.acme.quilldesktop.ShipIt")] {
+                assert_eq!(r.app_to_quit(&e, p), Some(app.as_path()), "{p:?}");
+            }
+            // Could be either's, is the other one's, or holds a running program: stays, no offer.
+            for p in ["Caches/quill-cli", "Caches/com.acme.quill-tool"] {
+                assert!(r.owner_of(&e, &lib(p)).is_some(), "{p}");
+                assert_eq!(r.app_to_quit(&e, &lib(p)), None, "{p}");
+            }
+            assert_eq!(
+                r.app_to_quit(&e, &lib("Application Support/Quill/tools")),
+                None
+            );
+        }
+        // Alone, the program among the data is still not offered.
+        let mut r = Running::default();
+        r.see(1, tool_exe);
+        assert!(r.owner_of(&e, &cache).is_some());
+        assert_eq!(r.app_to_quit(&e, &cache), None);
+
+        // Two apps of one maker share a folder with the maker's name.
+        let maps = f.app("Orbit Maps", "com.orbit.maps");
+        let notes = f.app("Notes Plus", "com.orbit.notes");
+        let shared = lib("Caches/Orbit");
+        let mut r = Running::default();
+        r.see(1, maps.join("Contents/MacOS/Orbit Maps"));
+        assert_eq!(r.app_to_quit(&e, &shared), Some(maps.as_path()));
+        r.see(2, notes.join("Contents/MacOS/Notes Plus"));
+        assert_eq!(r.app_to_quit(&e, &shared), None);
+        let mut r = Running::default();
+        r.see(1, notes.join("Contents/MacOS/Notes Plus"));
+        assert!(r.owner_of(&e, &shared).is_some());
+        assert_eq!(r.app_to_quit(&e, &shared), None);
     }
 }
