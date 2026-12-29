@@ -34,6 +34,7 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - After several apps are uninstalled together, a line that is in a shell profile twice goes as well.
 - When one of several apps could not be removed, Owl no longer advises deleting files that app may need. `owl uninstall` then always ends with exit code 1.
 - In Vietnamese, the reasons why something stays are translated completely.
+- In Vietnamese, the task for the Spotlight index in Maintenance and the power a battery gives are translated.
 - When macOS does not let Owl look into a folder, Owl says so, says what helps, and no longer calls the uninstall complete.
 - After an uninstall, Owl no longer says that something was created again when it had stayed or was new, and says how to delete what you kept.
 - Clean takes Xcode's build data, Cargo's checkouts and pre-commit's hooks also when Git repositories those tools fetched are in there. A repository anywhere else still stays.

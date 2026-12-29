@@ -186,7 +186,8 @@ fn lower(s: &str) -> String {
         .unwrap_or_default()
 }
 
-fn find(s: &str) -> Option<String> {
+/// Text without gaps: one sentence, or several that are all known.
+fn exact(s: &str) -> Option<String> {
     if let Some((out, up)) = table().exact.get(&lower(s)) {
         let out = out.replace("\\n", "\n");
         return Some(if is_upper(s) && !up {
@@ -194,6 +195,14 @@ fn find(s: &str) -> Option<String> {
         } else {
             out
         });
+    }
+    s.match_indices(". ")
+        .find_map(|(i, _)| Some(format!("{} {}", exact(&s[..=i])?, exact(&s[i + 2..])?)))
+}
+
+fn find(s: &str) -> Option<String> {
+    if let Some(v) = exact(s) {
+        return Some(v);
     }
     if let Some(v) = reading(s).or_else(|| count(s)) {
         return Some(v);
@@ -596,6 +605,12 @@ mod tests {
         let _ = startup::Kind::title;
         set(Lang::Vi);
         let gone: Vec<&str> = all.into_iter().filter(|s| find(s).is_none()).collect();
+        // The window adds a sentence, and a general pattern must not take the first one apart.
+        let root = " Needs an administrator.";
+        for t in maintenance::TASKS {
+            let (a, b) = (tr(t.effect), tr(root.trim()));
+            assert_eq!(tr(&format!("{}{root}", t.effect)), format!("{a} {b}"));
+        }
         set(Lang::En);
         assert!(gone.is_empty(), "no translation for:\n{}", gone.join("\n"));
     }
