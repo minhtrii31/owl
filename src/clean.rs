@@ -289,6 +289,7 @@ pub const KEYS: &[&str] = &[
     "caches",
     "web",
     "dev",
+    "brew",
     "heavy",
     "logs",
     "system",
@@ -446,8 +447,66 @@ pub fn scan(env: &Env, ctl: &Ctl) -> Vec<Group> {
         false,
         dev(false),
     ));
-    let mut slow = heavy;
+    let kept = crate::brew::kept(env);
+    let old: Vec<Item> = kept
+        .iter()
+        .filter_map(|k| {
+            let why = format!("Homebrew also keeps version {}", k.newer.as_ref()?);
+            Some(
+                Item::new(k.file.clone(), "Homebrew download", why, Scope::Clean)
+                    .label(format!("{} {}", k.package, k.version)),
+            )
+        })
+        .collect();
+    let base = lib.join("Caches/Homebrew");
+    let mut slow = Vec::new();
+    for i in heavy {
+        // A folder and a file in it must not be in the list both.
+        if old.is_empty() || i.path != base {
+            slow.push(i);
+            continue;
+        }
+        for p in fsutil::list(&base) {
+            let n = name(&p);
+            if n == "downloads" {
+                let rest = fsutil::list(&p);
+                slow.extend(
+                    (rest.into_iter())
+                        .filter(|f| !old.iter().any(|o| o.path == *f))
+                        .map(|f| {
+                            let k = kept.iter().find(|k| k.file == f);
+                            let l = k.map_or_else(
+                                || format!("Homebrew / {}", name(&f)),
+                                |k| format!("{} {}", k.package, k.version),
+                            );
+                            let mut i = Item::new(
+                                f,
+                                "Homebrew download",
+                                "The newest one, or its version is not clear",
+                                Scope::Clean,
+                            )
+                            .label(l);
+                            i.by_hand = true;
+                            i
+                        }),
+                );
+            } else if n != "Cask" && !p.is_symlink() {
+                slow.push(
+                    Item::new(p, "Cache", "Homebrew recreates it", Scope::Clean)
+                        .label(format!("Homebrew / {n}")),
+                );
+            }
+        }
+    }
     slow.extend(dev(true));
+    groups.push(group(
+        "brew",
+        "Older Homebrew downloads",
+        "clock.arrow.circlepath",
+        "Installers Homebrew no longer needs. The newest one of every package stays.",
+        false,
+        old,
+    ));
     groups.push(group(
         "heavy",
         "Large downloads",
@@ -677,22 +736,7 @@ pub fn scan(env: &Env, ctl: &Ctl) -> Vec<Group> {
 
     let open = crate::sys::proc::open_paths();
     groups.par_iter_mut().for_each(|g| {
-        item::measure(env, &mut g.items, ctl);
-        for i in &mut g.items {
-            if i.scope == Scope::Clean
-                && i.blocked.is_none()
-                && let Some(a) = run.owner_of(env, &i.path).or_else(|| run.holds(&i.path))
-            {
-                i.blocked = Some(format!("{a} is running"));
-            }
-            if i.scope == Scope::Clean
-                && i.blocked.is_none()
-                && crate::sys::proc::any_open(&open, &i.path)
-            {
-                i.blocked = Some(OPEN.into());
-            }
-            i.selected = !g.review && !i.document && !i.by_hand && i.blocked.is_none();
-        }
+        judge(env, &run, &open, g.review, &mut g.items, ctl);
         // Trivial entries only add noise, except where being there is the point.
         g.items.retain(|i| {
             i.size >= 4096
@@ -703,6 +747,67 @@ pub fn scan(env: &Env, ctl: &Ctl) -> Vec<Group> {
     });
     groups.retain(|g| !g.items.is_empty() || g.notice.is_some());
     groups
+}
+
+/// Measures the items, and says which may go and which go by themselves.
+fn judge(env: &Env, run: &Running, open: &[PathBuf], review: bool, items: &mut [Item], ctl: &Ctl) {
+    item::measure(env, items, ctl);
+    for i in items {
+        let certain = !review && !i.document && !i.by_hand;
+        i.waits = None;
+        if i.scope == Scope::Clean
+            && i.blocked.is_none()
+            && let Some(a) = run.owner_of(env, &i.path).or_else(|| run.holds(&i.path))
+        {
+            i.blocked = Some(format!("{a} is running"));
+            i.waits = certain.then(|| run.app_named(&a)).flatten();
+        }
+        if i.scope == Scope::Clean
+            && i.blocked.is_none()
+            && crate::sys::proc::any_open(open, &i.path)
+        {
+            i.blocked = Some(OPEN.into());
+        }
+        i.selected = certain && i.blocked.is_none();
+    }
+}
+
+/// Less than this is not worth quitting an app for.
+const WORTH: u64 = 50_000_000;
+
+/// Open apps that keep something from being cleaned, and how much, the largest first.
+pub fn waiting<'a>(items: impl Iterator<Item = &'a Item>) -> Vec<(PathBuf, u64)> {
+    let mut v: Vec<(PathBuf, u64)> = vec![];
+    let own = crate::env::own_app();
+    for i in items {
+        let Some(a) = i.waits.as_ref().filter(|a| own.as_ref() != Some(a)) else {
+            continue;
+        };
+        match v.iter_mut().find(|(p, _)| p == a) {
+            Some((_, n)) => *n += i.size,
+            None => v.push((a.clone(), i.size)),
+        }
+    }
+    v.retain(|(_, n)| *n >= WORTH);
+    v.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+    v
+}
+
+/// Looks again at what waited for an app that has quit since. What is gone is left out.
+pub fn again(env: &Env, items: Vec<Item>, ctl: &Ctl) -> Vec<Item> {
+    let mut v: Vec<Item> = items
+        .into_iter()
+        .filter_map(|i| {
+            Some(Item {
+                id: Some(crate::fsutil::FileId::of(&i.path)?),
+                blocked: None,
+                ..i
+            })
+        })
+        .collect();
+    let open = crate::sys::proc::open_paths();
+    judge(env, &Running::scan(env), &open, false, &mut v, ctl);
+    v
 }
 
 fn newest(p: &Path) -> i64 {

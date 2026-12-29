@@ -2237,3 +2237,134 @@ fn old_settings_cannot_authorize_a_profile_edit_or_self_removal() {
     assert_eq!(fs::read(&profile).unwrap(), b"data");
     assert_eq!(fs::read(&own).unwrap(), b"data");
 }
+
+/// A download as Homebrew keeps it: the file, and a link that says what it is.
+fn download(f: &Fx, link: &str, file: &str) -> PathBuf {
+    let base = f.env.h("Library/Caches/Homebrew");
+    let p = f.file(base.join("downloads").join(file), &"x".repeat(20_000));
+    let link = base.join(link);
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    let up = if link.parent() == Some(&base) {
+        "downloads"
+    } else {
+        "../downloads"
+    };
+    std::os::unix::fs::symlink(Path::new(up).join(file), &link).unwrap();
+    p
+}
+
+#[test]
+fn older_homebrew_downloads_go_and_the_newest_stays() {
+    let f = Fx::new();
+    let d = |l: &str, p: &str| download(&f, l, p);
+    let old = [
+        d("Cask/foo--1.9.dmg", "a1--Foo.dmg"),
+        d("Cask/foo--1.10-beta1.dmg", "a2--Foo.dmg"),
+        d(
+            "jq--1.7.1.arm64_tahoe.bottle.tar.gz",
+            "b1--jq--1.7.1.arm64_tahoe.bottle.tar.gz",
+        ),
+        d("jq_bottle_manifest--1.7.1", "b2--jq.manifest.json"),
+    ];
+    let stays = [
+        d("Cask/foo--1.10.dmg", "a3--Foo.dmg"),
+        d(
+            "jq--1.7.1_1.arm64_tahoe.bottle.1.tar.gz",
+            "b3--jq--1.7.1_1.arm64_tahoe.bottle.1.tar.gz",
+        ),
+        d("jq_bottle_manifest--1.7.1_1", "b4--jq.manifest.json"),
+        // The only one, and a part of a package that has versions of its own.
+        d("Cask/only--1.0.dmg", "c1--Only.dmg"),
+        d("jq--docs--1.0.tar.gz", "c2--docs.tar.gz"),
+        // Not to be compared: one bad version speaks for none of the package.
+        d("Cask/bar--1.0.dmg", "d1--Bar.dmg"),
+        d("Cask/bar--2.0.dmg", "d2--Bar.dmg"),
+        d("Cask/bar--latest.dmg", "d3--Bar.dmg"),
+        d("Cask/baz--2.1.dmg", "d4--Baz.dmg"),
+        d("Cask/baz--2026.12.dmg", "d5--Baz.dmg"),
+        // Named by an old and by a new link.
+        d("Cask/two--1.0.dmg", "e1--Two.dmg"),
+        d("Cask/two--2.0.dmg", "e2--Two.dmg"),
+        // No link names it.
+        f.h("Library/Caches/Homebrew/downloads/z--lost.dmg"),
+    ];
+    let base = f.env.h("Library/Caches/Homebrew");
+    std::os::unix::fs::symlink("../downloads/e1--Two.dmg", base.join("Cask/other--3.0.dmg"))
+        .unwrap();
+    f.file(base.join("api/list.json"), &"x".repeat(20_000));
+    let mut v: Vec<Item> = clean::scan(&f.env, &ctl())
+        .into_iter()
+        .flat_map(|g| g.items)
+        .collect();
+    // No folder is listed together with something in it.
+    for a in &v {
+        assert!(
+            !v.iter()
+                .any(|b| a.path != b.path && b.path.starts_with(&a.path)),
+            "{}",
+            a.path.display()
+        );
+    }
+    let on = |v: &[Item], p: &Path| v.iter().any(|i| i.path == p && i.active());
+    for p in &old {
+        assert!(on(&v, p), "{}", p.display());
+    }
+    // Also not when everything is chosen at once.
+    v.iter_mut().for_each(|i| i.select_with_all(true));
+    for p in &stays {
+        assert!(!on(&v, p), "{}", p.display());
+    }
+    let r = ops::remove_items(&f.env, "Clean", "clean", &v, Mode::Recoverable, &ctl());
+    assert!(r.failed.is_empty(), "{r:?}");
+    assert!(old.iter().all(|p| !p.exists()) && stays.iter().all(|p| p.exists()));
+    // Once the newest is alone, the folder is one entry again.
+    assert!(crate::brew::kept(&f.env).iter().all(|k| k.newer.is_none()));
+}
+
+#[test]
+fn a_file_waits_for_the_app_that_uses_it_and_goes_after_it() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    // A real process that runs from inside the app.
+    let exe = app.join("Contents/MacOS/Foo Helper");
+    std::fs::copy("/bin/sleep", &exe).unwrap();
+    let signed = std::process::Command::new("/usr/bin/codesign")
+        .args(["-s", "-", "-f"])
+        .arg(&exe)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+    let mut p = std::process::Command::new(&exe).arg("30").spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let big = std::fs::File::create({
+        let d = f.env.h("Library/Caches/com.acme.Foo");
+        std::fs::create_dir_all(&d).unwrap();
+        d.join("c")
+    })
+    .unwrap();
+    std::io::Write::write_all(&mut (&big), &vec![1; 60_000_000]).unwrap();
+    drop(big);
+    f.file(
+        f.env.h("Library/Caches/com.acme.Bar/c"),
+        &"x".repeat(20_000),
+    );
+    let all: Vec<Item> = clean::scan(&f.env, &ctl())
+        .into_iter()
+        .flat_map(|g| g.items)
+        .collect();
+    let v = clean::waiting(all.iter());
+    assert!(
+        v.len() == 1 && v[0].0 == app && v[0].1 >= 60_000_000,
+        "{v:?}"
+    );
+    let mine: Vec<Item> = all.into_iter().filter(|i| i.waits.is_some()).collect();
+    assert!(mine.len() == 1 && !mine[0].active());
+    // Still open: nothing changes.
+    assert!(!clean::again(&f.env, mine.clone(), &ctl())[0].active());
+    p.kill().unwrap();
+    p.wait().unwrap();
+    let now = clean::again(&f.env, mine, &ctl());
+    assert!(now[0].active() && now[0].waits.is_none(), "{now:?}");
+    let r = ops::remove_items(&f.env, "Clean", "clean", &now, Mode::Recoverable, &ctl());
+    assert_eq!(r.done, 1, "{r:?}");
+}

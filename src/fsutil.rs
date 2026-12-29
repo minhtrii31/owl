@@ -354,6 +354,12 @@ pub fn name(p: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// The name of an app without ".app".
+pub fn app_name(p: &Path) -> String {
+    let n = name(p);
+    n.strip_suffix(".app").unwrap_or(&n).to_owned()
+}
+
 pub fn exists(p: &Path) -> bool {
     fs::symlink_metadata(p).is_ok()
 }

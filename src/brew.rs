@@ -315,6 +315,99 @@ pub fn downloads(env: &Env, token: &str) -> Vec<PathBuf> {
     out
 }
 
+/// A file Homebrew keeps after it installed something, and what the link to it says.
+#[derive(Clone, Debug)]
+pub struct Kept {
+    pub file: PathBuf,
+    pub package: String,
+    pub version: String,
+    /// The newest version of the same package, when this one is older. None: it is the newest, or
+    /// the versions cannot be compared.
+    pub newer: Option<String>,
+}
+
+/// The version in the name of a link: "7.1.1" in "7.1.1.arm64_tahoe.bottle.1.tar.gz".
+fn version_in(rest: &str) -> &str {
+    if let Some((v, _)) = rest.split_once(".bottle.") {
+        return v.rsplit_once('.').map_or(v, |(v, _)| v);
+    }
+    const ENDS: &[&str] = &[
+        ".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tgz", ".txz", ".tbz", ".zip", ".dmg",
+        ".pkg", ".xip", ".7z", ".jar", ".gz", ".xz",
+    ];
+    ENDS.iter()
+        .find_map(|e| rest.strip_suffix(e))
+        .unwrap_or(rest)
+}
+
+/// The downloads of all packages, casks and formulae.
+pub fn kept(env: &Env) -> Vec<Kept> {
+    let base = env.h("Library/Caches/Homebrew");
+    let mut all: Vec<(String, Kept)> = vec![];
+    for (dir, to) in [
+        (base.clone(), "downloads"),
+        (base.join("Cask"), "../downloads"),
+    ] {
+        for link in fsutil::list(&dir) {
+            let Ok(t) = std::fs::read_link(&link) else {
+                continue;
+            };
+            let Some(file) = t.file_name() else { continue };
+            // Anything else is not a link of Homebrew.
+            if t != Path::new(to).join(file) {
+                continue;
+            }
+            let file = base.join("downloads").join(file);
+            let n = name(&link);
+            // "foo--part--1.0" is a part of foo with versions of its own.
+            if let Some((package, rest)) = n.rsplit_once("--")
+                && fsutil::exists(&file)
+            {
+                let kept = Kept {
+                    file,
+                    package: package.into(),
+                    version: version_in(rest).into(),
+                    newer: None,
+                };
+                all.push((format!("{to}/{package}"), kept));
+            }
+        }
+    }
+    let newer = |(key, k): &(String, Kept)| {
+        let clear = |k: &Kept| k.version.starts_with(|c: char| c.is_ascii_digit());
+        if !all.iter().filter(|(l, _)| l == key).all(|(_, o)| clear(o)) {
+            return None;
+        }
+        let mut newest = &k.version;
+        for (_, o) in all.iter().filter(|(l, _)| l == key) {
+            match crate::updates::comparable(&o.version, newest)? {
+                std::cmp::Ordering::Greater => newest = &o.version,
+                _ => continue,
+            }
+        }
+        // Every version of the package must be known to be in line with the newest one.
+        all.iter()
+            .filter(|(l, _)| l == key)
+            .try_for_each(|(_, o)| crate::updates::comparable(&o.version, newest).map(drop))?;
+        crate::updates::comparable(&k.version, newest)?
+            .is_lt()
+            .then(|| newest.clone())
+    };
+    let found: Vec<Option<String>> = all.iter().map(newer).collect();
+    let mut out: Vec<Kept> = vec![];
+    for ((_, k), newer) in all.into_iter().zip(found) {
+        // Two links to one file: it is old only when both say so.
+        if let Some(o) = out.iter_mut().find(|o| o.file == k.file) {
+            if newer.is_none() {
+                *o = k;
+            }
+            continue;
+        }
+        out.push(Kept { newer, ..k });
+    }
+    out
+}
+
 /// The cask whose Caskroom links to this bundle, or that names it as its app.
 pub fn cask_of(casks: &[Cask], bundle: &Path, app: &App) -> Option<Cask> {
     let file = name(bundle);

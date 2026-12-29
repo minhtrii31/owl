@@ -217,6 +217,22 @@ impl Running {
             })
     }
 
+    /// The app that `owner_of` and `holds` call by this name. None when it is not one app.
+    pub fn app_named(&self, name: &str) -> Option<PathBuf> {
+        let mut v: Vec<&Path> = self
+            .procs
+            .iter()
+            .filter_map(|(_, e)| e.ancestors().filter(|a| crate::safety::is_app(a)).last())
+            .filter(|a| a.file_stem().is_some_and(|s| s == name))
+            .collect();
+        v.sort_unstable();
+        v.dedup();
+        match v[..] {
+            [one] => Some(one.to_path_buf()),
+            _ => None,
+        }
+    }
+
     pub fn pids_in(&self, bundle: &Path) -> Vec<i32> {
         self.procs
             .iter()

@@ -50,6 +50,9 @@ pub struct Item {
     pub root: bool,
     /// Something the user made, such as a project folder. Never preselected.
     pub document: bool,
+    /// The open app this waits for: it could go once that one has quit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits: Option<PathBuf>,
     /// Too little speaks for the app. Taken only when the user picks this very item.
     pub by_hand: bool,
 }
@@ -77,6 +80,7 @@ impl Item {
             unread: false,
             root: false,
             document: false,
+            waits: None,
             by_hand: false,
         }
     }

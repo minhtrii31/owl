@@ -1911,3 +1911,12 @@ Scheduled cleaning moved {c} ({s}) to the Trash. History can put them back. → 
 Next time: {} → Lần tới: {}
 Last time: {}, nothing to clean → Lần gần nhất: {}, không có gì để dọn
 Last time: {}, {s} → Lần gần nhất: {}, {}
+Older Homebrew downloads → Bản tải cũ của Homebrew
+Installers Homebrew no longer needs. The newest one of every package stays. → Bộ cài mà Homebrew không cần nữa. Bản mới nhất của từng gói luôn được giữ lại.
+Homebrew also keeps version {} → Homebrew còn giữ phiên bản {}
+Homebrew recreates it → Homebrew sẽ tạo lại
+The newest one, or its version is not clear → Bản mới nhất, hoặc không rõ phiên bản
+Quit {} to Clean {s} More → Thoát {} để dọn thêm {}
+Quit Apps to Clean {s} More → Thoát ứng dụng để dọn thêm {}
+{} is still open → {} vẫn đang mở
+Its files stay as they are. Everything else can be cleaned. → Tệp của ứng dụng này được giữ nguyên. Những mục khác vẫn dọn được.

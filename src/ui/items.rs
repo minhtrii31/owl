@@ -49,6 +49,11 @@ pub struct Items {
     groups: RefCell<Vec<Group>>,
     text: Retained<NSTextField>,
     remove: RemoveButton,
+    /// Quits the app that keeps the most from being cleaned; with more of them, a menu.
+    quit: Retained<NSButton>,
+    apps: Retained<NSPopUpButton>,
+    /// Apps that did not quit, or that the user left open. They are not offered again.
+    left: RefCell<Vec<PathBuf>>,
     fresh: Cell<bool>,
     me: RefCell<std::rc::Weak<Self>>,
     /// Adds to the context menu.
@@ -118,7 +123,22 @@ impl Items {
                 p.go(m);
             }
         });
-        let bar = screen::bar(&text, &remove.views());
+        let s = slot.clone();
+        let quit = button("Quit", move || {
+            if let Some(p) = s.borrow().upgrade()
+                && let Some((a, _)) = p.offers().into_iter().next()
+            {
+                p.quit_app(a);
+            }
+        });
+        let apps = NSPopUpButton::new(mtm());
+        apps.setPullsDown(true);
+        apps.setBorderShape(NSControlBorderShape::Capsule);
+        quit.setHidden(true);
+        apps.setHidden(true);
+        let mut controls: Vec<&NSView> = vec![&quit, &apps];
+        controls.extend(remove.views());
+        let bar = screen::bar(&text, &controls);
         let screen = Screen::new(head, &list.scroll, Some(&bar));
         screen.keep_head.set(head.is_some());
         let p = Rc::new(Self {
@@ -129,6 +149,9 @@ impl Items {
             groups: RefCell::default(),
             text,
             remove,
+            quit,
+            apps,
+            left: RefCell::default(),
             fresh: Cell::new(false),
             me: RefCell::default(),
             extra: RefCell::default(),
@@ -286,6 +309,99 @@ impl Items {
             .iter()
             .any(|g| g.erase_only && g.items.iter().any(Item::active));
         self.remove.show(on.len(), chosen, only);
+        drop(g);
+        self.offer();
+    }
+
+    /// Open apps that could quit so that more can be cleaned.
+    fn offers(&self) -> Vec<(PathBuf, u64)> {
+        let left = self.left.borrow();
+        let g = self.groups.borrow();
+        let mut v = crate::clean::waiting(g.iter().flat_map(|g| &g.items));
+        v.retain(|(a, _)| !left.contains(a));
+        v
+    }
+
+    fn offer(&self) {
+        let v = self.offers();
+        self.quit.setHidden(v.len() != 1);
+        self.apps.setHidden(v.len() < 2);
+        let words = |a: &PathBuf, n: u64| {
+            format!("Quit {} to Clean {} More", fsutil::app_name(a), human(n))
+        };
+        match &v[..] {
+            [] => {}
+            [(a, n)] => retitle(&self.quit, &words(a, *n)),
+            all => {
+                let sum = all.iter().map(|a| a.1).sum();
+                // The first entry of a pull-down menu is what the button itself shows.
+                let face = format!("Quit Apps to Clean {} More", human(sum));
+                let mut items = vec![menu_item(&face, "", || {})];
+                for (a, n) in all {
+                    let (me, app) = (self.me.borrow().clone(), a.clone());
+                    items.push(menu_item(&words(a, *n), "", move || {
+                        if let Some(p) = me.upgrade() {
+                            p.quit_app(app.clone());
+                        }
+                    }));
+                }
+                self.apps.setMenu(Some(&menu(&items)));
+            }
+        }
+    }
+
+    /// Asks an app to quit, as its own menu does. If it stays, so does what it uses.
+    fn quit_app(&self, app: PathBuf) {
+        let Some(me) = self.rc() else { return };
+        self.quit.setEnabled(false);
+        self.apps.setEnabled(false);
+        let items: Vec<Item> = self
+            .groups
+            .borrow()
+            .iter()
+            .flat_map(|g| &g.items)
+            .filter(|i| i.waits.as_ref() == Some(&app))
+            .cloned()
+            .collect();
+        let (e, a) = (env(), app.clone());
+        let started = spawn(
+            move || {
+                let wait = std::time::Duration::from_secs(15);
+                let open = crate::running::quit(&e, &[a], false, wait);
+                open.is_empty()
+                    .then(|| crate::clean::again(&e, items, &Ctl::default()))
+            },
+            move |new| {
+                me.quit.setEnabled(true);
+                me.apps.setEnabled(true);
+                let Some(new) = new else {
+                    me.left.borrow_mut().push(app.clone());
+                    me.offer();
+                    tell(
+                        &format!("{} is still open", fsutil::app_name(&app)),
+                        "Its files stay as they are. Everything else can be cleaned.",
+                    );
+                    return;
+                };
+                for g in me.groups.borrow_mut().iter_mut() {
+                    g.items.retain_mut(|i| {
+                        if i.waits.as_ref() != Some(&app) {
+                            return true;
+                        }
+                        let Some(n) = new.iter().find(|n| n.path == i.path) else {
+                            return false;
+                        };
+                        *i = n.clone();
+                        true
+                    });
+                }
+                me.draw();
+            },
+        );
+        if !started {
+            self.quit.setEnabled(true);
+            self.apps.setEnabled(true);
+        }
     }
 
     fn check(&self, key: &str, on: bool) {
@@ -299,7 +415,8 @@ impl Items {
                 if let Some(g) = g.get_mut(n) {
                     g.items
                         .iter_mut()
-                        .filter(|i| i.blocked.is_none())
+                        // What asks for a look of its own is not picked with all the others.
+                        .filter(|i| i.blocked.is_none() && !(on && i.by_hand))
                         .for_each(|i| i.selected = on);
                     erase = Some(g.erase_only);
                 }
@@ -323,6 +440,9 @@ impl Items {
 
     fn go(&self, mode: Mode) {
         let Some(me) = self.rc() else { return };
+        // Cleaning without them is the answer to the offer.
+        let open = self.offers().into_iter().map(|a| a.0);
+        self.left.borrow_mut().extend(open);
         let items: Vec<Item> = self
             .groups
             .borrow()

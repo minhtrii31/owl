@@ -1544,6 +1544,13 @@ fn clean_cmd(env: &Env, a: &Args, ctl: &Ctl) -> u8 {
         out!("");
     }
     let all_items: Vec<&Item> = g.iter().flat_map(|x| &x.items).collect();
+    for (app, n) in clean::waiting(all_items.iter().copied()) {
+        out!(
+            "Quit {} to clean {} more.",
+            fsutil::app_name(&app),
+            human(n)
+        );
+    }
     let owned: Vec<Item> = all_items.into_iter().cloned().collect();
     let t = crate::item::estimate(&owned);
     preview(t.count, t.bytes, a);
