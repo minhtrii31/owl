@@ -959,6 +959,7 @@ Homebrew's answer was not understood → không hiểu được phản hồi c�
 Homebrew does not keep track of its versions → Homebrew không theo dõi phiên bản của ứng dụng này
 Homebrew no longer offers this app → Homebrew không còn cung cấp ứng dụng này
 the feed lists no version → nguồn cập nhật không ghi phiên bản nào
+its version numbers cannot be compared, so Owl cannot tell whether there is a newer one → hai cách đánh số phiên bản không so được với nhau, nên Owl không biết có bản mới hơn hay không
 {} is running. Quit it first → {} đang chạy. Hãy thoát trước
 {} is now version {}. → {} đã lên phiên bản {}.
 Homebrew finished, but the app is still the same version → Homebrew đã chạy xong nhưng ứng dụng vẫn ở phiên bản cũ

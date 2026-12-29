@@ -14,6 +14,7 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - For a keychain item that macOS does not let Owl delete, Owl names the entry and the account to look for.
 
 ### Fixed
+- Updates understands versions with a word in front, such as "Build 4205". When two versions are counted in different ways, Owl says that they cannot be compared instead of showing an update.
 - Install Trace no longer lists an app after it was moved to the Trash. Undo brings its record back.
 
 ## [1.3.0] - 2026-12-29

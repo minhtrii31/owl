@@ -38,6 +38,9 @@ pub struct Update {
     pub error: Option<String>,
 }
 
+/// Shown instead of a guess.
+const UNLIKE: &str =
+    "its version numbers cannot be compared, so Owl cannot tell whether there is a newer one";
 const BREW_API: &str = "https://formulae.brew.sh/api/cask/";
 
 /// Apps with a known source of updates. Reads only local files.
@@ -252,14 +255,18 @@ fn cask_newer(t: &str, c: &Candidate) -> Result<Option<String>, String> {
     };
     let (new, new_build) = split_build(full);
     let (old_main, old_build) = split_build(old);
-    let (order, display) = if c.app.version.is_empty() {
-        let ord = compare(&new, &old_main);
-        if ord == Ordering::Equal
-            && let (Some(nb), Some(ob)) = (&new_build, &old_build)
-        {
-            (compare(nb, ob), format!("{new} ({nb})"))
-        } else {
-            (ord, new.clone())
+    let builds = |have: Option<&str>| match (&new_build, have) {
+        (Some(n), Some(h)) => comparable(n, h)
+            .filter(|o| o.is_gt())
+            .map(|o| (o, format!("{new} ({n})"))),
+        _ => None,
+    };
+    let build = (!c.build.is_empty()).then_some(c.build.as_str());
+    let same = || (Ordering::Equal, new.clone());
+    let answer = if c.app.version.is_empty() {
+        match comparable(&new, &old_main) {
+            Some(Ordering::Equal) => Some(builds(old_build.as_deref()).unwrap_or_else(same)),
+            o => o.map(|o| (o, new.clone())),
         }
     } else {
         // Some casks append the build number: 2.20.6.2655 is 2.20.6, build 2655.
@@ -268,24 +275,22 @@ fn cask_newer(t: &str, c: &Candidate) -> Result<Option<String>, String> {
             .and_then(|r| r.strip_prefix('.'))
         {
             Some(b) if b.len() == c.build.len() && !b.contains('.') => {
-                (compare(b, &c.build), new.clone())
+                Some((compare(b, &c.build), new.clone()))
             }
-            _ => {
-                let ord = compare(&new, &c.app.version);
-                if ord == Ordering::Equal {
-                    let cur_build = (!c.build.is_empty())
-                        .then_some(c.build.as_str())
-                        .or(old_build.as_deref());
-                    if let (Some(nb), Some(ob)) = (&new_build, cur_build) {
-                        (compare(nb, ob), format!("{new} ({nb})"))
-                    } else {
-                        (ord, new.clone())
-                    }
-                } else {
-                    (ord, new.clone())
+            _ => match comparable(&new, &c.app.version) {
+                Some(Ordering::Equal) => {
+                    Some(builds(build.or(old_build.as_deref())).unwrap_or_else(same))
                 }
-            }
+                Some(o) => Some((o, new.clone())),
+                // Homebrew may go by the number the app calls its build.
+                None => build
+                    .and_then(|b| comparable(&new, b))
+                    .map(|o| (o, new.clone())),
+            },
         }
+    };
+    let Some((order, display)) = answer else {
+        return Err(UNLIKE.into());
     };
     if order != Ordering::Greater {
         return Ok(None);
@@ -312,8 +317,8 @@ impl Release {
     /// Returns None when there is no common field to compare.
     fn order_checked(&self, build: Option<&str>, short: Option<&str>) -> Option<Ordering> {
         match (&self.build, build, &self.short, short) {
-            (Some(a), Some(b), ..) => Some(compare(a, b)),
-            (_, _, Some(a), Some(b)) => Some(compare(a, b)),
+            (Some(a), Some(b), ..) if comparable(a, b).is_some() => comparable(a, b),
+            (_, _, Some(a), Some(b)) => comparable(a, b),
             _ => None,
         }
     }
@@ -547,7 +552,7 @@ fn feed_newer(t: &str, c: &Candidate) -> Result<Option<String>, String> {
         return Err("the feed lists no version".into());
     }
     if !any_comparable {
-        return Err("the feed version could not be compared with this app".into());
+        return Err(UNLIKE.into());
     }
     Ok(best
         .filter(|r| r.order_checked(build.as_deref(), short.as_deref()) == Some(Ordering::Greater))
@@ -557,8 +562,33 @@ fn feed_newer(t: &str, c: &Candidate) -> Result<Option<String>, String> {
         }))
 }
 
-/// Compares versions number by number, so 1.10 is newer than 1.9 and 2.0 equals 2.
-pub fn compare(a: &str, b: &str) -> Ordering {
+/// A version taken apart, so that two of them can be compared.
+#[derive(Debug, PartialEq, Eq)]
+struct Parts {
+    numbers: Vec<u128>,
+    /// "beta10" is ("beta", 10), so it is newer than "beta2".
+    words: Vec<(String, u128)>,
+    way: Way,
+}
+
+/// How an app counts its versions. Numbers counted in different ways say nothing about each other.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Way {
+    /// 1.10.2
+    Steps,
+    /// 2026.10
+    Year,
+    /// 4205
+    Count,
+    /// Only a word, or a name made by a program: nightly, beta3, 3f9a1c07.
+    Name,
+}
+
+const EARLY: [&str; 9] = [
+    "alpha", "beta", "canary", "dev", "nightly", "pre", "preview", "rc", "snapshot",
+];
+
+fn parts(version: &str) -> Parts {
     let number = |p: &str| {
         if p.is_empty() {
             0
@@ -566,32 +596,79 @@ pub fn compare(a: &str, b: &str) -> Ordering {
             p.parse::<u128>().unwrap_or(u128::MAX)
         }
     };
-    // "1.2 (345)" and "v1.2" mean 1.2; "1.2-beta" comes before 1.2.
-    let split = |s: &str| {
-        let s = s
-            .trim()
-            .trim_start_matches(['v', 'V'])
-            .split([' ', '+', '('])
-            .next()
-            .unwrap_or_default()
-            .to_lowercase();
-        let (n, pre) = s.split_at(s.find(char::is_alphabetic).unwrap_or(s.len()));
-        let n: Vec<u128> = n.split(|c: char| !c.is_ascii_digit()).map(number).collect();
-        // "beta10" becomes ("beta", 10), so it is newer than "beta2".
-        let mut words: Vec<(String, u128)> = vec![];
-        let mut rest = pre;
-        while !rest.is_empty() {
-            let (w, r) = rest.split_at(
-                rest.find(|c: char| c.is_ascii_digit())
-                    .unwrap_or(rest.len()),
-            );
-            let (d, r) = r.split_at(r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len()));
-            words.push((w.trim_matches(['.', '-', '_']).to_owned(), number(d)));
-            rest = r;
-        }
-        (n, words)
+    let whole = version.trim().to_lowercase();
+    // "Build 4205", "Version 3.5.1" and "v1.2": the word in front is no part of the version.
+    let (front, rest) = whole.split_at(
+        whole
+            .find(|c: char| c.is_ascii_digit())
+            .unwrap_or(whole.len()),
+    );
+    let early = front
+        .split(|c: char| !c.is_alphabetic())
+        .any(|w| EARLY.contains(&w));
+    let kept = if rest.is_empty() || early {
+        whole.as_str()
+    } else {
+        rest
     };
-    let ((x, p), (y, q)) = (split(a), split(b));
+    // "1.2 (345)" means 1.2; "1.2-beta" comes before 1.2.
+    let s = if early {
+        kept
+    } else {
+        kept.split([' ', '+', '(']).next().unwrap_or_default()
+    };
+    let (n, mut rest) = s.split_at(s.find(char::is_alphabetic).unwrap_or(s.len()));
+    let numbers: Vec<u128> = n.split(|c: char| !c.is_ascii_digit()).map(number).collect();
+    let mut words: Vec<(String, u128)> = vec![];
+    while !rest.is_empty() {
+        let (w, r) = rest.split_at(
+            rest.find(|c: char| c.is_ascii_digit())
+                .unwrap_or(rest.len()),
+        );
+        let (d, r) = r.split_at(r.find(|c: char| !c.is_ascii_digit()).unwrap_or(r.len()));
+        words.push((w.trim_matches(['.', '-', '_', ' ']).to_owned(), number(d)));
+        rest = r;
+    }
+    let hash = whole.len() >= 7
+        && whole.chars().all(|c| c.is_ascii_hexdigit())
+        && whole.contains(char::is_alphabetic);
+    let way = if hash || !n.contains(|c: char| c.is_ascii_digit()) {
+        Way::Name
+    } else if (1990..2100).contains(&numbers[0]) {
+        Way::Year
+    } else if numbers.len() == 1 && numbers[0] >= 1000 {
+        Way::Count
+    } else {
+        Way::Steps
+    };
+    Parts {
+        numbers,
+        words,
+        way,
+    }
+}
+
+/// Compares versions number by number, so 1.10 is newer than 1.9 and 2.0 equals 2.
+pub fn compare(a: &str, b: &str) -> Ordering {
+    order(&parts(a), &parts(b))
+}
+
+/// The same for versions from two places. None when they are not counted in the same way.
+pub fn comparable(a: &str, b: &str) -> Option<Ordering> {
+    let (x, y) = (parts(a), parts(b));
+    // Two plain numbers are always counted alike, also when one looks like a year.
+    let plain = |p: &Parts| p.numbers.len() == 1 && p.words.is_empty() && p.way != Way::Name;
+    let named = |p: &Parts| -> Vec<String> { p.words.iter().map(|(w, _)| w.clone()).collect() };
+    let same = match (x.way, y.way) {
+        (Way::Name, Way::Name) => x == y || (named(&x) == named(&y) && x.words.len() == 1),
+        (Way::Name, _) | (_, Way::Name) => false,
+        (p, q) => p == q || plain(&x) && plain(&y),
+    };
+    same.then(|| order(&x, &y))
+}
+
+fn order(a: &Parts, b: &Parts) -> Ordering {
+    let ((x, p), (y, q)) = ((&a.numbers, &a.words), (&b.numbers, &b.words));
     for i in 0..x.len().max(y.len()) {
         let o = x.get(i).unwrap_or(&0).cmp(y.get(i).unwrap_or(&0));
         if o != Ordering::Equal {
@@ -601,7 +678,7 @@ pub fn compare(a: &str, b: &str) -> Ordering {
     match (p.is_empty(), q.is_empty()) {
         (true, false) => Ordering::Greater,
         (false, true) => Ordering::Less,
-        _ => p.cmp(&q),
+        _ => p.cmp(q),
     }
 }
 
@@ -674,6 +751,34 @@ mod tests {
             assert_eq!(compare(a, b), o, "{a} {b}");
         }
     }
+
+    #[test]
+    fn words_in_front_and_other_ways_of_counting() {
+        use Ordering::*;
+        for (a, b, o) in [
+            ("4205", "Build 4205", Some(Equal)),
+            ("Build 4206", "Build 4205", Some(Greater)),
+            ("3.5.1", "Version 3.5.1", Some(Equal)),
+            ("Version 3.5.2", "3.5.1", Some(Greater)),
+            ("1.10", "1.9", Some(Greater)),
+            ("2.0", "2", Some(Equal)),
+            ("beta10", "beta9", Some(Greater)),
+            ("beta 10", "beta 9", Some(Greater)),
+            ("1.0-beta10", "1.0-beta9", Some(Greater)),
+            ("2026.10.0-297", "2026.9.1-300", Some(Greater)),
+            ("2101", "1999", Some(Greater)),
+            ("2026.10.0-297", "1.134.0", None),
+            ("1.134.0", "2026.10.0-297", None),
+            ("4205", "3.5.1", None),
+            ("beta10", "1.0", None),
+            ("nightly", "1.0", None),
+            ("3f9a1c07", "9.1", None),
+            ("3f9a1c07", "3f9a1c07", Some(Equal)),
+            ("", "1.0", None),
+        ] {
+            assert_eq!(comparable(a, b), o, "{a} {b}");
+        }
+    }
     fn have(version: &str, build: &str, record: Option<&str>) -> Candidate {
         Candidate {
             app: App {
@@ -706,10 +811,17 @@ mod tests {
             ("4.5.6,99", "4.5.6", "98", "4.5.6,98", Some("4.5.6 (99)")),
             ("4.5.6,100", "4.5.6", "99", "4.5.6,99", Some("4.5.6 (100)")),
             ("4.5.6,97", "4.5.6", "98", "4.5.6,98", None),
+            // The app updated itself, so Homebrew's record is old.
+            ("4205", "Build 4205", "4205", "4180", None),
+            ("4206", "Build 4205", "4205", "4180", Some("4206")),
+            ("3.5.1", "Version 3.5.1", "9", "3.4", None),
+            ("4205", "3.5", "4205", "4180", None),
         ] {
             let c = have(version, build, Some(record));
             assert_eq!(new(v, &c).unwrap().as_deref(), want, "{v} {version}");
         }
+        let c = have("1.134.0", "7", Some("2026.9.0-280"));
+        assert_eq!(new("2026.10.0-297", &c).unwrap_err(), UNLIKE);
         let c = have("1", "1", Some("1"));
         assert!(new("latest", &c).is_err());
         assert!(cask_newer("<html>", &c).is_err());
