@@ -25,7 +25,7 @@ const PAD: f64 = 8.0;
 const SLOT: f64 = 16.0;
 const LINE: f64 = 22.0;
 /// The columns of rows with a chart: the name, and the figure behind the chart.
-const NAMES: f64 = 112.0;
+const NAMES: f64 = 84.0;
 const FIGURES: f64 = 86.0;
 /// Apps in a list.
 const MOST: usize = 3;
@@ -139,6 +139,8 @@ pub struct Many {
     columns: Cell<usize>,
     /// The height of a line.
     tall: Cell<f64>,
+    /// Bars without figures.
+    bare: Cell<bool>,
     /// What the hints over the cells say. macOS does not keep them.
     hints: RefCell<Vec<Retained<NSString>>>,
 }
@@ -146,6 +148,7 @@ pub struct Many {
 /// The height of a figure alone, and of one with a bar below it.
 const FIGURE: f64 = 15.0;
 const WITH_BAR: f64 = 23.0;
+const BAR_ALONE: f64 = 8.0;
 
 define_class!(
     /// Every core or every sensor as a small figure, in columns.
@@ -164,6 +167,7 @@ define_class!(
         #[unsafe(method(drawRect:))]
         fn draw(&self, _r: NSRect) {
             const BAR: f64 = 3.0;
+            let bare = self.ivars().bare.get();
             for (n, c) in self.ivars().cells.borrow().iter().enumerate() {
                 let r = self.place(n);
                 let ink = NSColor::labelColor()
@@ -180,11 +184,13 @@ define_class!(
                         &[&*font, &*ink],
                     )
                 };
-                // SAFETY: only the attributes above.
-                unsafe { ns(&c.value).drawAtPoint_withAttributes(r.origin, Some(&look)) };
+                if !bare {
+                    // SAFETY: only the attributes above.
+                    unsafe { ns(&c.value).drawAtPoint_withAttributes(r.origin, Some(&look)) };
+                }
                 let Some(part) = c.part else { continue };
                 let line = |w: f64| {
-                    let r = rect(r.origin.x, r.origin.y + 15.0, w.max(BAR), BAR);
+                    let r = rect(r.origin.x, r.origin.y + if bare { 0.0 } else { 15.0 }, w.max(BAR), BAR);
                     let half = BAR / 2.0;
                     NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, half, half).fill();
                 };
@@ -216,15 +222,18 @@ define_class!(
 );
 
 impl Cells {
-    fn new(cells: &[readings::Cell], columns: usize) -> Retained<Self> {
+    fn new(cells: &[readings::Cell], columns: usize, bare: bool) -> Retained<Self> {
         let t = Self::alloc(mtm()).set_ivars(Many {
             columns: Cell::new(columns.max(1)),
+            bare: Cell::new(bare),
             ..Default::default()
         });
         // SAFETY: plain init of a view.
         let t: Retained<Self> =
             unsafe { msg_send![super(t), initWithFrame: rect(0.0, 0.0, 150.0, 20.0)] };
-        let tall = if cells.iter().any(|c| c.part.is_some()) {
+        let tall = if bare {
+            BAR_ALONE
+        } else if cells.iter().any(|c| c.part.is_some()) {
             WITH_BAR
         } else {
             FIGURE
@@ -232,7 +241,7 @@ impl Cells {
         t.ivars().tall.set(tall);
         // The last line needs no room below it.
         let lines = cells.len().div_ceil(columns.max(1)) as f64;
-        height(&t, lines * tall - if tall > FIGURE { 5.0 } else { 1.0 });
+        height(&t, lines * tall - if tall == FIGURE { 1.0 } else { 5.0 });
         t.setAccessibilityElement(true);
         // SAFETY: an AppKit constant.
         t.setAccessibilityRole(Some(unsafe { NSAccessibilityStaticTextRole }));
@@ -756,7 +765,7 @@ impl Board {
         let mut rows = HashMap::new();
         let mut lists = vec![];
         let strip = |r: &Row| r.shape == Shape::Strip;
-        // Once is enough: a large chart has the same time below it.
+        // Once is enough: a large chart has a place for the time below it.
         let large = |r: &Row| r.plot.is_some() && !strip(r) && r.shape != Shape::Half;
         let timed = all.iter().flat_map(|b| &b.rows).any(large);
         let last = all
@@ -773,7 +782,14 @@ impl Board {
                 && !goes_on
                 && let Some(v) = self.view.arrangedSubviews().lastObject()
             {
-                self.view.setCustomSpacing_afterView(APART, &v);
+                // The room for the moment under the pointer is enough.
+                let timed = self
+                    .axes
+                    .borrow()
+                    .last()
+                    .is_some_and(|a| a.isDescendantOf(&v));
+                let gap = if timed { 0.0 } else { APART };
+                self.view.setCustomSpacing_afterView(gap, &v);
             }
             if b.titled {
                 let t = label(b.name, Style::Small);
@@ -787,8 +803,9 @@ impl Board {
             }
             let mut k = 0;
             while k < b.rows.len() {
-                let pair = b.rows[k].shape == Shape::Half
-                    && b.rows.get(k + 1).is_some_and(|r| r.shape == Shape::Half);
+                let shape = b.rows[k].shape;
+                let pair = matches!(shape, Shape::Half | Shape::Pair)
+                    && b.rows.get(k + 1).is_some_and(|r| r.shape == shape);
                 let these = &b.rows[k..k + 1 + usize::from(pair)];
                 let made: Vec<Shown> = these
                     .iter()
@@ -847,7 +864,7 @@ impl Board {
         }
     }
 
-    /// The time below the last row with a chart.
+    /// A place for the time below the last row with a chart.
     fn time(&self) {
         let a = chart::axis();
         let r = row(&[&spacer_of(NAMES), &a, &spacer_of(FIGURES)], 0.0);
@@ -944,7 +961,7 @@ impl Board {
                 },
                 11.0,
             ))
-        } else if matches!(r.shape, Shape::Half | Shape::Strip) {
+        } else if matches!(r.shape, Shape::Half | Shape::Pair | Shape::Strip) {
             None
         } else if let Some(s) = sign(&r.id).filter(|_| matches!(self.kind, None | Some(Kind::Mac)))
         {
@@ -961,12 +978,12 @@ impl Board {
 
         let state = row(&[&dot, &word], 4.0);
         state.setHidden(!w.word);
+        let strip = r.shape == Shape::Strip;
+        let half = matches!(r.shape, Shape::Half | Shape::Pair);
         let words = column(&[&name], 0.0);
-        if w.note {
+        if w.note && !strip {
             words.addArrangedSubview(&note);
         }
-        let strip = r.shape == Shape::Strip;
-        let half = r.shape == Shape::Half;
         let cells = (w.cells > 0).then(|| {
             Cells::new(
                 &r.cells,
@@ -977,6 +994,7 @@ impl Board {
                 } else {
                     10
                 },
+                r.bare,
             )
         });
         let graph = w.plot.then(|| Chart::new(&r.name, !strip && self.panel));
@@ -984,12 +1002,45 @@ impl Board {
             Shape::Strip => {
                 width(&words, NAMES);
                 width(&value, FIGURES);
+                // What is said about the figure stands below it, so that the lines stay close.
+                let figures = column(&[&value], 0.0);
+                if w.note {
+                    value.setFont(Some(&figure(13.0)));
+                    note.setAlignment(NSTextAlignment::Right);
+                    width(&note, FIGURES);
+                    figures.addArrangedSubview(&note);
+                }
                 let l = row(&[&words], 0.0);
                 if let Some(g) = &graph {
                     l.addArrangedSubview(g);
                 }
-                l.addArrangedSubview(&value);
+                l.addArrangedSubview(&figures);
                 up(&l)
+            }
+            Shape::Pair => {
+                name.setFont(Some(&font(Style::Small)));
+                faint(&name);
+                value.setFont(Some(&figure(13.0)));
+                let top = row(&[&name], 4.0);
+                if w.note {
+                    let room = spacer();
+                    top.addArrangedSubview(&value);
+                    top.addArrangedSubview(&room);
+                    top.addArrangedSubview(&note);
+                    // Half a panel is narrow: no more room than the texts need.
+                    top.setCustomSpacing_afterView(0.0, &room);
+                } else {
+                    top.addArrangedSubview(&spacer());
+                    top.addArrangedSubview(&value);
+                }
+                let c = column(&[&top], 4.0);
+                stretch(&top, &c, 0.0);
+                let below = [bar.as_ref().map(|b| up(b)), cells.as_ref().map(|v| up(v))];
+                for v in below.iter().flatten() {
+                    c.addArrangedSubview(v);
+                    stretch(v, &c, 0.0);
+                }
+                up(&c)
             }
             Shape::Half => {
                 let top = row(&[], 5.0);
@@ -1031,6 +1082,10 @@ impl Board {
                 }
                 for v in [&*name as &NSView, &spacer(), &value] {
                     top.addArrangedSubview(v);
+                }
+                if w.note && self.panel {
+                    value.setFont(Some(&figure(13.0)));
+                    top.addArrangedSubview(&note);
                 }
                 if let Some(p) = &r.eject {
                     top.addArrangedSubview(&eject(p.clone(), &r.name));
@@ -1080,8 +1135,8 @@ impl Board {
             }
         };
         let tall = match r.shape {
-            Shape::Big | Shape::Half => 0.0,
-            Shape::Strip => 36.0,
+            Shape::Big | Shape::Half | Shape::Pair => 0.0,
+            Shape::Strip => 30.0,
             Shape::Wide => 32.0,
             Shape::Small => 19.0,
             // The note stands right below the name.

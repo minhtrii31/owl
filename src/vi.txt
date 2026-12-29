@@ -1834,14 +1834,10 @@ POWER → ĐIỆN
 FAN → QUẠT
 ACC → P.KIỆN
 DEV → T.BỊ
-{s} in all → Tổng cộng {}
 {n} minutes ago → {} phút trước
 {n} seconds ago → {} giây trước
 {n}:{n} minutes ago → {}:{} phút trước
 Panel → Bảng
-Normal pressure → Áp lực bình thường
-High pressure → Áp lực cao
-Critical pressure → Áp lực rất cao
 Keep the Display On Too → Giữ cả màn hình luôn sáng
 Storage and Battery → Dung lượng và pin
 Keep the display on too → Giữ cả màn hình sáng
@@ -1856,9 +1852,9 @@ Other sensors → Cảm biến khác
 Every Sensor → Tất cả cảm biến
 Standing still → Đang đứng yên
 Turning → Đang quay
-At its slowest, fastest is {n} rpm → Đang quay chậm nhất, tối đa {} vòng/phút
+At its slowest, fastest is {n} rpm → Đang quay chậm nhất, tối đa {} rpm
 At its fastest → Đang quay nhanh nhất
-At {n}% between {n} and {n} rpm → Ở mức {}% trong khoảng {} đến {} vòng/phút
+At {n}% between {n} and {n} rpm → Ở mức {}% trong khoảng {} đến {} rpm
 Load and Power → Tải và công suất
 macOS runs short of memory → macOS báo thiếu bộ nhớ
 Battery temperature rises above → Nhiệt độ pin vượt quá
@@ -1928,3 +1924,12 @@ Show Less → Thu gọn
 Efficiency cores, {n} sensors → Nhân tiết kiệm điện, {} cảm biến
 Performance cores, {n} sensors → Nhân hiệu năng cao, {} cảm biến
 CPU, {n} sensors → CPU, {} cảm biến
+On for {t} → Đã bật {}
+{n} Efficiency → {} nhân tiết kiệm
+{n} Performance → {} nhân hiệu năng
+{n} Super → {} nhân siêu
+Fan off → Quạt nghỉ
+Free → Còn trống
+of {s} → trên {}
+of {s}  ·  {n}% → trên {}  ·  {}%
+{n} and {n} rpm → {} và {} rpm

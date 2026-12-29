@@ -330,7 +330,6 @@ fn reading(s: &str) -> Option<String> {
     let n = number(&body[..body.len() - u.len()])?;
     let u = match *u {
         " bytes" => " byte",
-        " rpm" => " vòng/phút",
         u => u,
     };
     Some(format!("{n}{u}{per}"))

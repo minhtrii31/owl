@@ -403,7 +403,7 @@ pub fn ago(secs: i64) -> String {
 }
 
 define_class!(
-    /// The time below charts that stand one under the other.
+    /// The moment under the pointer, in the room below the charts. Empty until something is pointed at.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "OwlTimeAxis"]
@@ -413,26 +413,16 @@ define_class!(
     impl Axis {
         #[unsafe(method(drawRect:))]
         fn draw(&self, _r: NSRect) {
+            let Some(at) = self.ivars().get() else { return };
             let w = self.bounds().size.width;
-            let look = caption();
-            let write = |t: &str, x: f64| {
-                let t = ns(&tr(t));
-                // SAFETY: only the attributes of `caption`.
-                unsafe {
-                    let z = t.sizeWithAttributes(Some(&look));
-                    let x = (x * w - z.width * x).clamp(0.0, (w - z.width).max(0.0));
-                    t.drawAtPoint_withAttributes(NSPoint::new(x, 1.0), Some(&look));
-                }
-            };
-            match self.ivars().get() {
-                Some(t) => {
-                    let back = now() - t;
-                    write(&ago(back), 1.0 - back as f64 / SPAN as f64);
-                }
-                None => {
-                    write("5 minutes ago", 0.0);
-                    write("Now", 1.0);
-                }
+            let back = now() - at;
+            let (t, look) = (ns(&tr(&ago(back))), caption());
+            let part = 1.0 - back as f64 / SPAN as f64;
+            // SAFETY: only the attributes of `caption`.
+            unsafe {
+                let z = t.sizeWithAttributes(Some(&look));
+                let x = ((w - z.width) * part).clamp(0.0, (w - z.width).max(0.0));
+                t.drawAtPoint_withAttributes(NSPoint::new(x, 1.0), Some(&look));
             }
         }
     }

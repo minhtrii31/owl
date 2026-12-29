@@ -549,6 +549,8 @@ pub fn is_system(g: &Group) -> bool {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Glance {
     pub trouble: bool,
+    /// Nothing at all to say.
+    pub calm: bool,
     pub title: String,
     pub text: String,
     /// The page that helps.
@@ -563,6 +565,7 @@ const LASTING: i64 = 60;
 pub fn glance(s: &monitor::Snap, cpu: &[(i64, f32)], heat: Heat) -> Glance {
     let trouble = |title: &str, text: String, page| Glance {
         trouble: true,
+        calm: false,
         title: title.into(),
         text,
         page: Some(page),
@@ -639,7 +642,8 @@ pub fn glance(s: &monitor::Snap, cpu: &[(i64, f32)], heat: Heat) -> Glance {
     }
     // Said only of what was really read.
     let known = s.memory_ok && s.cpu_ok && s.disk().is_some();
-    Glance {
+    let calm = "Memory, processor and storage have room to spare.";
+    let mut v = Glance {
         title: if known {
             "Your Mac is doing well"
         } else {
@@ -656,11 +660,13 @@ pub fn glance(s: &monitor::Snap, cpu: &[(i64, f32)], heat: Heat) -> Glance {
         } else if s.cpu >= CROWDED {
             "The processor has a lot to do right now."
         } else {
-            "Memory, processor and storage have room to spare."
+            calm
         }
         .into(),
         ..Default::default()
-    }
+    };
+    v.calm = v.text == calm;
+    v
 }
 
 // ---- judging ----

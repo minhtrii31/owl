@@ -506,7 +506,15 @@ impl Head {
         self.icon
             .setContentTintColor(Some(&super::board::warning()));
         set(&self.title, &g.title);
-        set(&self.text, &g.text);
+        // Nothing to report leaves room for how long the Mac is on.
+        if g.calm && d.now.uptime > 0 {
+            set(
+                &self.text,
+                &format!("On for {}", monitor::duration(d.now.uptime)),
+            );
+        } else {
+            set(&self.text, &g.text);
+        }
         self.acts.setHidden(!g.trouble);
         self.help.setHidden(g.page.is_none());
         let who = g
