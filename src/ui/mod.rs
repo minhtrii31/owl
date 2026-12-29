@@ -19,6 +19,7 @@ mod outline;
 mod panel;
 mod prefs;
 mod readings;
+mod regular;
 mod screen;
 mod sorter;
 mod touchbar;
@@ -547,8 +548,7 @@ impl App {
         let ends = last
             && self.main.borrow().is_none()
             && self.prefs.borrow().is_none()
-            && !s.trace
-            && !s.alerts.values().any(|a| a.on);
+            && !s.works_unseen();
         NSApplication::sharedApplication(mtm()).activate();
         ask(
             "Hide this item from the menu bar?",
@@ -580,7 +580,7 @@ impl App {
             }
         }
         let s = self.settings.borrow();
-        let stays = !s.menu_items.is_empty() || s.trace || s.alerts.values().any(|a| a.on);
+        let stays = !s.menu_items.is_empty() || s.works_unseen();
         let a = NSApplication::sharedApplication(mtm());
         if !stays && !busy {
             quit_unless_shown();
@@ -857,6 +857,7 @@ fn start() {
         }
     }
     update::start(after, !quiet && s.welcomed);
+    regular::start();
     spawn(
         move || crate::journal::all(&e).into_iter().find(|o| o.unsettled()),
         |v| {

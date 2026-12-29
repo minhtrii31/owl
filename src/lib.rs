@@ -37,6 +37,7 @@ pub mod reports;
 pub mod run;
 pub mod running;
 pub mod safety;
+pub mod schedule;
 pub mod selfremove;
 pub mod selfupdate;
 pub mod services;

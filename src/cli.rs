@@ -8,7 +8,9 @@ use crate::monitor::{self, Sampler};
 use crate::ops::{self, Report};
 use crate::settings::{ALERTS, MENU_ITEMS, Settings};
 use crate::uninstall::{self, Plan};
-use crate::{clean, disk, health, maintenance, purge, selfremove, startup, trace, updates};
+use crate::{
+    clean, disk, health, maintenance, purge, schedule, selfremove, startup, trace, updates,
+};
 use crate::{selfupdate, selfupdate::EVERY};
 use serde_json::{Value, json};
 use std::io::Write;
@@ -2514,6 +2516,15 @@ fn settings(env: &Env, a: &Args) -> u8 {
             "update.install {}  (install new versions of Owl without asking)",
             if s.update_install { "on" } else { "off" }
         );
+        out!(
+            "clean.every   {}   ({}; while the Owl app is open)",
+            s.clean_every,
+            schedule::EVERY
+                .iter()
+                .map(|e| e.0)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         for (k, t, u, _) in ALERTS {
             if let Some(x) = s.alerts.get(*k) {
                 let limit = if u.is_empty() {
@@ -2568,6 +2579,9 @@ fn settings(env: &Env, a: &Args) -> u8 {
         ("usage.days", _) if v.parse::<u32>().is_ok_and(|d| (1..=365).contains(&d)) => {
             let d: u32 = v.parse().unwrap_or(30);
             Settings::update(env, |s| s.usage_days = d).map(|_| ())
+        }
+        ("clean.every", _) if schedule::EVERY.iter().any(|e| e.0 == v) => {
+            Settings::update(env, |s| s.clean_every.clone_from(v)).map(|_| ())
         }
         ("update.check", _) if EVERY.iter().any(|e| e.0 == v) => {
             Settings::update(env, |s| s.update_check.clone_from(v)).map(|_| ())

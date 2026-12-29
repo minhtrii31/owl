@@ -4,11 +4,11 @@ use super::figures::STYLES;
 use super::kit::*;
 use super::outline::{Icon, List, Row};
 use super::sorter::{Line, Sorter};
-use super::{app, env, flow, update};
+use super::{app, env, flow, regular, update};
 use crate::fsutil;
 use crate::i18n::{self, tr};
 use crate::settings::{ALERTS, MENU_ITEMS};
-use crate::{ops, selfremove, selfupdate};
+use crate::{ops, schedule, selfremove, selfupdate};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadOnly, define_class, msg_send};
@@ -155,6 +155,19 @@ fn general() -> View {
             a.follow(on);
         }
     });
+    let every: Vec<&str> = schedule::EVERY.iter().map(|e| e.1).collect();
+    let now = schedule::EVERY.iter().position(|e| e.0 == s.clean_every);
+    let clean = popup(&every, now.unwrap_or(0), "Clean regularly", |i| {
+        let to = schedule::EVERY[i.min(schedule::EVERY.len() - 1)].0;
+        change(|s| s.clean_every = to.into());
+        // Starts to count, so that the line below can say when.
+        schedule::due(&env(), fsutil::now());
+        regular::refresh();
+        if to != "never" && env().live {
+            crate::sys::notify::request(|_| {});
+        }
+    });
+    let cleaned = regular::line();
     let fda = env().full_disk_access();
     let access = button(
         if fda {
@@ -180,6 +193,13 @@ fn general() -> View {
             "Install Trace notes which app creates which file, for a more complete uninstall later.",
             &trace,
         ),
+        &line(),
+        &field(
+            "Clean regularly",
+            "While Owl is open. Moves only what Clean selects by itself to the Trash, and tells you.",
+            &clean,
+        ),
+        &cleaned,
         &line(),
         &field(
             "Full Disk Access",

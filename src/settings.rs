@@ -79,6 +79,8 @@ pub struct Settings {
     /// How often Owl looks for a new version of itself, a key of `selfupdate::EVERY`.
     /// Empty: the user has not been asked yet, so it does not.
     pub update_check: String,
+    /// "never", "daily" or "weekly": cleaning without being asked.
+    pub clean_every: String,
     /// The hour from which it may look on a day it is due. None: at any time.
     pub update_hour: Option<u32>,
     /// Install a new version without asking.
@@ -146,6 +148,7 @@ impl Default for Settings {
             background_interval: 3,
             welcomed: false,
             update_check: String::new(),
+            clean_every: "never".into(),
             update_hour: None,
             update_install: false,
             skipped_updates: BTreeMap::new(),
@@ -224,6 +227,11 @@ impl Settings {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(format!("Cannot read Owl settings: {e}")),
         }
+    }
+
+    /// Is there work for Owl while nothing of it is shown?
+    pub fn works_unseen(&self) -> bool {
+        self.trace || self.clean_every != "never" || self.alerts.values().any(|a| a.on)
     }
 
     /// Display preferences can fall back to defaults, removal must stay blocked.

@@ -38,7 +38,7 @@
 | **Leftovers** | Data of apps that are no longer installed. |
 | **Install Trace** | Records what an installation creates, so removing it later needs no guessing. |
 | **Updates** | Looks for newer versions when you ask: of apps from Homebrew, the App Store and GitHub, of apps with their own feed, and of apps you installed by hand. Says which servers that contacts and what they learn. Versions and apps can be skipped. |
-| **Clean** | Caches, logs, old installers, developer leftovers and the Trash. Each group explains what happens if you remove it. |
+| **Clean** | Caches, logs, old installers, developer leftovers and the Trash. Each group explains what happens if you remove it. Can also run every day or week, for what is certain. |
 | **Disk** | A map and a list of any folder, large and old files, duplicates, purgeable space and snapshots. |
 | **Projects** | Build output that can be made again. |
 | **Overview** | CPU, GPU, memory, disk, network, temperatures, power and battery, with menu bar items and optional alerts. |

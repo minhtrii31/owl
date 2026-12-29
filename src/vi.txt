@@ -1904,3 +1904,10 @@ its page on GitHub names no newest release → trang GitHub của ứng dụng k
 the App Store's answer was not understood → không hiểu được câu trả lời của App Store
 {} is open. It looks for updates by itself. → {} đang mở. Ứng dụng sẽ tự tìm bản cập nhật.
 There is no page for this app → Không có trang nào cho ứng dụng này
+Clean regularly → Dọn dẹp định kỳ
+While Owl is open. Moves only what Clean selects by itself to the Trash, and tells you. → Khi Owl đang mở. Chỉ chuyển những gì mục Dọn dẹp tự chọn sẵn vào Thùng rác và báo cho bạn.
+Scheduled cleaning → Dọn dẹp định kỳ
+Scheduled cleaning moved {c} ({s}) to the Trash. History can put them back. → Dọn dẹp định kỳ đã chuyển {} ({}) vào Thùng rác. Bạn có thể khôi phục trong Lịch sử.
+Next time: {} → Lần tới: {}
+Last time: {}, nothing to clean → Lần gần nhất: {}, không có gì để dọn
+Last time: {}, {s} → Lần gần nhất: {}, {}

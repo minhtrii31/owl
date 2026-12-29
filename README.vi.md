@@ -38,7 +38,7 @@
 | **Tệp còn sót** | Dữ liệu của những ứng dụng không còn được cài. |
 | **Theo dõi cài đặt** | Ghi lại những gì một bản cài tạo ra để sau này gỡ mà không phải đoán. |
 | **Cập nhật** | Tìm bản mới khi bạn yêu cầu: cho ứng dụng từ Homebrew, App Store, GitHub, ứng dụng có nguồn riêng và ứng dụng bạn cài tay. Cho biết sẽ liên hệ máy chủ nào và họ biết được gì. Có thể bỏ qua một phiên bản hoặc một ứng dụng. |
-| **Dọn dẹp** | Bộ nhớ đệm, nhật ký, bộ cài cũ, tệp thừa của lập trình viên và Thùng rác. Mỗi nhóm đều giải thích điều gì xảy ra nếu bạn xóa. |
+| **Dọn dẹp** | Bộ nhớ đệm, nhật ký, bộ cài cũ, tệp thừa của lập trình viên và Thùng rác. Mỗi nhóm đều giải thích điều gì xảy ra nếu bạn xóa. Có thể tự dọn hằng ngày hoặc hằng tuần, chỉ với những gì chắc chắn. |
 | **Ổ đĩa** | Bản đồ và danh sách của bất kỳ thư mục nào, tệp lớn và cũ, tệp trùng lặp, dung lượng có thể thanh lọc và ảnh chụp nhanh. |
 | **Dự án** | Kết quả build có thể tạo lại. |
 | **Tổng quan** | CPU, GPU, bộ nhớ, ổ đĩa, mạng, nhiệt độ, điện năng và pin, kèm mục trên thanh menu và cảnh báo tùy chọn. |

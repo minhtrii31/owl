@@ -201,6 +201,8 @@ fn act(line: &str) -> Result<(), String> {
     };
     match cmd {
         "page" => a.go(rest),
+        // As if the regular moment had come.
+        "regular" => super::regular::look(),
         "press" => {
             let c = control(rest).ok_or(format!("no control {rest}\n{}", texts()))?;
             if !c.isEnabled() {
