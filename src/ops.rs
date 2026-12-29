@@ -268,7 +268,7 @@ fn execute_inner(env: &Env, w: Work, ctl: &Ctl) -> Report {
     for it in &w.items {
         let r = recheck(env, &guard, &run, &stopping, &open, it).and_then(|fid| {
             if !w.keep_groups.is_empty() {
-                crate::disk::check_keep_for_path(&w.keep_groups, &it.path, &going_paths)?;
+                crate::disk::check_keep_for_path(&w.keep_groups, &it.path, &going_paths, false)?;
             }
             let root = it.root;
             let (path, size) = (it.path.clone(), it.size);
@@ -560,7 +560,7 @@ fn execute_inner(env: &Env, w: Work, ctl: &Ctl) -> Report {
             let i = item.ok_or(fdops::CHANGED)?;
             guard.check(path, i.scope)?;
             if !w.keep_groups.is_empty() {
-                crate::disk::check_keep_for_path(&w.keep_groups, path, &going_paths)?;
+                crate::disk::check_keep_for_path(&w.keep_groups, path, &going_paths, true)?;
             }
             i.tree.as_ref().ok_or_else(|| fdops::CHANGED.to_string())
         };

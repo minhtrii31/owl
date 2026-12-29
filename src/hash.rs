@@ -28,6 +28,16 @@ pub fn sha256(b: &[u8]) -> Digest {
 
 /// Hash of a file (including its resource fork when hashing completely), or of its first `limit` bytes.
 pub fn file(p: &Path, limit: Option<u64>, stop: &dyn Fn() -> bool) -> std::io::Result<Digest> {
+    file_telling(p, limit, stop, &|_| ())
+}
+
+/// The same, and says how many bytes it has read each time it has read some.
+pub fn file_telling(
+    p: &Path,
+    limit: Option<u64>,
+    stop: &dyn Fn() -> bool,
+    read: &dyn Fn(u64),
+) -> std::io::Result<Digest> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
     let f = std::fs::OpenOptions::new()
@@ -58,6 +68,7 @@ pub fn file(p: &Path, limit: Option<u64>, stop: &dyn Fn() -> bool) -> std::io::R
                 break;
             }
             CC_SHA256_Update(&mut c, buf.as_ptr().cast(), n as u32);
+            read(n as u64);
         }
         if limit.is_none() {
             let rfork = read_resource_fork(fd)?;
@@ -112,6 +123,25 @@ fn read_resource_fork(fd: std::os::fd::RawFd) -> std::io::Result<Option<Vec<u8>>
         out.truncate(got as usize);
         return Ok(Some(out));
     }
+}
+
+/// Has the file a resource fork, or can that not be told?
+pub fn may_have_resource_fork(p: &Path) -> bool {
+    let Ok(c) = crate::fsutil::cstr(p) else {
+        return true;
+    };
+    // SAFETY: querying length for a valid C path, without following links.
+    let n = unsafe {
+        libc::getxattr(
+            c.as_ptr(),
+            c"com.apple.ResourceFork".as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            0,
+            libc::XATTR_NOFOLLOW,
+        )
+    };
+    n >= 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOATTR)
 }
 
 /// Non-volatile custom extended attributes whose values may differ between two copies.

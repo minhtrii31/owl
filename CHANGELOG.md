@@ -2,6 +2,21 @@
 
 All notable changes to Owl. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+- The uninstaller also shows sounds in `~/Library/Sounds` that carry the name of the app or of its program, and a hidden folder in your home folder with exactly the name of the program. Both are only shown and never selected, as another program may use them.
+
+### Changed
+- Duplicates reads files that share their storage only once, reads fewer files at the same time, and shows how much it has compared.
+- Leaving Duplicates, Large Files, Projects, Clean or Leftovers, or closing the window, ends a scan that is still running. It starts again when you come back.
+- After duplicates were removed, the list shows what is left at once instead of comparing everything again.
+- Optimize takes a few seconds, and longer only while something is busy. Its last result stays there to read when you come back; an old one is renewed while you read it.
+
+### Fixed
+- The check after an uninstall took very long for an app that contains many others.
+- A duplicate is only removed when it and the copy that stays were both compared in the scan you see.
+
 ## [1.4.0] - 2026-12-30
 
 ### Added

@@ -2875,7 +2875,7 @@ fn self_uninstall(env: &Env, a: &Args) -> u8 {
 
 fn optimize(env: &Env, a: &Args, ctl: &Ctl) -> u8 {
     if !a.json {
-        eprintln!("Watching this Mac for ten seconds");
+        eprintln!("Watching this Mac for a few seconds");
     }
     let Some(facts) = health::gather(env, ctl) else {
         return 130;

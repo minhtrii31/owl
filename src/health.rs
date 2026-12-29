@@ -29,8 +29,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// Long enough that opening a window or loading a page does not look like a busy app.
-const WATCH: Duration = Duration::from_secs(10);
+/// Enough to see that nothing is busy.
+const LOOK: Duration = Duration::from_secs(3);
+/// When something is, it is watched on for this long, so that opening a window or loading a page
+/// does not look like a busy app.
+const WATCH: Duration = Duration::from_secs(7);
 /// How far back crashes are counted.
 pub const DAYS: i64 = 7;
 /// A crash longer ago than this is over.
@@ -221,7 +224,8 @@ pub struct Setting {
 
 // ---- measuring ----
 
-/// Watches the Mac for ten seconds and reads its settings. Changes nothing.
+/// Watches the Mac for three seconds, or for ten when something is busy, and reads its settings.
+/// Changes nothing.
 /// Returns nothing when it was stopped.
 pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
     let mut f = Facts {
@@ -267,25 +271,36 @@ pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
     f.worn = f.battery.as_ref().and_then(|_| battery::worn());
     f.settings = read_settings(env);
     let fronts = fronts(env);
-    while began.elapsed() < WATCH {
-        if ctl.stopped() {
+    let wait = |from: Instant, time: Duration| {
+        while from.elapsed() < time {
+            if ctl.stopped() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
+    };
+    if !wait(began, LOOK) {
+        return None;
+    }
+    let me = std::process::id() as i32;
+    let mut n = s.sample(monitor::PROCS);
+    let mut drew = shares(&drawn, began);
+    if at_work(&n, drew.as_ref(), me) {
+        ctl.say("Something is busy. Watching it a little longer");
+        let again = Instant::now();
+        drawn = usage::gpu_usage();
+        if !wait(again, WATCH) {
             return None;
         }
-        std::thread::sleep(Duration::from_millis(50));
+        n = s.sample(monitor::PROCS);
+        drew = shares(&drawn, again);
     }
     let secs = began.elapsed().as_secs_f64();
     if let (Some(a), Some(b)) = (swapped, host::swapped()) {
         f.swapping = (b.saturating_sub(a) as f64 / secs) as u64;
     }
-    let drawn = drawn.zip(usage::gpu_usage()).map(|(a, b)| {
-        let mut v: HashMap<i32, f64> = HashMap::new();
-        for (k, ns) in b {
-            let spent = ns.saturating_sub(a.get(&k).copied().unwrap_or(ns));
-            *v.entry(k.0).or_default() += spent as f64 / secs / 1e7;
-        }
-        v
-    });
-    let n = s.sample(monitor::PROCS);
+    let drawn = drew;
     f.memory = n.memory_ok.then_some(n.memory);
     f.uptime = n.uptime;
     f.heat = f.heat.max(host::heat());
@@ -309,7 +324,6 @@ pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
             .filter_map(|e| e.owner.clone())
             .collect(),
     };
-    let me = std::process::id() as i32;
     f.programs = n
         .groups
         .into_iter()
@@ -333,6 +347,31 @@ pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
         })
         .collect();
     Some(f)
+}
+
+/// Percent of the graphics chip that each process took since these readings.
+fn shares(before: &Option<usage::GpuMap>, at: Instant) -> Option<HashMap<i32, f64>> {
+    let (a, b) = (before.as_ref()?, usage::gpu_usage()?);
+    let secs = at.elapsed().as_secs_f64();
+    let mut v: HashMap<i32, f64> = HashMap::new();
+    for (k, ns) in b {
+        let spent = ns.saturating_sub(a.get(&k).copied().unwrap_or(ns));
+        *v.entry(k.0).or_default() += spent as f64 / secs / 1e7;
+    }
+    Some(v)
+}
+
+/// Is anything so busy that it may have to be named? Owl itself does not count.
+fn at_work(s: &monitor::Snap, drawn: Option<&HashMap<i32, f64>>, me: i32) -> bool {
+    s.cpu >= WORKING
+        || (s.groups.iter())
+            .filter(|g| !g.procs.iter().any(|p| p.pid == me))
+            .any(|g| {
+                let draws = |d: &HashMap<i32, f64>| -> f64 {
+                    g.procs.iter().filter_map(|p| d.get(&p.pid)).sum()
+                };
+                g.cpu >= WORKING || drawn.is_some_and(|d| draws(d) >= DRAWS)
+            })
 }
 
 /// When each app was last in front, as far as it was recorded.

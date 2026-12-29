@@ -1389,6 +1389,73 @@ fn duplicates_know_clones_and_links_and_keep_one() {
 }
 
 #[test]
+fn a_clone_that_was_changed_is_no_duplicate_whatever_it_shares() {
+    use std::os::unix::fs::FileExt;
+    let f = Fx::new();
+    let d = f.env.h("dup");
+    let a = f.file(d.join("a.bin"), &"abc".repeat(100_000));
+    let clone = |n: &str| {
+        let to = d.join(n);
+        let (x, y) = (fsutil::cstr(&a).unwrap(), fsutil::cstr(&to).unwrap());
+        // SAFETY: valid C strings.
+        assert_eq!(unsafe { libc::clonefile(x.as_ptr(), y.as_ptr(), 0) }, 0);
+        to
+    };
+    let find = || disk::duplicates(&f.env, std::slice::from_ref(&d), 1, &ctl());
+    let names = |g: &disk::Dupes| {
+        let mut v: Vec<_> = g.files.iter().map(|c| fsutil::name(&c.path)).collect();
+        v.sort();
+        v
+    };
+    let (b, c) = (clone("b.bin"), clone("c.bin"));
+    let change = |p: &Path, at: u64| {
+        let file = fs::OpenOptions::new().write(true).open(p).unwrap();
+        file.write_at(b"!", at).unwrap();
+    };
+    // Small ones are told apart and can be removed too.
+    for n in ["one.txt", "two.txt"] {
+        f.file(f.env.h("small").join(n), "a few words");
+    }
+    let small = disk::duplicates(&f.env, &[f.env.h("small")], 1, &ctl());
+    let items = disk::duplicate_items(&f.env, &small[0]);
+    assert_eq!(disk::vet(&f.env, &small, items).0.len(), 1);
+    // Far behind what the first, short look compares.
+    change(&c, 250_000);
+    let v = find();
+    assert_eq!(v.len(), 1);
+    assert_eq!(names(&v[0]), ["a.bin", "b.bin"]);
+
+    // What changes after the comparison stays, although it shares almost everything.
+    let g = &v[0];
+    let mut item = Item::new(b.clone(), "", "", Scope::Manual);
+    item.selected = true;
+    let vet = || disk::vet(&f.env, std::slice::from_ref(g), vec![item.clone()]);
+    assert_eq!(vet().0.len(), 1);
+    let going = std::collections::HashSet::from([b.clone()]);
+    let check = || disk::check_keep_for_path(std::slice::from_ref(g), &b, &going, true);
+    assert!(check().is_ok());
+    change(&b, 250_001);
+    assert!(
+        check().is_err(),
+        "it was read a moment ago, but not like this"
+    );
+    assert!(vet().0.is_empty());
+
+    // What is in no set was never compared, so nothing says that a copy of it stays.
+    let mut alone = Item::new(c.clone(), "", "", Scope::Manual);
+    alone.selected = true;
+    let (ok, bad) = disk::vet(&f.env, std::slice::from_ref(g), vec![alone]);
+    assert!(ok.is_empty() && bad.len() == 1);
+    let going = std::collections::HashSet::from([c.clone()]);
+    assert!(disk::check_keep_for_path(std::slice::from_ref(g), &c, &going, true).is_err());
+
+    // A copy that is gone is no longer listed, and one alone is no duplicate.
+    assert!(g.remaining().is_some());
+    fs::remove_file(&a).unwrap();
+    assert!(g.remaining().is_none());
+}
+
+#[test]
 fn duplicates_a_program_may_need_are_not_preselected() {
     let f = Fx::new();
     let big = "x".repeat(200_000);

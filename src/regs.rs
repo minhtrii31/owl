@@ -1636,10 +1636,10 @@ fn edit(
 
 /// Whether a registration is still there, for the residue check.
 pub fn present(env: &Env, s: &Step) -> bool {
-    present_for(env, s, None)
+    present_for(env, s, None, &Bundles::default())
 }
 
-pub(crate) fn present_for(env: &Env, s: &Step, app_id: Option<&str>) -> bool {
+pub(crate) fn present_for(env: &Env, s: &Step, app_id: Option<&str>, listed: &Bundles) -> bool {
     match s {
         Step::LoginItem { path, name } => {
             env.live
@@ -1687,7 +1687,7 @@ pub(crate) fn present_for(env: &Env, s: &Step, app_id: Option<&str>) -> bool {
                 .iter()
                 .any(|(_, line)| current.contains(&line.as_str()))
         }
-        Step::Unregister { app } => env.live && registered(app),
+        Step::Unregister { app } => env.live && listed.has(app),
         Step::Keychain {
             service, account, ..
         } => {
@@ -1751,59 +1751,113 @@ pub fn parse_lsregister_paths(out: &str, root: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// Launch Services entries pointing at `root` or any nested bundle inside it.
-pub fn registered_under(root: &Path) -> Vec<PathBuf> {
-    parse_lsregister_paths(&dump_bundles(), root)
+/// What Launch Services lists. macOS takes seconds to write it out, so it is read once, when it is
+/// first needed, and shared by everything that asks at the same time.
+pub struct Bundles {
+    paths: std::sync::OnceLock<Vec<PathBuf>>,
+    dump: fn() -> String,
 }
 
-fn dump_bundles() -> String {
-    crate::run::tool_in(
-        LSREGISTER,
-        &["-dump", "Bundle"],
-        None,
-        std::time::Duration::from_secs(60),
-    )
-    .out
+impl Default for Bundles {
+    fn default() -> Self {
+        Self::read_by(|| {
+            crate::run::tool_in(
+                LSREGISTER,
+                &["-dump", "Bundle"],
+                None,
+                std::time::Duration::from_secs(60),
+            )
+            .out
+        })
+    }
 }
 
-/// Bundles Launch Services still lists in places where nothing is any more.
-pub fn registered_in_emptied(places: &[PathBuf]) -> Vec<PathBuf> {
-    let dump = dump_bundles();
-    let mut v: Vec<PathBuf> = places
-        .iter()
-        .filter(|p| !fsutil::exists(p))
-        .flat_map(|root| parse_lsregister_paths(&dump, root))
-        .collect();
-    v.sort();
-    v.dedup();
-    v
+impl Bundles {
+    fn read_by(dump: fn() -> String) -> Self {
+        Self {
+            paths: Default::default(),
+            dump,
+        }
+    }
+
+    fn all(&self) -> &[PathBuf] {
+        self.paths
+            .get_or_init(|| parse_lsregister_paths(&(self.dump)(), Path::new("/")))
+    }
+
+    /// Is this exact path listed?
+    pub fn has(&self, app: &Path) -> bool {
+        self.all().iter().any(|p| p == app)
+    }
+
+    /// The bundles listed at `root` or inside it.
+    pub fn under(&self, root: &Path) -> Vec<PathBuf> {
+        let inside = self.all().iter().filter(|p| p.starts_with(root));
+        inside.cloned().collect()
+    }
+
+    /// Bundles that are still listed in places where nothing is any more.
+    pub fn in_emptied(&self, places: &[PathBuf]) -> Vec<PathBuf> {
+        let empty: Vec<_> = places.iter().filter(|p| !fsutil::exists(p)).collect();
+        if empty.is_empty() {
+            return vec![];
+        }
+        let mut v: Vec<PathBuf> = empty.iter().flat_map(|root| self.under(root)).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
 }
 
 /// Takes away what Launch Services remembers about places Owl has just emptied. macOS lists
 /// every bundle it sees, in the Trash too, and keeps the entry when the bundle moves on.
 /// A data folder counts as well: some apps, such as Discord, run from a copy they keep there.
-pub fn forget_emptied(env: &Env, places: &[PathBuf]) {
-    let places: Vec<_> = places.iter().filter(|p| !fsutil::exists(p)).collect();
-    if !env.live || places.is_empty() {
-        return;
+/// Returns what is listed afterwards.
+pub fn forget_emptied(env: &Env, places: &[PathBuf]) -> Bundles {
+    let listed = Bundles::default();
+    if !env.live {
+        return listed;
     }
-    let dump = dump_bundles();
-    for p in places
-        .iter()
-        .flat_map(|root| parse_lsregister_paths(&dump, root))
-    {
+    let gone = listed.in_emptied(places);
+    for p in &gone {
         let _ = tool(LSREGISTER, &["-u", &p.to_string_lossy()]);
     }
-}
-
-/// Does Launch Services still list this exact path?
-pub fn registered(app: &Path) -> bool {
-    registered_under(app).iter().any(|p| p == app)
+    if gone.is_empty() {
+        listed
+    } else {
+        Bundles::default()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_macos_lists_is_read_once_and_only_when_needed() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        static READS: AtomicUsize = AtomicUsize::new(0);
+        let listed = Bundles::read_by(|| {
+            READS.fetch_add(1, SeqCst);
+            "path: /nowhere/Main.app (0x1)\n\
+             path: /nowhere/Main.app/Contents/Helpers/One.app (0x2)\n\
+             path: /nowhere/Main.app/Contents/Helpers/Two.app (0x3)\n\
+             path: /nowhere/Mainframe.app (0x4)\n"
+                .into()
+        });
+        let main = Path::new("/nowhere/Main.app");
+        assert!(listed.in_emptied(&["/".into()]).is_empty());
+        assert_eq!(READS.load(SeqCst), 0, "nothing was asked yet");
+        for one in ["One", "Two", "Three"] {
+            let app = main.join(format!("Contents/Helpers/{one}.app"));
+            assert_eq!(listed.has(&app), one != "Three");
+        }
+        assert!(listed.has(main) && !listed.has(Path::new("/nowhere")));
+        assert_eq!(listed.under(main).len(), 3);
+        assert_eq!(listed.in_emptied(&[main.into(), main.into()]).len(), 3);
+        assert_eq!(READS.load(SeqCst), 1);
+    }
+
     #[test]
     fn decodes_dock_urls() {
         assert_eq!(

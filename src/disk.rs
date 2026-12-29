@@ -550,6 +550,14 @@ impl Dupes {
         }
     }
 
+    /// The same without the copies that are gone, or nothing when no two are left.
+    pub fn remaining(&self) -> Option<Self> {
+        let mut d = self.clone();
+        d.files.retain(|f| FileId::of(&f.path) == Some(f.id));
+        d.mark_clones();
+        (d.files.len() > 1).then_some(d)
+    }
+
     /// What removing all copies but one would free.
     pub fn waste(&self) -> u64 {
         self.size * self.files.iter().skip(1).filter(|f| !f.clone).count() as u64
@@ -579,6 +587,15 @@ fn clone_id(p: &Path) -> Option<u64> {
         );
         (r == 0 && b.len as usize == size_of::<B>()).then_some(b.id)
     }
+}
+
+/// How many files are read completely at a time.
+const READERS: usize = 3;
+
+/// Files of one size that share all their data, or one that shares it with none.
+struct Body {
+    size: u64,
+    paths: Vec<PathBuf>,
 }
 
 /// Files with exactly the same content. Compared by size, then by a hash of the start, then by a full SHA-256.
@@ -615,38 +632,93 @@ pub fn duplicates_checked(
         });
     }
     ctl.say("Comparing contents");
-    let split = |v: Vec<PathBuf>, limit: Option<u64>| -> Vec<(hash::Digest, Vec<PathBuf>)> {
-        let mut m: HashMap<hash::Digest, Vec<PathBuf>> = HashMap::new();
+    // Files that share all their data are read once, however many there are.
+    let bodies = |size: u64, paths: Vec<PathBuf>| -> Vec<Body> {
+        let mut shared: HashMap<(u64, u64), usize> = HashMap::new();
+        let mut v: Vec<Body> = Vec::new();
+        for p in paths {
+            let of = clone_id(&p).zip(FileId::of(&p)).map(|(c, i)| (i.dev, c));
+            // The clone id says nothing about a resource fork, which is content too.
+            if let Some(k) = of.filter(|_| !hash::may_have_resource_fork(&p)) {
+                if let Some(n) = shared.get(&k) {
+                    v[*n].paths.push(p);
+                    continue;
+                }
+                shared.insert(k, v.len());
+            }
+            v.push(Body {
+                size,
+                paths: vec![p],
+            });
+        }
+        v
+    };
+    let split = |v: Vec<Body>, limit: Option<u64>, read: &(dyn Fn(u64) + Sync)| {
+        let mut m: HashMap<hash::Digest, Vec<Body>> = HashMap::new();
         let h: Vec<_> = v
             .into_par_iter()
-            .filter_map(|p| match hash::file(&p, limit, &|| ctl.stopped()) {
-                Ok(d) => Some((d, p)),
-                Err(_) => {
-                    if let Ok(mut u) = unread.lock() {
-                        u.push(p);
-                    }
-                    None
+            .filter_map(|b| {
+                let stop = || ctl.stopped();
+                // Another of them may be readable where the first is not.
+                let d =
+                    (b.paths.iter()).find_map(|p| hash::file_telling(p, limit, &stop, read).ok());
+                if d.is_none()
+                    && let Ok(mut u) = unread.lock()
+                {
+                    u.extend(b.paths.iter().cloned());
                 }
+                Some((d?, b))
             })
             .collect();
-        for (d, p) in h {
-            m.entry(d).or_default().push(p);
+        for (d, b) in h {
+            m.entry(d).or_default().push(b);
         }
-        m.into_iter().filter(|(_, v)| v.len() > 1).collect()
+        m
     };
     const START: u64 = 64 * 1024;
-    let mut out: Vec<Dupes> = by_size
+    // What begins alike is compared as a whole.
+    let whole: Vec<Vec<Body>> = by_size
         .into_inner()
         .unwrap_or_default()
         .into_par_iter()
         .filter(|(_, v)| v.len() > 1)
-        .flat_map_iter(|(size, v)| {
-            let mut same = split(v, Some(START));
-            if size > START {
-                same = same.into_iter().flat_map(|(_, v)| split(v, None)).collect();
-            }
-            same.into_iter().map(move |(d, v)| (size, d, v))
-        })
+        .flat_map_iter(|(size, v)| split(bodies(size, v), Some(START), &|_| ()).into_values())
+        .filter(|v| v.len() > 1 || v[0].paths.len() > 1)
+        .collect();
+    let all: u64 = whole.iter().flatten().map(|b| b.size).sum();
+    let done = std::sync::atomic::AtomicU64::new(0);
+    let read = |n: u64| {
+        const STEP: u64 = 32 << 20;
+        let now = done.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
+        if now / STEP != (now - n) / STEP {
+            ctl.say(format!(
+                "Compared {} of {}",
+                fsutil::human(now.min(all)),
+                fsutil::human(all)
+            ));
+        }
+    };
+    let paths = |v: Vec<Body>| v.into_iter().flat_map(|b| b.paths).collect::<Vec<_>>();
+    let full = || -> Vec<(u64, hash::Digest, Vec<PathBuf>)> {
+        whole
+            .into_par_iter()
+            .flat_map_iter(|v| {
+                let size = v[0].size;
+                split(v, None, &read)
+                    .into_iter()
+                    .map(move |(d, v)| (size, d, paths(v)))
+            })
+            .collect()
+    };
+    // Reading whole files can take long. With threads of its own it does not hold up the rest of
+    // Owl, and it leaves cores to other apps.
+    let same = match rayon::ThreadPoolBuilder::new().num_threads(READERS).build() {
+        Ok(own) => own.install(full),
+        Err(_) => full(),
+    };
+    let mut out: Vec<Dupes> = same
+        .into_par_iter()
+        .filter(|(_, _, v)| v.len() > 1)
         .map(|(size, d, mut v)| {
             v.sort_by_cached_key(|p| (copy_rank(env, p), fsutil::mtime(p), p.clone()));
             let files = v
@@ -811,67 +883,143 @@ pub fn duplicate_items(env: &Env, d: &Dupes) -> Vec<Item> {
     v
 }
 
-/// Verifies one duplicate right before removal while holding the execution lock.
+/// What was read since the last call of `vet`, with what tells that a file has changed since.
+static READ: Mutex<Option<HashMap<FileId, (Stamp, String)>>> = Mutex::new(None);
+
+type Stamp = (u64, i64, i64, i64, i64);
+
+fn stamp(m: &std::fs::Metadata) -> Stamp {
+    (
+        m.len(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec(),
+    )
+}
+
+/// Has the file still the content it was compared by? `again` reads it even if it was read before
+/// and does not look changed.
+fn unchanged(f: &Copy, digest: &str, again: bool) -> bool {
+    let now = || {
+        let m = std::fs::symlink_metadata(&f.path).ok()?;
+        (FileId::of(&f.path) == Some(f.id)).then(|| stamp(&m))
+    };
+    let Some(before) = now() else { return false };
+    if !again
+        && let Ok(r) = READ.lock()
+        && let Some((at, d)) = r.as_ref().and_then(|r| r.get(&f.id))
+        && *at == before
+    {
+        return d == digest;
+    }
+    let Ok(d) = hash::file(&f.path, None, &|| false) else {
+        return false;
+    };
+    let d = hash::hex(&d);
+    let same = d == digest;
+    if now() == Some(before)
+        && let Ok(mut r) = READ.lock()
+    {
+        r.get_or_insert_default().insert(f.id, (before, d));
+    }
+    same
+}
+
+/// Do two files share all their data at this moment, so that one needs no reading when the other
+/// was read?
+fn share_all(a: &Copy, b: &Copy) -> bool {
+    // A change made through mapped memory shows only once it is written.
+    let written = |f: &Copy| {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&f.path)
+            .is_ok_and(|x| {
+                // SAFETY: an open descriptor. Only this makes the kernel write what is mapped.
+                FileId::of(&f.path) == Some(f.id) && unsafe { libc::fsync(x.as_raw_fd()) } == 0
+            })
+    };
+    a.id.dev == b.id.dev
+        && written(a)
+        && written(b)
+        && !hash::may_have_resource_fork(&a.path)
+        && !hash::may_have_resource_fork(&b.path)
+        && clone_id(&a.path).is_some_and(|c| clone_id(&b.path) == Some(c))
+}
+
+/// Verifies one duplicate right before removal while holding the execution lock. `last` when
+/// nothing comes between this and the removal.
 pub(crate) fn check_keep_for_path(
     sets: &[Dupes],
     path: &Path,
     going: &HashSet<PathBuf>,
+    last: bool,
 ) -> Result<(), String> {
-    let same = |d: &Dupes, f: &Copy| {
-        FileId::of(&f.path) == Some(f.id)
-            && hash::file(&f.path, None, &|| false).is_ok_and(|h| hash::hex(&h) == d.digest)
-    };
+    let mut known = false;
     for d in sets {
         let Some(me) = d.files.iter().find(|f| f.path == path) else {
             continue;
         };
-        if !same(d, me) {
+        known = true;
+        let stays = (d.files.iter())
+            .filter(|f| f.path != path && !going.contains(&f.path))
+            .find(|f| unchanged(f, &d.digest, false));
+        if !stays.is_some_and(|s| share_all(me, s)) && !unchanged(me, &d.digest, last) {
             return Err("it has changed since it was compared".into());
         }
-        let has_survivor = d
-            .files
-            .iter()
-            .filter(|f| f.path != path && !going.contains(&f.path))
-            .any(|f| same(d, f));
-        if !has_survivor {
+        if stays.is_none() {
             return Err("no unchanged copy would remain".into());
         }
     }
-    Ok(())
+    // What was never compared is no copy of anything.
+    known
+        .then_some(())
+        .ok_or_else(|| "no unchanged copy would remain".into())
 }
 
-/// Right before removal every file is read again: what goes must still be a copy,
+/// Before removal every file is read again: what goes must still be a copy,
 /// and a copy that does not go must still be there. Returns what may go, and why the rest stays.
 pub fn vet(env: &Env, sets: &[Dupes], items: Vec<Item>) -> (Vec<Item>, Vec<Failure>) {
+    if let Ok(mut r) = READ.lock() {
+        *r = None;
+    }
     let going: HashSet<PathBuf> = items
         .iter()
         .filter(|i| i.active())
         .map(|i| i.path.clone())
         .collect();
-    let bad: HashMap<&Path, &str> = sets
+    let mut bad: HashMap<&Path, &str> = sets
         .par_iter()
         .flat_map_iter(|d| {
-            let same = |f: &Copy| {
-                FileId::of(&f.path) == Some(f.id)
-                    && hash::file(&f.path, None, &|| false).is_ok_and(|h| hash::hex(&h) == d.digest)
-            };
             let (go, stay): (Vec<&Copy>, Vec<&Copy>) =
                 d.files.iter().partition(|f| going.contains(&f.path));
-            let kept = go.is_empty() || stay.into_iter().any(same);
+            let kept = (!go.is_empty())
+                .then(|| stay.into_iter().find(|f| unchanged(f, &d.digest, false)))
+                .flatten();
             go.into_iter()
                 .filter_map(|f| {
-                    let why = if !kept {
-                        "no unchanged copy would remain"
-                    } else if !same(f) {
-                        "it has changed since it was compared"
-                    } else {
-                        return None;
+                    let why = match kept {
+                        None => "no unchanged copy would remain",
+                        Some(k) if !share_all(f, k) && !unchanged(f, &d.digest, false) => {
+                            "it has changed since it was compared"
+                        }
+                        Some(_) => return None,
                     };
                     Some((f.path.as_path(), why))
                 })
                 .collect::<Vec<_>>()
         })
         .collect();
+    // What was never compared is no copy of anything.
+    let known: HashSet<&Path> = (sets.iter().flat_map(|d| &d.files))
+        .map(|f| f.path.as_path())
+        .collect();
+    for p in going.iter().filter(|p| !known.contains(p.as_path())) {
+        bad.insert(p, "no unchanged copy would remain");
+    }
     let failed = bad
         .iter()
         .map(|(p, why)| Failure {

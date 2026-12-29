@@ -21,6 +21,7 @@ use std::rc::{Rc, Weak};
 /// Readings older than this say little about now.
 const FRESH: i64 = 600;
 const MARGIN: f64 = 20.0;
+const MEASURED: &str = "Measured for a few seconds. Nothing leaves this Mac.";
 /// What every row shares, so that all rows line up.
 const ICON: f64 = 28.0;
 const GAP: f64 = 12.0;
@@ -37,6 +38,10 @@ pub struct Health {
     /// The user went to System Settings.
     away: Cell<bool>,
     at: Cell<i64>,
+    /// The line at the bottom.
+    text: Retained<NSTextField>,
+    /// A check that runs while its last result stays on the page.
+    quiet: RefCell<Option<Ctl>>,
     me: RefCell<Weak<Self>>,
 }
 
@@ -50,10 +55,7 @@ impl Health {
                 bottom: MARGIN,
                 right: MARGIN,
             });
-            let text = label(
-                "Measured for 10 seconds. Nothing leaves this Mac.",
-                Style::Body,
-            );
+            let text = label(MEASURED, Style::Body);
             let m = me.clone();
             let again = button("Check Again", move || {
                 if let Some(p) = m.upgrade() {
@@ -69,6 +71,8 @@ impl Health {
                 open: RefCell::default(),
                 away: Cell::new(false),
                 at: Cell::new(0),
+                text,
+                quiet: RefCell::default(),
                 me: RefCell::new(me.clone()),
             }
         })
@@ -81,6 +85,7 @@ impl Health {
         if self.screen.is_busy() {
             return;
         }
+        self.end_quiet();
         let ctl = Ctl::default();
         self.screen.work("Checking this Mac", &ctl);
         let e = env();
@@ -91,6 +96,42 @@ impl Health {
         );
     }
 
+    /// Looks again while the last result stays there to read.
+    fn check_quietly(&self) {
+        let Some(me) = self.me.borrow().upgrade() else {
+            return;
+        };
+        if self.quiet.borrow().is_some() {
+            return;
+        }
+        let ctl = Ctl::default();
+        *self.quiet.borrow_mut() = Some(ctl.clone());
+        set(&self.text, "Checking again");
+        let e = env();
+        let c = ctl.clone();
+        spawn_named(
+            "optimize",
+            move || measure(&e, &c),
+            move |f| {
+                // Something else was started on the page meanwhile, or the user left it.
+                if ctl.stopped() {
+                    return;
+                }
+                me.end_quiet();
+                if f.is_some() && me.screen.is_ready() {
+                    me.show(f, None);
+                }
+            },
+        );
+    }
+
+    fn end_quiet(&self) {
+        if let Some(c) = self.quiet.borrow_mut().take() {
+            c.stop();
+            set(&self.text, MEASURED);
+        }
+    }
+
     /// Removes startup items whose program is gone.
     fn remove(&self, items: Vec<Entry>) {
         let Some(me) = self.me.borrow().upgrade() else {
@@ -99,6 +140,7 @@ impl Health {
         if self.screen.is_busy() {
             return;
         }
+        self.end_quiet();
         let ctl = Ctl::default();
         self.screen.change("Removing", Some(&ctl));
         let e = env();
@@ -120,7 +162,7 @@ impl Health {
             self.screen.note(Note {
                 symbol: "bolt.heart",
                 title: "The check was stopped",
-                text: "Checking takes about ten seconds and changes nothing.",
+                text: "Checking takes a few seconds and changes nothing.",
                 buttons: vec![main_button("Check", move || {
                     if let Some(p) = me.upgrade() {
                         p.check();
@@ -769,11 +811,18 @@ impl Page for Health {
         self.screen.view.clone()
     }
     fn shown(&self) {
-        // A result stays until the user leaves it; an old one says nothing about now.
-        let old = !self.shown.get() || fsutil::now() - self.at.get() > FRESH;
-        if old && self.screen.is_ready() {
-            self.check();
+        if !self.screen.is_ready() {
+            return;
         }
+        // The last result can be read at once. An old one is replaced when the new one is there.
+        if !self.shown.get() {
+            self.check();
+        } else if fsutil::now() - self.at.get() > FRESH {
+            self.check_quietly();
+        }
+    }
+    fn hidden(&self) {
+        self.end_quiet();
     }
     fn returned(&self) {
         if !self.away.replace(false) {
@@ -801,6 +850,7 @@ impl Page for Health {
         self.at.set(0);
     }
     fn close(&self) {
+        self.end_quiet();
         if !self.screen.is_changing() {
             self.screen.cancel();
         }

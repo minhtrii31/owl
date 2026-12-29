@@ -469,11 +469,10 @@ impl Search<'_> {
             .chain(n.strip_prefix('.').and_then(|r| r.strip_suffix("rc")))
             .collect();
         let has = |x: &str| x.chars().count() >= 3 && heads.iter().any(|h| spells(x, h));
-        // The third part of a bundle id is a name when a program of the app is called that.
-        let main = self.id.main_id();
-        let product = main.split('.').nth(2).unwrap_or_default();
-        let program = self.id.execs.iter().any(|e| e.to_lowercase() == product);
-        let named = self.id.names.iter().any(|x| has(x)) || program && has(product);
+        let product = self.program();
+        let named = self.id.names.iter().any(|x| has(x))
+            || product.as_ref().is_some_and(|x| has(x))
+            || self.of_program(&p);
         let theirs = |o: &Other| claims(&n, o) || o.names.iter().any(|x| has(x));
         if named && !self.others.iter().any(theirs) {
             let v = Verdict::Mine(
@@ -482,6 +481,28 @@ impl Search<'_> {
             );
             self.by_hand(out, p, what, v);
         }
+    }
+
+    /// The third part of the bundle id, which is a name when a program of the app is called that.
+    fn program(&self) -> Option<String> {
+        let product = self.id.main_id().split('.').nth(2)?.to_owned();
+        let same = |e: &String| e.to_lowercase() == product;
+        (product.len() >= 3 && self.id.execs.iter().any(same)).then_some(product)
+    }
+
+    /// Is this the hidden folder in home that has the name of the app's program? A command-line
+    /// tool with that name keeps its files there as well.
+    fn of_program(&self, p: &Path) -> bool {
+        let n = name(p).to_lowercase();
+        p.parent() == Some(&self.env.home)
+            && n.strip_prefix('.')
+                .is_some_and(|n| self.program().is_some_and(|x| x == n))
+            && judge(&n[1..], self.id, self.others).is_none()
+    }
+
+    /// Whatever speaks for the app, these are only shown. The user decides about each.
+    fn only_shown(&self, p: &Path) -> bool {
+        p.parent() == Some(&self.env.h("Library/Sounds")) || self.of_program(p)
     }
 
     fn place(&self, base: &Path, depth: u8, what: &str, unread: &mut Vec<PathBuf>) -> Vec<Item> {
@@ -852,6 +873,10 @@ pub fn search_with_inventory(
     });
     doubt(id, unread_apps, &mut items);
     best(&mut items);
+    for i in items.iter_mut().filter(|i| s.only_shown(&i.path)) {
+        i.selected = false;
+        i.by_hand = true;
+    }
     let rivals = trace::rivals(env, id, others);
     review(env, id, others, &rivals, &mut items);
     let open = Opening {
@@ -1599,6 +1624,7 @@ pub fn leftovers(env: &Env, ctl: &Ctl) -> Found {
                 && !p.dir.contains("Diagnostic")
                 && !p.dir.contains("sharedfilelist")
                 && p.what != "Font"
+                && p.what != places::SOUND
         })
         .map(|p| (env.h(p.dir), p.what));
     let sys = SYSTEM

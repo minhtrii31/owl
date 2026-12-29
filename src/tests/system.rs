@@ -120,7 +120,12 @@ fn lshandlers_keeps_other_app_role_and_does_not_overwrite_on_undo() {
         d.get("LSHandlerRoleViewer").and_then(|v| v.as_string()),
         Some("com.other.keep")
     );
-    assert!(!regs::present_for(&f.env, &reg.step, Some("com.acme.foo")));
+    assert!(!regs::present_for(
+        &f.env,
+        &reg.step,
+        Some("com.acme.foo"),
+        &regs::Bundles::default()
+    ));
 
     // Restoring when the slot is free brings back only Foo's role.
     regs::undo_ctx(&f.env, &reg.step, Some("com.acme.foo"), Some(&note)).unwrap();

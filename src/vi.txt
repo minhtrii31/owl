@@ -280,6 +280,7 @@ Screen saver → Trình bảo vệ màn hình
 Input method → Bộ gõ
 Keyboard layout → Bố cục bàn phím
 Font → Phông chữ
+Sound → Âm thanh
 Color picker → Bộ chọn màu
 Widget → Tiện ích
 Dictionary → Từ điển
@@ -804,6 +805,7 @@ Duplicate files → Tệp trùng lặp
 Remove duplicates → Xóa tệp trùng lặp
 Comparing files → Đang so sánh các tệp
 Comparing contents → Đang so sánh nội dung
+Compared {s} of {s} → Đã so sánh {} trên {}
 No duplicates → Không có tệp trùng lặp
 No two files of 1 MB or more in this folder have the same content. → Trong thư mục này không có hai tệp nào từ 1 MB trở lên giống hệt nhau.
 Compare Home Folder → So sánh thư mục Nhà
@@ -1347,8 +1349,10 @@ Optimize → Tối ưu
 Checking this Mac → Đang kiểm tra máy Mac này
 Watching what the Mac is doing → Đang theo dõi máy Mac hoạt động
 The check was stopped → Đã dừng kiểm tra
-Checking takes about ten seconds and changes nothing. → Kiểm tra mất khoảng mười giây và không thay đổi gì.
-Measured for 10 seconds. Nothing leaves this Mac. → Đo trong 10 giây. Không dữ liệu nào rời khỏi máy Mac này.
+Checking takes a few seconds and changes nothing. → Kiểm tra mất vài giây và không thay đổi gì.
+Measured for a few seconds. Nothing leaves this Mac. → Đo trong vài giây. Không dữ liệu nào rời khỏi máy Mac này.
+Checking again → Đang kiểm tra lại
+Something is busy. Watching it a little longer → Có thứ đang chạy nặng. Đang theo dõi thêm một chút
 {c} done → Đã thực hiện {}
 Quit {} → Thoát {}
 Remove {} → Xóa {}

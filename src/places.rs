@@ -17,6 +17,9 @@ const fn p(dir: &'static str, depth: u8, what: &'static str) -> Place {
 /// Folders where apps leave manifests that let a browser talk to them.
 pub const BROWSER: &str = "Browser connection";
 
+/// Alert sounds, which apps add and the user may have made.
+pub const SOUND: &str = "Sound";
+
 /// Relative to the home folder.
 pub const HOME: &[Place] = &[
     p("Library/Application Support", 2, "App data"),
@@ -52,6 +55,7 @@ pub const HOME: &[Place] = &[
     p("Library/Input Methods", 1, "Input method"),
     p("Library/Keyboard Layouts", 1, "Keyboard layout"),
     p("Library/Fonts", 1, "Font"),
+    p("Library/Sounds", 1, SOUND),
     p("Library/ColorPickers", 1, "Color picker"),
     p("Library/Widgets", 1, "Widget"),
     p("Library/Dictionaries", 1, "Dictionary"),

@@ -55,9 +55,13 @@ pub struct Items {
     /// Apps that did not quit, or that the user left open. They are not offered again.
     left: RefCell<Vec<PathBuf>>,
     fresh: Cell<bool>,
+    /// Counts the scans. What an earlier one found is not shown any more.
+    turn: Cell<u64>,
     me: RefCell<std::rc::Weak<Self>>,
     /// Adds to the context menu.
     pub extra: Slot<RowMenu>,
+    /// Lists what is left after a removal, where a whole scan would take long.
+    rest: RefCell<Option<Scan>>,
     /// Shown instead of scanning when there is no `scan` yet.
     pub start: Slot<dyn Fn()>,
 }
@@ -153,8 +157,10 @@ impl Items {
             apps,
             left: RefCell::default(),
             fresh: Cell::new(false),
+            turn: Cell::new(0),
             me: RefCell::default(),
             extra: RefCell::default(),
+            rest: RefCell::default(),
             start: RefCell::default(),
         });
         *slot.borrow_mut() = Rc::downgrade(&p);
@@ -181,10 +187,14 @@ impl Items {
 
     /// Looks again, throwing away the current list.
     pub fn rescan(&self) {
+        // Not in one line: the first scan of a page sets `scan`, which may not be borrowed then.
+        let scan = self.scan.borrow().clone();
+        self.look(scan);
+    }
+
+    fn look(&self, scan: Option<Scan>) {
         self.screen.cancel();
-        let (Some(me), scan) = (self.rc(), self.scan.borrow().clone()) else {
-            return;
-        };
+        let Some(me) = self.rc() else { return };
         let Some(scan) = scan else {
             if let Some(f) = self.start.borrow().clone() {
                 f();
@@ -195,7 +205,26 @@ impl Items {
         let ctl = Ctl::default();
         self.screen.work(self.spec.busy, &ctl);
         let (e, c) = (env(), ctl.clone());
-        spawn(move || scan(&e, &c), move |g| me.found(g, ctl.stopped()));
+        let turn = self.turn.get() + 1;
+        self.turn.set(turn);
+        spawn(
+            move || scan(&e, &c),
+            move |g| {
+                if me.turn.get() == turn {
+                    me.found(g, ctl.stopped());
+                }
+            },
+        );
+    }
+
+    /// Ends a scan that nobody waits for any more. It starts again when the page is shown.
+    fn leave(&self) {
+        if self.screen.is_busy() && !self.screen.is_changing() {
+            self.screen.cancel();
+            self.turn.set(self.turn.get() + 1);
+            self.fresh.set(false);
+            self.screen.ready();
+        }
     }
 
     fn found(&self, g: Vec<Group>, stopped: bool) {
@@ -456,7 +485,11 @@ impl Items {
             vet: self.spec.vet.clone(),
             keep_groups: self.spec.keep.as_ref().map_or_else(Vec::new, |k| k()),
         };
-        flow::remove(&self.screen, job, mode, Rc::new(move || me.rescan()));
+        let after = move || {
+            let rest = me.rest.borrow().clone();
+            me.look(rest.or_else(|| me.scan.borrow().clone()));
+        };
+        flow::remove(&self.screen, job, mode, Rc::new(after));
     }
 }
 
@@ -468,6 +501,12 @@ impl Page for Items {
         if !self.fresh.get() && !self.screen.is_busy() {
             self.rescan();
         }
+    }
+    fn hidden(&self) {
+        self.leave();
+    }
+    fn close(&self) {
+        self.leave();
     }
     fn refresh(&self) {
         if !self.screen.is_busy() {
@@ -772,6 +811,7 @@ pub fn large() -> Rc<Items> {
 pub fn duplicates() -> Rc<Items> {
     use crate::disk::{self, Dupes};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
     let found: Arc<Mutex<Vec<Dupes>>> = Arc::default();
     let run: Rc<Slot<dyn Fn()>> = Rc::default();
     let r = run.clone();
@@ -806,12 +846,14 @@ pub fn duplicates() -> Rc<Items> {
     );
     let (w, fnd) = (Rc::downgrade(&p), found.clone());
     let (path, text) = (folder.path.clone(), folder.text.clone());
+    let latest = Arc::new(AtomicU64::new(0));
     let go: Rc<dyn Fn()> = Rc::new(move || {
         let (Some(p), Some(d)) = (w.upgrade(), path.borrow().clone()) else {
             return;
         };
-        let fnd = fnd.clone();
+        let (fnd, latest) = (fnd.clone(), latest.clone());
         *p.scan.borrow_mut() = Some(Arc::new(move |e, c| {
+            let turn = latest.fetch_add(1, SeqCst) + 1;
             let (mut v, unread) =
                 disk::duplicates_checked(e, std::slice::from_ref(&d), 1_000_000, c);
             v.truncate(2000);
@@ -819,7 +861,11 @@ pub fn duplicates() -> Rc<Items> {
             if !unread.is_empty() {
                 g.extend(listed(e, "Places not compared", vec![], &unread));
             }
-            if let Ok(mut f) = fnd.lock() {
+            // What a removal is checked against has to be what the page shows, not what an
+            // earlier scan found that ended late.
+            if let Ok(mut f) = fnd.lock()
+                && latest.load(SeqCst) == turn
+            {
                 *f = v;
             }
             g
@@ -827,6 +873,14 @@ pub fn duplicates() -> Rc<Items> {
         p.rescan();
     });
     *run.borrow_mut() = Some(go.clone());
+    // The other files need not be read again. The sets stay whole, as an undo brings files back.
+    let fnd = found.clone();
+    *p.rest.borrow_mut() = Some(Arc::new(move |e, _| {
+        let all = fnd.lock().map(|d| d.clone()).unwrap_or_default();
+        (all.iter().filter_map(Dupes::remaining))
+            .map(|d| copies(e, &d))
+            .collect()
+    }));
     let w = Rc::downgrade(&p);
     *p.start.borrow_mut() = Some(Rc::new(move || {
         let Some(p) = w.upgrade() else { return };

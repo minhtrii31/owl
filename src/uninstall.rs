@@ -1088,20 +1088,27 @@ pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Out
     }
     tidy(&fresh_env, &guard, &gone, &others);
     drop(op_lock);
-    regs::forget_emptied(env, &gone);
+    let listed = regs::forget_emptied(env, &gone);
     out.report.failed.extend(paused.resume(env));
     // Only now, when no app that leaves can count as one that still needs something.
-    check_residue(env, plans, &changed, &mut out, ctl);
+    check_residue(env, plans, &changed, &listed, &mut out, ctl);
     out
 }
 
 /// Searches once more for what is left of each app, and says every place only once.
-fn check_residue(env: &Env, plans: &[Plan], changed: &[&Plan], out: &mut Outcome, ctl: &Ctl) {
+fn check_residue(
+    env: &Env,
+    plans: &[Plan],
+    changed: &[&Plan],
+    listed: &regs::Bundles,
+    out: &mut Outcome,
+    ctl: &Ctl,
+) {
     let reviewed: Vec<&Plan> = plans.iter().collect();
     for p in changed {
         let app = &p.identity.app;
         ctl.say(format!("Checking what is left of {}", app.name));
-        let mut left = verify(env, p, &reviewed, &out.report);
+        let mut left = verify_with(env, p, &reviewed, &out.report, listed);
         // What two apps used is said once.
         let said = |l: &Left| {
             l.what.contains('/')
@@ -1270,6 +1277,17 @@ fn unplanned(dir: &Path, planned: &[&Item]) -> Vec<PathBuf> {
 /// Searches again from scratch, with the identity taken before the removal. `all` are the plans
 /// that were carried out together, this one among them.
 pub fn verify(env: &Env, p: &Plan, all: &[&Plan], rep: &Report) -> Residue {
+    verify_with(env, p, all, rep, &regs::Bundles::default())
+}
+
+/// The same with a list of bundles that was read after the removal.
+fn verify_with(
+    env: &Env,
+    p: &Plan,
+    all: &[&Plan],
+    rep: &Report,
+    listed: &regs::Bundles,
+) -> Residue {
     let id = &p.identity;
     let ctl = Ctl::default();
     let others = identity::others(env, std::slice::from_ref(&id.app.path));
@@ -1368,7 +1386,7 @@ pub fn verify(env: &Env, p: &Plan, all: &[&Plan], rep: &Report) -> Residue {
         }
         let app_stays = fsutil::exists(&id.app.path);
         for g in &p.regs {
-            if regs::present_for(env, &g.step, Some(p.identity.main_id())) {
+            if regs::present_for(env, &g.step, Some(p.identity.main_id()), listed) {
                 let kept = rep.kept.iter().find(|k| k.what == g.title);
                 let f = rep.failed.iter().find(|f| f.what == g.step.describe(env));
                 if g.selected && g.blocked.is_none() && !lines_there(p, &g.step) {
@@ -1449,7 +1467,7 @@ pub fn verify(env: &Env, p: &Plan, all: &[&Plan], rep: &Report) -> Residue {
                 .map(|i| i.path.clone())
                 .collect();
             places.push(id.app.path.clone());
-            for p_ls in regs::registered_in_emptied(&places) {
+            for p_ls in listed.in_emptied(&places) {
                 let what = format!("Launch Services record for {}", env.pretty(&p_ls));
                 if !r.left.iter().any(|l| l.what == what) {
                     r.left.push(Left {

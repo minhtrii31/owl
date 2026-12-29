@@ -2806,6 +2806,70 @@ fn a_program_the_bundle_id_names_counts_as_a_name_too() {
 }
 
 #[test]
+fn files_named_after_a_program_and_sounds_are_shown_but_never_selected() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Nova");
+    let folder = f.h(".nova/history");
+    let folder = folder.parent().unwrap();
+    let sound = f.h("Library/Sounds/nova-alert.wav");
+    let named = f.h("Library/Sounds/Foo.aiff");
+    let by_id = f.h("Library/Sounds/com.acme.Nova.done.wav");
+    let stays = [
+        f.h("Library/Sounds/Novation.wav"),
+        f.h("Library/Sounds/My song.wav"),
+        f.h(".novarc.d/x"),
+        f.h("code/site/.nova/x"),
+        f.s("opt/homebrew/.nova/x"),
+        f.s("opt/.nova/x"),
+    ];
+    // Without a program of that name, the bundle id alone says too little.
+    assert!(find_item(&plan(&f, &app), folder).is_none());
+    fs::write(app.join("Contents/MacOS/nova"), "").unwrap();
+    f.file(
+        app.join("Contents/Helpers/Nova.app/Contents/Info.plist"),
+        &super::fx::info("nova", "com.acme.Nova.cli"),
+    );
+    let mut p = plan(&f, &app);
+    for all in [false, true] {
+        if all {
+            p.items.iter_mut().for_each(|i| i.select_with_all(true));
+        }
+        for x in [folder, &sound, &named, &by_id] {
+            let i = find_item(&p, x).unwrap_or_else(|| panic!("{} is not listed", x.display()));
+            assert!(i.by_hand && !i.selected && i.blocked.is_none(), "{i:?}");
+        }
+    }
+    for x in &stays {
+        assert!(
+            !p.items.iter().any(|i| x.starts_with(&i.path)),
+            "{} is not the app's",
+            x.display()
+        );
+    }
+    // Sounds nobody claims are the user's own, not left over.
+    let left = find::leftovers(&f.env, &ctl());
+    assert!(
+        !left
+            .items
+            .iter()
+            .any(|i| i.path.starts_with(f.env.h("Library/Sounds")))
+    );
+
+    // Chosen by hand it goes, and what was only shown stays.
+    let i = p.items.iter_mut().find(|i| i.path == sound).unwrap();
+    i.selected = true;
+    let o = uninstall::run(&f.env, &[p], Mode::Recoverable, false, &ctl());
+    assert!(o.report.failed.is_empty(), "{:?}", o.report.failed);
+    assert!(!app.exists() && !sound.exists() && folder.exists() && named.exists());
+
+    // Another app with that name may be the one that made it.
+    let app = f.app("Foo", "com.acme.Nova");
+    fs::write(app.join("Contents/MacOS/nova"), "").unwrap();
+    f.app("Nova", "com.other.Nova");
+    assert!(find_item(&plan(&f, &app), folder).is_none());
+}
+
+#[test]
 fn a_line_that_is_left_is_told_from_one_with_the_same_words_that_went() {
     let text = "true &&\n. ~/.foo/env\nA=1\n. ~/.foo/env\n. ~/.foo/env; . ~/.barista/env\n";
     let f = Fx::new();
