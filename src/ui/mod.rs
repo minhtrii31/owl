@@ -45,6 +45,8 @@ pub trait Page {
     fn shown(&self) {}
     fn hidden(&self) {}
     fn refresh(&self) {}
+    /// The user came back to Owl from another app.
+    fn returned(&self) {}
     /// Whether looking again means anything. Live pages are always up to date.
     fn refreshes(&self) -> bool {
         true
@@ -601,6 +603,15 @@ define_class!(
                 a.show();
             }
             false
+        }
+
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn returned(&self, _n: &NSNotification) {
+            if let Some(a) = app()
+                && let Some(m) = &*a.main.borrow()
+            {
+                m.returned();
+            }
         }
 
         #[unsafe(method(application:openURLs:))]

@@ -1,33 +1,41 @@
-//! Optimize: what slows this Mac down, why Owl thinks so, and what helps.
+//! Optimize: how this Mac is, what is running, and settings that may suit its user better.
+//! What is wrong is named together with what helps; everything else is a suggestion.
 use super::cards;
 use super::flow;
 use super::kit::*;
 use super::screen::{self, Note, Screen};
 use super::{Page, app, env};
-use crate::fsutil::{self, Ctl};
-use crate::health::{self, Facts, Finding, Fix, Go, Level, Outcome, Verdict};
+use crate::fsutil::{self, Ctl, count, human};
+use crate::health::{self, Facts, Finding, Go, Level, Outcome, Row, Section, Setting, State, Tile};
 use crate::i18n::tr;
+use crate::monitor;
+use crate::startup::Entry;
+use crate::sys::apps;
 use objc2::rc::Retained;
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::rc::{Rc, Weak};
 
 /// Readings older than this say little about now.
 const FRESH: i64 = 600;
-/// More choices than these are easier to go through on the page they come from.
-const MOST: usize = 8;
-const TEXT: f64 = 480.0;
+const MARGIN: f64 = 20.0;
+/// What every row shares, so that all rows line up.
+const ICON: f64 = 28.0;
+const GAP: f64 = 12.0;
 
 pub struct Health {
     screen: Rc<Screen>,
     col: Retained<NSStackView>,
-    text: Retained<NSTextField>,
-    again: Retained<NSButton>,
-    fix: Retained<NSButton>,
-    facts: RefCell<Option<Facts>>,
-    /// What can be ticked, and whether it is.
-    choices: RefCell<Vec<(Fix, bool)>>,
+    /// Whether the user has a result on the page.
+    shown: Cell<bool>,
+    /// The readings of the settings, by key, to be written anew when the user comes back.
+    now: RefCell<Vec<(&'static str, Retained<NSStackView>)>>,
+    /// The parts the user opened.
+    open: RefCell<BTreeSet<&'static str>>,
+    /// The user went to System Settings.
+    away: Cell<bool>,
     at: Cell<i64>,
     me: RefCell<Weak<Self>>,
 }
@@ -35,34 +43,31 @@ pub struct Health {
 impl Health {
     pub fn new() -> Rc<Self> {
         Rc::new_cyclic(|me: &Weak<Self>| {
-            let act = |f: fn(&Self)| {
-                let me = me.clone();
-                move || {
-                    if let Some(p) = me.upgrade() {
-                        f(&p);
-                    }
-                }
-            };
-            let col = column(&[], 16.0);
+            let col = column(&[], 10.0);
             col.setEdgeInsets(NSEdgeInsets {
                 top: 18.0,
-                left: 20.0,
-                bottom: 20.0,
-                right: 20.0,
+                left: MARGIN,
+                bottom: MARGIN,
+                right: MARGIN,
             });
-            let text = label("", Style::Body);
-            let again = button("Check Again", act(|p| p.check()));
-            let fix = button("Optimize", act(|p| p.optimize()));
-            prime(&fix);
-            let bar = screen::bar(&text, &[&again, &fix]);
+            let text = label(
+                "Measured for 10 seconds. Nothing leaves this Mac.",
+                Style::Body,
+            );
+            let m = me.clone();
+            let again = button("Check Again", move || {
+                if let Some(p) = m.upgrade() {
+                    p.check();
+                }
+            });
+            let bar = screen::bar(&text, &[&again]);
             Self {
                 screen: Screen::new(None, &scrolling(&col), Some(&bar)),
                 col,
-                text,
-                again,
-                fix,
-                facts: RefCell::default(),
-                choices: RefCell::default(),
+                shown: Cell::new(false),
+                now: RefCell::default(),
+                open: RefCell::default(),
+                away: Cell::new(false),
                 at: Cell::new(0),
                 me: RefCell::new(me.clone()),
             }
@@ -81,33 +86,26 @@ impl Health {
         let e = env();
         spawn_named(
             "optimize",
-            move || health::gather(&e, &ctl),
+            move || measure(&e, &ctl),
             move |f| me.show(f, None),
         );
     }
 
-    fn optimize(&self) {
+    /// Removes startup items whose program is gone.
+    fn remove(&self, items: Vec<Entry>) {
         let Some(me) = self.me.borrow().upgrade() else {
             return;
         };
-        let fixes: Vec<Fix> = self
-            .choices
-            .borrow()
-            .iter()
-            .filter(|c| c.1)
-            .map(|c| c.0.clone())
-            .collect();
-        if fixes.is_empty() || self.screen.is_busy() {
+        if self.screen.is_busy() {
             return;
         }
         let ctl = Ctl::default();
-        self.screen.change("Optimizing", Some(&ctl));
+        self.screen.change("Removing", Some(&ctl));
         let e = env();
         flow::change(
             move || {
-                let o = health::apply(&e, &fixes, &ctl);
-                // Measured again, so that the page says what it brought and not what it should.
-                (o, health::gather(&e, &ctl))
+                let o = health::apply(&e, &items, &ctl);
+                (o, measure(&e, &ctl))
             },
             move |(o, f)| {
                 flow::changed();
@@ -119,13 +117,9 @@ impl Health {
     fn show(&self, f: Option<Facts>, o: Option<&Outcome>) {
         let Some(f) = f else {
             let me = self.me.borrow().clone();
-            let title = match o {
-                Some(o) if o.done > 0 => "Stopped before everything was done",
-                _ => "The check was stopped",
-            };
             self.screen.note(Note {
                 symbol: "bolt.heart",
-                title,
+                title: "The check was stopped",
                 text: "Checking takes about ten seconds and changes nothing.",
                 buttons: vec![main_button("Check", move || {
                     if let Some(p) = me.upgrade() {
@@ -137,212 +131,292 @@ impl Health {
             return;
         };
         let v = health::judge(&f);
+        self.now.borrow_mut().clear();
         for s in self.col.arrangedSubviews().iter() {
             s.removeFromSuperview();
         }
-        self.choices.borrow_mut().clear();
         if let Some(o) = o {
-            let before = self.facts.borrow();
-            let gain = before
-                .as_ref()
-                .map(|b| health::compare(b, &f))
-                .unwrap_or_default();
-            self.add(&self.result(o, &gain));
+            self.add(&cards::grouped(&[self.result(o)]), 18.0);
         }
         self.head(&v);
+        self.add(&tiles(&v.tiles), 22.0);
         if !v.findings.is_empty() {
             let rows: Vec<_> = v.findings.iter().map(|f| self.finding(f)).collect();
-            self.add(&cards::grouped(&rows));
+            self.add(&cards::grouped(&rows), 22.0);
         }
-        if !v.fine.is_empty() {
-            self.caption("In good order");
-            let rows: Vec<_> = v
-                .fine
-                .iter()
-                .map(|f| {
-                    let icon = image_view(symbol_sized("checkmark.circle", 15.0).as_deref());
-                    icon.setContentTintColor(Some(&NSColor::systemGreenColor()));
-                    width(&icon, 24.0);
-                    let name = label(f.title, Style::Body);
-                    width(&name, 110.0);
-                    row(
-                        &[
-                            &icon,
-                            &name,
-                            &para(&f.reading, Style::Small, TEXT),
-                            &spacer(),
-                        ],
-                        8.0,
-                    )
-                })
-                .collect();
-            self.add(&cards::grouped(&rows));
+
+        let (rows, more) = health::running(&f);
+        if !rows.is_empty() {
+            let sum = health::summary(&rows, more);
+            let mut rows: Vec<_> = rows.into_iter().map(running).collect();
+            if more > 0 {
+                rows.push(line_up(
+                    None,
+                    &format!("{} running", count(more, "more app")),
+                    "They use little, and are all in Processes.",
+                    Some(&[]),
+                    &[&self.go(&Go::Page("Show Processes", "processes"), "processes")],
+                ));
+            }
+            self.fold("square.stack.3d.up", "Running now", &sum, &rows);
         }
-        if !v.unchecked.is_empty() {
-            self.caption("Not checked");
-            for u in &v.unchecked {
-                let t = para(&fsutil::sentence(u), Style::Small, TEXT + 120.0);
-                self.col.addArrangedSubview(&t);
+
+        let laptop = f.battery.is_some();
+        for (part, symbol, title) in [
+            (
+                Section::Battery,
+                if laptop {
+                    "battery.100percent"
+                } else {
+                    "powerplug"
+                },
+                if laptop { "Battery" } else { "Energy" },
+            ),
+            (Section::Display, "display", "Display"),
+        ] {
+            let all: Vec<_> = f.settings.iter().filter(|x| x.section == part).collect();
+            if !all.is_empty() {
+                let names: Vec<_> = all.iter().map(|s| s.title).collect();
+                let rows: Vec<_> = all.iter().map(|x| self.setting(x)).collect();
+                self.fold(symbol, title, &names.join("  ·  "), &rows);
             }
         }
-        let t = para(
-            "Owl does not empty memory or clear caches as a routine: macOS and your apps would only fill them again, and be slower meanwhile.",
-            Style::Small,
-            TEXT + 120.0,
+
+        let room = f
+            .disk
+            .as_ref()
+            .map(|d| format!("{} available", human(d.available)));
+        let starts = count(health::starting(&f), "program");
+        let mut sum: Vec<String> = room.iter().cloned().collect();
+        sum.push(format!("Starting by themselves: {starts}"));
+        let page = |name, page| self.go(&Go::Page(name, page), page);
+        self.fold(
+            "internaldrive",
+            "Disk and startup",
+            &sum.join("  ·  "),
+            &[
+                line_up(
+                    Some(&mark("chart.pie", 18.0)),
+                    "What takes up space",
+                    "See which folders and files are the largest.",
+                    Some(&room.into_iter().collect::<Vec<_>>()),
+                    &[&page("Show Disk", "disk")],
+                ),
+                line_up(
+                    Some(&mark("sparkles", 18.0)),
+                    "Caches, logs and other files that can go",
+                    "Clearing them makes room, but does not make the Mac faster. Nothing goes before you choose it.",
+                    Some(&[]),
+                    &[&page("Show Clean", "clean")],
+                ),
+                line_up(
+                    Some(&mark("power", 18.0)),
+                    "What starts by itself",
+                    "You can turn off what does not have to run all the time.",
+                    Some(&[starts]),
+                    &[&page("Show Startup", "startup")],
+                ),
+            ],
         );
-        self.col.addArrangedSubview(&t);
+
+        if !v.unchecked.is_empty() {
+            let all: Vec<_> = v.unchecked.iter().map(|u| fsutil::sentence(u)).collect();
+            let icon = image_view(symbol_sized("questionmark.circle", 18.0).as_deref());
+            icon.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+            let r = line_up(Some(&icon), "Not checked", &all.join("\n"), None, &[]);
+            self.add(&cards::boxed(&r), 10.0);
+        }
         self.at.set(f.at);
-        *self.facts.borrow_mut() = Some(f);
-        set(
-            &self.text,
-            "Measured for 10 seconds. Nothing leaves this Mac.",
-        );
-        self.enable();
+        self.shown.set(true);
         self.screen.ready();
         announce(&v.title());
     }
 
-    fn add(&self, v: &NSView) {
+    /// Adds something as wide as the page, with room below it.
+    fn add(&self, v: &NSView, below: f64) {
         self.col.addArrangedSubview(v);
-        stretch(v, &self.col, 20.0);
+        stretch(v, &self.col, MARGIN);
+        self.col.setCustomSpacing_afterView(below, v);
     }
 
-    fn caption(&self, s: &str) {
-        self.col.addArrangedSubview(&label(s, Style::Head));
+    /// One line about a part of the page. The rest of it opens below when the line is pressed, and
+    /// is as the user left it after another check.
+    fn fold(&self, symbol: &str, title: &'static str, about: &str, rows: &[Retained<NSStackView>]) {
+        let arrow = image_view(None);
+        arrow.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+        width(&arrow, 16.0);
+        let head = line_up(Some(&mark(symbol, 18.0)), title, about, None, &[]);
+        head.addArrangedSubview(&arrow);
+        let rest = column(&[], 12.0);
+        for v in [&*line() as &NSView, &cards::lined(rows)] {
+            rest.addArrangedSubview(v);
+            stretch(v, &rest, 0.0);
+        }
+        let all = column(&[&head, &rest], 12.0);
+        stretch(&head, &all, 0.0);
+        stretch(&rest, &all, 0.0);
+        let set = {
+            let rest = rest.clone();
+            move |b: &NSButton, open: bool| {
+                rest.setHidden(!open);
+                let name = if open { "chevron.up" } else { "chevron.down" };
+                arrow.setImage(symbol_sized(name, 12.0).as_deref());
+                b.setAccessibilityExpanded(open);
+                hint(b, if open { "Show less" } else { "Show more" });
+            }
+        };
+        // All of the line can be pressed, not only the arrow.
+        let own: Rc<RefCell<Option<objc2::rc::Weak<NSButton>>>> = Rc::default();
+        let (me, this, change) = (self.me.borrow().clone(), own.clone(), set.clone());
+        let b = button("", move || {
+            let (Some(p), Some(b)) = (
+                me.upgrade(),
+                this.borrow().as_ref().and_then(objc2::rc::Weak::load),
+            ) else {
+                return;
+            };
+            let open = {
+                let mut all = p.open.borrow_mut();
+                let open = !all.remove(title);
+                if open {
+                    all.insert(title);
+                }
+                open
+            };
+            change(&b, open);
+        });
+        *own.borrow_mut() = Some(objc2::rc::Weak::from_retained(&b));
+        b.setTransparent(true);
+        b.setAccessibilityLabel(Some(&ns(&format!("{}, {}", tr(title), tr(about)))));
+        b.setAccessibilityIdentifier(Some(&ns(&format!("fold {title}"))));
+        fill(&b, &head, [0.0; 4]);
+        set(&b, self.open.borrow().contains(title));
+        self.add(&cards::boxed(&all), 10.0);
     }
 
-    fn head(&self, v: &Verdict) {
+    fn head(&self, v: &health::Verdict) {
         let bad = v.findings.iter().any(|f| f.level == Level::Act);
-        let icon = if v.open() > 0 && !bad {
-            mark("lightbulb", 30.0)
+        let icon = if !v.findings.is_empty() && !bad {
+            mark("lightbulb", 28.0)
         } else {
             let (name, tint) = flow::sign(!bad);
-            let i = image_view(symbol_sized(name, 30.0).as_deref());
+            let i = image_view(symbol_sized(name, 28.0).as_deref());
             i.setContentTintColor(Some(&tint));
             i
         };
-        let title = label(&v.title(), Style::Title);
-        let sub = para(
-            if v.open() == 0 {
-                "There is nothing to do, and Owl leaves alone what works. If this Mac is slow only now and then, check again at that moment."
-            } else {
-                "What you feel most comes first. Tick what you want done; nothing happens before you click Optimize."
-            },
-            Style::Small,
-            TEXT + 60.0,
+        let sub = if v.findings.is_empty() {
+            "Press a line to see more. Change only what suits you."
+        } else {
+            "What helps stands right below. The rest is only a suggestion."
+        };
+        let words = column(
+            &[&label(&v.title(), Style::Title), &label(sub, Style::Small)],
+            3.0,
         );
-        let words = column(&[&title, &sub], 3.0);
-        self.add(&row(&[&icon, &words, &spacer()], 14.0));
+        self.add(&row(&[&icon, &words, &spacer()], 14.0), 14.0);
     }
 
     fn finding(&self, f: &Finding) -> Retained<NSStackView> {
-        let icon = image_view(symbol_sized(f.symbol, 20.0).as_deref());
+        let icon = image_view(symbol_sized(f.symbol, 18.0).as_deref());
         let tint = match f.level {
             Level::Act => NSColor::systemOrangeColor(),
             Level::Look => NSColor::controlAccentColor(),
-            Level::Wait => NSColor::secondaryLabelColor(),
         };
         icon.setContentTintColor(Some(&tint));
-        width(&icon, 32.0);
-        let proof = para(&f.proof, Style::Small, TEXT);
-        proof.setTextColor(Some(&NSColor::labelColor()));
-        let words = column(
-            &[
-                &para_head(&f.title),
-                &proof,
-                &para(&f.advice, Style::Small, TEXT),
-            ],
-            3.0,
-        );
-        // What is chosen from the start is always shown: nothing is done that cannot be seen.
-        let (shown, more): (Vec<_>, Vec<_>) = f
-            .choices
-            .iter()
-            .enumerate()
-            .partition(|(n, c)| *n < MOST || c.on);
-        for (_, c) in shown {
-            let n = self.choices.borrow().len();
-            self.choices.borrow_mut().push((c.fix.clone(), c.on));
-            let me = self.me.borrow().clone();
-            let tick = checkbox(&c.what, c.on, move |on| {
+        let mut controls = Vec::new();
+        if !f.remove.is_empty() {
+            let (me, items) = (self.me.borrow().clone(), f.remove.clone());
+            let b = button("Remove", move || {
                 if let Some(p) = me.upgrade() {
-                    if let Some(c) = p.choices.borrow_mut().get_mut(n) {
-                        c.1 = on;
-                    }
-                    p.enable();
+                    p.remove(items.clone());
                 }
             });
-            let detail = label(&c.detail, Style::Small);
-            detail.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
-            yields(&detail);
-            words.addArrangedSubview(&row(&[&tick, &detail], 8.0));
+            b.setAccessibilityIdentifier(Some(&ns(&format!("remove {}", f.key))));
+            controls.push(b);
+        } else if let Some(g) = &f.go {
+            controls.push(self.go(g, f.key));
         }
-        if !more.is_empty() {
-            let t = format!(
-                "{} on the page itself",
-                fsutil::count(more.len(), "more item")
-            );
-            words.addArrangedSubview(&label(&t, Style::Small));
+        let controls: Vec<&NSView> = controls.iter().map(|b| &***b as &NSView).collect();
+        let words = format!("{}\n{}", f.proof, f.advice);
+        line_up(Some(&icon), &f.title, &words, None, &controls)
+    }
+
+    fn setting(&self, s: &Setting) -> Retained<NSStackView> {
+        let r = line_up(
+            Some(&mark(
+                match s.key {
+                    "lowpower" => "leaf",
+                    "limit" => "battery.75percent",
+                    "charging" => "bolt",
+                    "wake" => "network",
+                    "display" => "moon",
+                    "saver" => "photo",
+                    "brightness" => "sun.max",
+                    _ => "sun.min",
+                },
+                18.0,
+            )),
+            s.title,
+            s.about,
+            Some(&s.now),
+            &[&self.go(&Go::Settings("Open Settings", s.url), s.key)],
+        );
+        if let Some(c) = r
+            .arrangedSubviews()
+            .iter()
+            .nth(2)
+            .and_then(|v| v.downcast::<NSStackView>().ok())
+        {
+            self.now.borrow_mut().push((s.key, c));
         }
-        let all = row(&[&icon, &words, &spacer()], 12.0);
-        all.setAlignment(NSLayoutAttribute::Top);
-        if let Some(g) = f.go.clone() {
-            let me = self.me.borrow().clone();
-            // The user goes there to change something, so what is shown here is over.
-            let old = move || {
+        r
+    }
+
+    fn go(&self, g: &Go, id: &str) -> Retained<NSButton> {
+        let me = self.me.borrow().clone();
+        let b = match *g {
+            Go::Page(name, page) => button(name, move || {
+                // The user goes there to change something, so what is shown here is over.
                 if let Some(p) = me.upgrade() {
                     p.at.set(0);
                 }
-            };
-            let b = match g {
-                Go::Page(name, page) => button(name, move || {
-                    old();
-                    if let Some(a) = app() {
-                        a.go(page);
+                if let Some(a) = app() {
+                    a.go(page);
+                }
+            }),
+            Go::Settings(name, url) => {
+                let me = self.me.borrow().clone();
+                button(name, move || {
+                    if let Some(p) = me.upgrade() {
+                        p.away.set(true);
                     }
-                }),
-                Go::Settings(name, url) => button(name, move || {
-                    old();
                     open_url(url);
-                }),
-                Go::Usage(name, key) => button(name, move || super::mac::show_usage(&key)),
-            };
-            b.setAccessibilityIdentifier(Some(&ns(&format!("go {}", f.key))));
-            all.addArrangedSubview(&b);
-        }
-        all
+                })
+            }
+        };
+        small(&b, 114.0);
+        b.setAccessibilityIdentifier(Some(&ns(&format!("go {id}"))));
+        b
     }
 
-    /// What was done and what it brought.
-    fn result(&self, o: &Outcome, gain: &[String]) -> Retained<cards::Plate> {
+    /// What was removed, with the way back.
+    fn result(&self, o: &Outcome) -> Retained<NSStackView> {
         let (name, tint) = flow::sign(o.failed.is_empty());
-        let icon = image_view(symbol_sized(name, 20.0).as_deref());
+        let icon = image_view(symbol_sized(name, 18.0).as_deref());
         icon.setContentTintColor(Some(&tint));
-        width(&icon, 32.0);
         let title = if o.done == 0 {
             "Nothing was changed".to_owned()
         } else {
-            format!("{} done", fsutil::count(o.done, "change"))
+            format!("{} removed", count(o.done, "startup item"))
         };
-        let words = column(&[&para_head(&title)], 3.0);
-        if o.done > 0 {
-            for g in gain {
-                words.addArrangedSubview(&para(g, Style::Small, TEXT));
-            }
-        }
-        for x in &o.failed {
-            let t = para("", Style::Small, TEXT);
-            set_name(
-                &t,
-                &format!("{}: {}", x.what, tr(&fsutil::sentence(&x.why))),
-            );
-            words.addArrangedSubview(&t);
-        }
-        let all = row(&[&icon, &words, &spacer()], 12.0);
-        all.setAlignment(NSLayoutAttribute::Top);
-        if !o.ids.is_empty() {
+        let words: Vec<String> = o
+            .failed
+            .iter()
+            .map(|x| format!("{}: {}", x.what, tr(&fsutil::sentence(&x.why))))
+            .collect();
+        let undo = (!o.ids.is_empty()).then(|| {
             let (me, ids) = (self.me.borrow().clone(), o.ids.clone());
-            all.addArrangedSubview(&button("Undo", move || {
+            button("Undo", move || {
                 if let Some(p) = me.upgrade() {
                     let me = p.me.borrow().clone();
                     flow::undo(
@@ -356,37 +430,295 @@ impl Health {
                         }),
                     );
                 }
-            }));
-        }
-        cards::grouped(&[all])
-    }
-
-    fn enable(&self) {
-        let c = self.choices.borrow();
-        let on: Vec<&Fix> = c.iter().filter(|c| c.1).map(|c| &c.0).collect();
-        // An app that is ticked in two places is quit once.
-        let n = (0..on.len())
-            .filter(|n| !on[..*n].iter().any(|o| o.same(on[*n])))
-            .count();
-        self.fix.setHidden(c.is_empty());
-        self.fix.setEnabled(n > 0);
-        retitle(
-            &self.fix,
-            &if n == 0 {
-                "Optimize".to_owned()
-            } else {
-                format!("Optimize {}", fsutil::count(n, "Item"))
-            },
-        );
-        self.again.setHidden(false);
+            })
+        });
+        let undo: Vec<&NSView> = undo.iter().map(|b| &***b as &NSView).collect();
+        line_up(Some(&icon), &title, &words.join("\n"), None, &undo)
     }
 }
 
-/// A heading that wraps, since names of apps can be long.
-fn para_head(s: &str) -> Retained<NSTextField> {
-    let t = para(s, Style::Head, TEXT);
-    t.setTextColor(Some(&NSColor::labelColor()));
-    t
+fn measure(e: &crate::env::Env, ctl: &Ctl) -> Option<Facts> {
+    // Made-up readings, for looking at the page without this Mac's own.
+    #[cfg(debug_assertions)]
+    if !e.live {
+        match std::env::var("OWL_SAMPLE").as_deref() {
+            Ok("well") => return Some(health::sample::well()),
+            Ok("ill") => return Some(health::sample::ill()),
+            _ => {}
+        }
+    }
+    health::gather(e, ctl)
+}
+
+/// Writes the readings of a row, one below the other.
+fn tell_now(col: &NSStackView, values: &[String]) {
+    for v in col.arrangedSubviews().iter() {
+        v.removeFromSuperview();
+    }
+    for v in values {
+        let t = label(v, Style::Small);
+        t.setAlignment(NSTextAlignment::Right);
+        col.addArrangedSubview(&t);
+    }
+}
+
+/// One row: icon, name with lines about it, reading, and controls, each in its own column.
+/// A list that has no readings at all leaves their column out.
+fn line_up(
+    icon: Option<&NSImageView>,
+    name: &str,
+    about: &str,
+    values: Option<&[String]>,
+    controls: &[&NSView],
+) -> Retained<NSStackView> {
+    let blank;
+    let icon: &NSView = match icon {
+        Some(i) => i,
+        None => {
+            blank = NSView::new(mtm());
+            &blank
+        }
+    };
+    width(icon, ICON);
+    let words = column(&[], 2.0);
+    words.setHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
+    let lines = about.split('\n').map(|s| (s, Style::Small));
+    for (s, style) in std::iter::once((name, Style::Head)).chain(lines) {
+        if s.is_empty() {
+            continue;
+        }
+        let t = para(s, style, 0.0);
+        if style == Style::Head {
+            t.setTextColor(Some(&NSColor::labelColor()));
+        } else {
+            t.setAccessibilityIdentifier(Some(&ns("about")));
+        }
+        t.setContentCompressionResistancePriority_forOrientation(
+            1.0,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
+        t.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
+        words.addArrangedSubview(&t);
+        stretch(&t, &words, 0.0);
+    }
+    let buttons = row(&[], 8.0);
+    for c in controls {
+        buttons.addArrangedSubview(c);
+    }
+    buttons
+        .setContentHuggingPriority_forOrientation(900.0, NSLayoutConstraintOrientation::Horizontal);
+    let all = row(&[icon, &words], GAP);
+    all.setDistribution(NSStackViewDistribution::Fill);
+    if let Some(values) = values {
+        let now = column(&[], 1.0);
+        now.setAlignment(NSLayoutAttribute::Trailing);
+        tell_now(&now, values);
+        now.setHuggingPriority_forOrientation(999.0, NSLayoutConstraintOrientation::Horizontal);
+        all.addArrangedSubview(&now);
+    }
+    // Without controls the readings move up to the edge.
+    if !controls.is_empty() {
+        all.addArrangedSubview(&buttons);
+    }
+    all
+}
+
+/// A button in a list: compact, and as wide as the others of its kind.
+fn small(b: &NSButton, least: f64) {
+    b.setControlSize(NSControlSize::Small);
+    activate(&[b
+        .widthAnchor()
+        .constraintGreaterThanOrEqualToConstant(least)]);
+}
+
+/// The state of the Mac, one box for each part.
+fn tiles(v: &[Tile]) -> Retained<NSStackView> {
+    let all = row(&[], 10.0);
+    all.setDistribution(NSStackViewDistribution::FillEqually);
+    all.setAlignment(NSLayoutAttribute::Top);
+    for t in v {
+        let icon = image_view(symbol_sized(t.symbol, 12.0).as_deref());
+        icon.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+        let word = label(t.word, Style::Title);
+        let tint = match t.state {
+            State::Normal => NSColor::labelColor(),
+            State::Trouble => NSColor::systemOrangeColor(),
+            State::Unknown => NSColor::secondaryLabelColor(),
+        };
+        word.setTextColor(Some(&tint));
+        let reading = para(&t.reading, Style::Small, 0.0);
+        let words = column(
+            &[
+                &row(&[&icon, &label(t.title, Style::Small)], 5.0),
+                &word,
+                &reading,
+            ],
+            3.0,
+        );
+        for l in [&word, &reading] {
+            l.setContentCompressionResistancePriority_forOrientation(
+                1.0,
+                NSLayoutConstraintOrientation::Horizontal,
+            );
+            stretch(l, &words, 0.0);
+        }
+        let p = cards::plate(false);
+        fill(&words, &p, [12.0, 14.0, 12.0, 14.0]);
+        all.addArrangedSubview(&p);
+        if let Some(first) = all.arrangedSubviews().firstObject() {
+            activate(&[
+                p.widthAnchor()
+                    .constraintEqualToAnchor(&first.widthAnchor()),
+                p.heightAnchor()
+                    .constraintEqualToAnchor(&first.heightAnchor()),
+            ]);
+        }
+    }
+    all
+}
+
+/// A program that is running. What the user may be waiting for has no button to quit it.
+fn running(r: Row) -> Retained<NSStackView> {
+    let part = |name: &str, p: f64| {
+        if p < 1.0 {
+            format!("{name} under 1%")
+        } else {
+            format!("{name} {p:.0}%")
+        }
+    };
+    let mut now = vec![part("Processor", r.cpu)];
+    now.extend(r.gpu.map(|g| part("Graphics", g)));
+    let icon = match &r.app {
+        Some(a) => image_view(Some(&file_icon(a, ICON))),
+        None => mark(
+            if r.name == "macOS" {
+                "apple.logo"
+            } else {
+                "terminal"
+            },
+            18.0,
+        ),
+    };
+    let group = Rc::new(r.group);
+    let mut controls = Vec::new();
+    // Filled in once the row exists, since its controls write into it.
+    let about: Rc<RefCell<Option<Retained<NSTextField>>>> = Rc::default();
+    let say = |about: &Rc<RefCell<Option<Retained<NSTextField>>>>| {
+        let about = about.clone();
+        move |s: &str| {
+            if let Some(t) = &*about.borrow() {
+                set(t, s);
+            }
+            announce(s);
+        }
+    };
+    if r.hide {
+        let hidden = Rc::new(Cell::new(r.hidden));
+        let (g, say) = (group.clone(), Rc::new(say(&about)));
+        let me: Rc<RefCell<Option<Retained<NSButton>>>> = Rc::default();
+        let own = me.clone();
+        let b = button(if r.hidden { "Show" } else { "Hide" }, move || {
+            if !env().live {
+                return;
+            }
+            let to = !hidden.get();
+            let find = {
+                let g = g.clone();
+                move || {
+                    apps::open()
+                        .into_iter()
+                        .find(|o| o.regular && g.procs.iter().any(|p| p.pid == o.pid))
+                }
+            };
+            if let Some(o) = find() {
+                apps::hide(o.pid, to);
+            }
+            let (hidden, own, say) = (hidden.clone(), own.clone(), say.clone());
+            later(0.5, move || {
+                if find().is_none_or(|o| o.hidden != to) {
+                    say("macOS did not do it. The app may have quit already");
+                    return;
+                }
+                hidden.set(to);
+                if let Some(b) = &*own.borrow() {
+                    retitle(b, if to { "Show" } else { "Hide" });
+                }
+                say(if to {
+                    "Hidden. It goes on running, and you find it in the Dock"
+                } else {
+                    "Its windows are back"
+                });
+            });
+        });
+        hint(&b, "Hides its windows. The app goes on running.");
+        b.setAccessibilityIdentifier(Some(&ns(&format!("hide {}", r.name))));
+        *me.borrow_mut() = Some(b.clone());
+        controls.push(b);
+    }
+    if r.quit {
+        let (g, say) = (group.clone(), Rc::new(say(&about)));
+        let me: Rc<RefCell<Option<Retained<NSButton>>>> = Rc::default();
+        let (own, others) = (me.clone(), controls.clone());
+        let b = button("Quit", move || {
+            let (e, g, say) = (env(), (*g).clone(), say.clone());
+            let all: Vec<_> = own.borrow().iter().cloned().chain(others.clone()).collect();
+            all.iter().for_each(|b| b.setEnabled(false));
+            say("Asked it to quit…");
+            spawn(
+                move || monitor::end(&e, &g, false),
+                move |r| match r {
+                    Ok(()) => {
+                        // The buttons and the readings go, and so does their place.
+                        // SAFETY: the views that hold the button.
+                        let row = all
+                            .first()
+                            .and_then(|b| unsafe { b.superview()?.superview() });
+                        if let Some(r) = row.and_then(|r| r.downcast::<NSStackView>().ok()) {
+                            r.arrangedSubviews()
+                                .iter()
+                                .skip(2)
+                                .for_each(|v| v.setHidden(true));
+                        }
+                        say("It has quit. You can open it again at any time");
+                    }
+                    Err(why) => {
+                        all.iter().for_each(|b| b.setEnabled(true));
+                        say(&why);
+                    }
+                },
+            );
+        });
+        hint(
+            &b,
+            "Asks the app to quit, as from its own menu. It can still ask you to save.",
+        );
+        b.setAccessibilityIdentifier(Some(&ns(&format!("quit {}", r.name))));
+        *me.borrow_mut() = Some(b.clone());
+        controls.push(b);
+    }
+    for b in &controls {
+        small(b, 58.0);
+    }
+    let shown: Vec<&NSView> = controls.iter().map(|b| &***b as &NSView).collect();
+    let all = line_up(Some(&icon), "", &r.note, Some(&now), &shown);
+    // The name of an app is shown as it is, never translated.
+    if let Some(words) = all
+        .arrangedSubviews()
+        .iter()
+        .nth(1)
+        .and_then(|v| v.downcast::<NSStackView>().ok())
+    {
+        let name = label("", Style::Head);
+        set_name(&name, &r.name);
+        yields(&name);
+        words.insertArrangedSubview_atIndex(&name, 0);
+        *about.borrow_mut() = words
+            .arrangedSubviews()
+            .iter()
+            .nth(1)
+            .and_then(|v| v.downcast::<NSTextField>().ok());
+    }
+    all
 }
 
 impl Page for Health {
@@ -395,10 +727,29 @@ impl Page for Health {
     }
     fn shown(&self) {
         // A result stays until the user leaves it; an old one says nothing about now.
-        let old = self.facts.borrow().is_none() || fsutil::now() - self.at.get() > FRESH;
+        let old = !self.shown.get() || fsutil::now() - self.at.get() > FRESH;
         if old && self.screen.is_ready() {
             self.check();
         }
+    }
+    fn returned(&self) {
+        if !self.away.replace(false) {
+            return;
+        }
+        let Some(me) = self.me.borrow().upgrade() else {
+            return;
+        };
+        let e = env();
+        spawn(
+            move || health::read_settings(&e),
+            move |v| {
+                for (key, col) in &*me.now.borrow() {
+                    if let Some(s) = v.iter().find(|s| s.key == *key) {
+                        tell_now(col, &s.now);
+                    }
+                }
+            },
+        );
     }
     fn refresh(&self) {
         self.check();

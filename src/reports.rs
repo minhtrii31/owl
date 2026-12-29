@@ -28,6 +28,9 @@ pub struct Event {
     pub apple: bool,
     /// An app with a window, not a tool or a service.
     pub app: bool,
+    /// It lies in the Applications folder, so there is something to update.
+    #[serde(default)]
+    pub installed: bool,
     pub at: i64,
     /// Reported writes in MB, when present on a disk writes report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,7 +80,10 @@ pub fn recent(env: &Env, days: i64) -> (Vec<Event>, Vec<PathBuf>) {
     }
     files.sort_by(|a, b| b.cmp(a));
     files.truncate(MOST);
-    let v = files.iter().filter_map(|(at, p)| read(p, *at)).collect();
+    let v = files
+        .iter()
+        .filter_map(|(at, p)| read(env, p, *at))
+        .collect();
     (v, closed)
 }
 
@@ -91,19 +97,28 @@ fn head(p: &Path, most: u64) -> Option<String> {
     Some(String::from_utf8_lossy(&b).into_owned())
 }
 
-fn read(p: &Path, at: i64) -> Option<Event> {
-    let event = |kind, name: &str, apple, app, writes_mb| {
+/// The app in the Applications folder that a program is part of, if it is still there.
+fn installed(env: &Env, program: &str) -> bool {
+    program.starts_with("/Applications/")
+        && program
+            .split_once(".app/")
+            .is_some_and(|(a, _)| env.s(format!("{}.app", &a[1..])).is_dir())
+}
+
+fn read(env: &Env, p: &Path, at: i64) -> Option<Event> {
+    let event = |kind, name: &str, apple, app, program: &str, writes_mb| {
         Some(Event {
             kind,
             name: name.to_owned(),
             apple,
             app,
+            installed: installed(env, program),
             at,
             writes_mb,
         })
     };
     match fsutil::ext(p).as_str() {
-        "panic" => event(Kind::Panic, "", true, false, None),
+        "panic" => event(Kind::Panic, "", true, false, "", None),
         "ips" => {
             let t = head(p, HEAD)?;
             let first: serde_json::Value = serde_json::from_str(t.lines().next()?).ok()?;
@@ -119,17 +134,23 @@ fn read(p: &Path, at: i64) -> Option<Event> {
                     } else {
                         s("app_name")
                     };
+                    let program = t
+                        .split_once("\"procPath\"")
+                        .and_then(|(_, t)| t.split('"').nth(1))
+                        .unwrap_or_default()
+                        .replace("\\/", "/");
                     (!name.is_empty()).then(|| {
                         event(
                             Kind::Crash,
                             name,
                             first["is_first_party"] == 1,
                             !s("bundleID").is_empty(),
+                            &program,
                             None,
                         )
                     })?
                 }
-                "210" => event(Kind::Panic, "", true, false, None),
+                "210" => event(Kind::Panic, "", true, false, "", None),
                 "298" => {
                     let t = head(p, LIST)?;
                     let all: serde_json::Value =
@@ -139,7 +160,7 @@ fn read(p: &Path, at: i64) -> Option<Event> {
                         .iter()
                         .filter_map(|p| p["reason"].as_str())
                         .any(|r| SHORTAGE.contains(&r))
-                        .then(|| event(Kind::Memory, "", true, false, None))?
+                        .then(|| event(Kind::Memory, "", true, false, "", None))?
                 }
                 _ => None,
             }
@@ -169,8 +190,17 @@ fn read(p: &Path, at: i64) -> Option<Event> {
                 "No" => false,
                 _ => is_apple(Path::new(s("Path:"))),
             };
-            (!name.is_empty())
-                .then(|| event(kind, name, apple, s("Path:").contains(".app/"), writes_mb))?
+            (!name.is_empty()).then(|| {
+                let program = s("Path:");
+                event(
+                    kind,
+                    name,
+                    apple,
+                    program.contains(".app/"),
+                    program,
+                    writes_mb,
+                )
+            })?
         }
         _ => None,
     }
@@ -212,6 +242,7 @@ pub struct Habit {
     pub name: String,
     pub apple: bool,
     pub app: bool,
+    pub installed: bool,
     pub times: usize,
     /// On how many different days.
     pub days: usize,
@@ -233,6 +264,7 @@ pub fn habits(v: &[Event]) -> Vec<Habit> {
             Some((h, days)) => {
                 h.times += 1;
                 h.last = h.last.max(e.at);
+                h.installed |= e.installed;
                 if let Some(w) = e.writes_mb {
                     h.max_writes_mb = Some(h.max_writes_mb.map_or(w, |c| c.max(w)));
                 }
@@ -245,6 +277,7 @@ pub fn habits(v: &[Event]) -> Vec<Habit> {
                     name: e.name.clone(),
                     apple: e.apple,
                     app: e.app,
+                    installed: e.installed,
                     times: 1,
                     days: 1,
                     last: e.at,
@@ -372,6 +405,7 @@ mod tests {
             name: "Foo".into(),
             apple: false,
             app: false,
+            installed: false,
             at,
             writes_mb: None,
         };
@@ -386,10 +420,29 @@ mod tests {
             name: "Foo".into(),
             apple: false,
             app: false,
+            installed: false,
             at,
             writes_mb: None,
         };
         let h = habits(&[e(DAY * 9), e(DAY * 9 + 9), e(DAY * 3)]);
         assert_eq!((h[0].times, h[0].days, h[0].last), (3, 2, DAY * 9 + 9));
+    }
+
+    #[test]
+    fn an_app_that_is_gone_is_not_installed() {
+        let f = Fx::new();
+        std::fs::create_dir_all(f.env.s("Applications/Foo.app/Contents/MacOS")).unwrap();
+        assert!(installed(
+            &f.env,
+            "/Applications/Foo.app/Contents/MacOS/Foo"
+        ));
+        for gone in [
+            "/Applications/Bar.app/Contents/MacOS/Bar",
+            "/Library/Foo.app/Contents/MacOS/Foo",
+            "/usr/bin/foo",
+            "",
+        ] {
+            assert!(!installed(&f.env, gone), "{gone}");
+        }
     }
 }

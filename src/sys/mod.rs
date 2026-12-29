@@ -1,5 +1,6 @@
 //! Talking to macOS below the level of its public frameworks. Private or
 //! undocumented interfaces live only here and simply report nothing when missing.
+pub mod apps;
 pub mod battery;
 pub mod bluetooth;
 pub mod cf;

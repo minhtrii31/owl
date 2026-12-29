@@ -368,6 +368,25 @@ fn act(line: &str) -> Result<(), String> {
                 }
             }
         }
+        // scroll <points>: every page that scrolls, this far from its top
+        "scroll" => {
+            let y: f64 = rest.parse().map_err(|_| "needs a number")?;
+            for r in roots() {
+                walk(&r, &mut |v| {
+                    if let Some(s) = v.downcast_ref::<NSScrollView>()
+                        && s.documentView().is_some_and(|d| d.isFlipped())
+                    {
+                        let c = s.contentView();
+                        let top = c.contentInsets().top;
+                        let to = NSRect::new(NSPoint::new(0.0, y - top), c.bounds().size);
+                        // No further than a user can scroll.
+                        c.scrollToPoint(c.constrainBoundsRect(to).origin);
+                        s.reflectScrolledClipView(&c);
+                    }
+                    false
+                });
+            }
+        }
         "focus" => {
             let mut hit = None;
             for r in roots() {

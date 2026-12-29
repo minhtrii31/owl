@@ -1,16 +1,17 @@
-//! Why is this Mac slow or unstable, and what helps?
+//! How is this Mac, what is running, and what could suit its user better?
 //!
-//! A finding needs three things: it was measured just now or recorded by macOS, the user can feel
-//! it, and there is something to do about it. Everything else is listed as fine, with its reading.
+//! Three parts, all about this moment:
+//! - The state of the Mac. It is normal, or it says plainly what is wrong and what helps.
+//! - What is running: how much it uses, and whether anybody uses it. What the user works with,
+//!   and what may be working for the user, is only described.
+//! - Settings of macOS that save energy, with what each one costs. They are the user's to change,
+//!   so Owl shows them and opens the right page.
 //!
 //! Left out on purpose:
 //! - "Free up RAM": macOS fills memory with files it may need again. Memory in use is not a
 //!   problem, memory pressure is.
 //! - Clearing caches while there is enough space: apps make them again, and are slower meanwhile.
-//! - CPU use as such: macOS runs background work on the efficiency cores, where it does not
-//!   compete with the app in front. Only time on the fast cores counts for the user's own programs,
-//!   and only when it goes on for the whole measurement.
-//! - Swap as such, for the same reason: macOS's memory pressure already takes it into account.
+//! - Trouble that is over: there is nothing to do about it.
 //! - A score: a number says nothing about what to do.
 use crate::disk::Volume;
 use crate::env::Env;
@@ -19,36 +20,39 @@ use crate::monitor::{self, Group, Sampler};
 use crate::ops::{Failure, Report};
 use crate::reports::{self, Event, Habit};
 use crate::startup::{self, Entry};
+use crate::sys::apps::{self, Open};
+use crate::sys::battery::{self, Battery};
 use crate::sys::host::{self, Heat, Memory, Pressure};
-use crate::sys::proc;
+use crate::sys::{proc, usage};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// Long enough that opening a window or loading a page does not look like a busy app.
 const WATCH: Duration = Duration::from_secs(10);
-/// How far back reports count. Older trouble may be fixed by an update already.
+/// How far back crashes are counted.
 pub const DAYS: i64 = 7;
+/// A crash longer ago than this is over.
+const RECENT: i64 = 2 * 86_400;
 
-/// How often the fast cores are read meanwhile.
-const SLICE: Duration = Duration::from_secs(2);
-/// Percent of one core. A program that keeps a fast core busy all by itself.
+/// Percent of one core. A program that keeps a core busy all by itself.
 const BUSY: f64 = 90.0;
-/// It must not drop below this in any slice: loading a page is no trouble, a stuck app never rests.
-const STEADY: f64 = 60.0;
-/// Percent of all fast cores together. Above it, the app in front has to wait.
+/// An app behind the others that uses this much of a core, or of the graphics, is at work.
+const WORKING: f64 = 60.0;
+const DRAWS: f64 = 30.0;
+/// Percent of the whole processor. Above it, the app in front has to wait.
 const CROWDED: f64 = 80.0;
-/// The window server draws everything; above this windows start to stutter.
-const DRAWING: f64 = 60.0;
 /// Bytes per second between memory and disk that are felt as stutter.
 const SWAPPING: u64 = 5_000_000;
 /// Below this macOS and apps start to fail, whatever the size of the disk.
 const DISK_LOW: u64 = 10_000_000_000;
-/// An app worth quitting to get memory back.
+/// An app worth naming when memory is short.
 const LARGE_APP: u64 = 500 << 20;
-/// Background programs together, in memory or in number, that a new Mac would not have.
-const BACKGROUND_MEM: u64 = 1 << 30;
-const BACKGROUND_COUNT: usize = 8;
+/// An app that was in front this many seconds ago is still in use.
+const LATELY: i64 = 600;
+/// More rows than these are easier to read in Processes.
+const ROWS: usize = 14;
 
 /// Room for swap, updates and the fast part of the SSD: a tenth of the disk, but at least 25 GB and
 /// at most 50 GB. Apple names no figure; this is Owl's own, and the window says so.
@@ -56,14 +60,33 @@ pub fn enough_space(total: u64) -> u64 {
     (total / 10).clamp(25_000_000_000, 50_000_000_000)
 }
 
+/// What a program is to the user at this moment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum Role {
+    /// In front, or a moment ago.
+    Used,
+    Sound,
+    /// It asked macOS to keep the Mac awake, as games, players and long tasks do.
+    Awake,
+    /// Behind other apps, and hard at work.
+    Busy,
+    /// Open, and nobody used it for these seconds, if that is known.
+    Idle(Option<i64>),
+    /// The app is closed, but a part of it still runs.
+    Closed,
+    /// Made to run without a window.
+    #[default]
+    Quiet,
+}
+
 /// One program during the measurement.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Program {
     pub group: Group,
-    /// Percent of one core on the fast cores. Unknown for programs of other users.
-    pub fast: Option<f64>,
-    /// The same in the quietest part of the measurement.
-    pub steady: f64,
+    /// Percent of the graphics processor. Unknown when macOS does not say.
+    pub gpu: Option<f64>,
+    pub role: Role,
+    pub hidden: bool,
     /// Comes with macOS and is not an app the user opens.
     pub system: bool,
     pub translated: bool,
@@ -74,24 +97,19 @@ pub struct Program {
 pub struct Facts {
     /// When it was measured.
     pub at: i64,
-    pub cpu: Option<f64>,
-    /// How busy the fast cores were, in percent, and how many there are.
-    pub fast: Option<f64>,
-    pub fast_cores: usize,
     pub memory: Option<Memory>,
     /// Bytes per second between memory and disk.
     pub swapping: u64,
     pub heat: Heat,
-    pub low_power: bool,
     pub uptime: u64,
     pub disk: Option<Volume>,
+    pub battery: Option<Battery>,
+    /// macOS says that the battery needs service.
+    pub worn: Option<bool>,
     pub programs: Vec<Program>,
     pub startup: Vec<Entry>,
-    /// Memory of the programs that `startup` runs, by `Entry::key`.
-    pub startup_mem: HashMap<String, u64>,
     pub events: Vec<Event>,
-    #[serde(default)]
-    pub usage_findings: Vec<crate::usage::Finding>,
+    pub settings: Vec<Setting>,
     /// What could not be looked at.
     pub unchecked: Vec<String>,
 }
@@ -100,47 +118,8 @@ pub struct Facts {
 pub enum Level {
     /// Slows the Mac down now, or soon will.
     Act,
-    /// Costs something; whether it is worth it is up to the user.
+    /// Not as it should be, but nothing suffers from it at once.
     Look,
-    /// Passes by itself.
-    Wait,
-}
-
-/// Something Owl can do itself.
-#[derive(Clone, Debug, Serialize)]
-pub enum Fix {
-    Quit(Group),
-    TurnOff(Entry),
-    Remove(Entry),
-}
-
-impl Fix {
-    pub fn name(&self) -> &str {
-        match self {
-            Self::Quit(g) => &g.name,
-            Self::TurnOff(e) | Self::Remove(e) => &e.name,
-        }
-    }
-    pub fn same(&self, o: &Self) -> bool {
-        match (self, o) {
-            (Self::Quit(a), Self::Quit(b)) => a.app == b.app && a.name == b.name,
-            (Self::TurnOff(a) | Self::Remove(a), Self::TurnOff(b) | Self::Remove(b)) => {
-                a.key() == b.key() && a.plist == b.plist
-            }
-            _ => false,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct Choice {
-    pub fix: Fix,
-    /// What it does, in a few words.
-    pub what: String,
-    /// The label or reading behind it.
-    pub detail: String,
-    /// Chosen from the start: it cannot do harm and can be undone.
-    pub on: bool,
 }
 
 /// Where the user goes on by hand.
@@ -150,10 +129,9 @@ pub enum Go {
     Page(&'static str, &'static str),
     /// A pane of System Settings.
     Settings(&'static str, &'static str),
-    /// What was recorded about an app.
-    Usage(&'static str, String),
 }
 
+/// Something that is not normal.
 #[derive(Clone, Debug, Serialize)]
 pub struct Finding {
     pub key: &'static str,
@@ -163,46 +141,87 @@ pub struct Finding {
     /// What was measured.
     pub proof: String,
     pub advice: String,
-    pub choices: Vec<Choice>,
+    /// Startup items Owl can remove, all of which can be put back.
+    pub remove: Vec<Entry>,
     pub go: Option<Go>,
 }
 
-/// Something that was checked and is all right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum State {
+    Normal,
+    Trouble,
+    Unknown,
+}
+
+/// One part of the Mac in a word, with its reading.
 #[derive(Clone, Debug, Serialize)]
-pub struct Fine {
+pub struct Tile {
     pub title: &'static str,
+    pub symbol: &'static str,
+    pub state: State,
+    pub word: &'static str,
     pub reading: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Verdict {
+    pub tiles: Vec<Tile>,
     pub findings: Vec<Finding>,
-    pub fine: Vec<Fine>,
     pub unchecked: Vec<String>,
 }
 
 impl Verdict {
-    /// Findings that need the user, not those that pass by themselves.
-    pub fn open(&self) -> usize {
-        self.findings
-            .iter()
-            .filter(|f| f.level != Level::Wait)
-            .count()
-    }
     pub fn title(&self) -> String {
-        if self.findings.iter().any(|f| f.level == Level::Act) {
-            "Something makes this Mac slow or unstable".into()
-        } else if self.open() > 0 {
-            "Some things could run better".into()
-        } else {
-            "Owl found nothing that slows this Mac down".into()
+        match &*self.findings {
+            [] if self.tiles.iter().any(|t| t.state == State::Unknown) => {
+                "Nothing wrong was found, but not everything could be checked".into()
+            }
+            [] => "Everything is normal".into(),
+            [one] => one.title.clone(),
+            all => format!("{} not as they should be", count(all.len(), "thing")),
         }
     }
 }
 
+/// A program as the page shows it.
+#[derive(Clone, Debug, Serialize)]
+pub struct Row {
+    pub name: String,
+    pub app: Option<PathBuf>,
+    /// What it is doing, in a few words.
+    pub note: String,
+    pub cpu: f64,
+    pub gpu: Option<f64>,
+    /// Its windows can be hidden without stopping it.
+    pub hide: bool,
+    pub hidden: bool,
+    /// Nothing speaks against quitting it.
+    pub quit: bool,
+    #[serde(skip)]
+    pub group: Group,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Section {
+    Battery,
+    Display,
+}
+
+/// A setting of macOS, how it is set now, and what it brings and costs.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Setting {
+    pub key: &'static str,
+    pub section: Section,
+    pub title: &'static str,
+    pub about: &'static str,
+    /// Empty when it cannot be read. Two when it differs on battery and on the power adapter.
+    pub now: Vec<String>,
+    pub url: &'static str,
+}
+
 // ---- measuring ----
 
-/// Watches the Mac for ten seconds and reads what macOS recorded. Changes nothing.
+/// Watches the Mac for ten seconds and reads its settings. Changes nothing.
 /// Returns nothing when it was stopped.
 pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
     let mut f = Facts {
@@ -211,24 +230,22 @@ pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
     };
     ctl.say("Watching what the Mac is doing");
     let mut s = Sampler::new(env);
-    let mut slices: Vec<Slice> = Vec::new();
-    let mut swapped = None;
+    let (mut swapped, mut drawn) = (None, None);
     if env.live {
         // Asking makes macOS start telling; the answer is read again at the end.
         f.heat = host::heat();
         s.sample(monitor::PROCS);
-        slices.push(Slice::take());
         swapped = host::swapped();
+        drawn = usage::gpu_usage();
     }
     let began = Instant::now();
 
-    // Reading startup items and reports is done meanwhile, not afterwards.
+    // Reading files and settings is done meanwhile, not afterwards.
     let (entries, errors) = startup::list_checked(env);
     f.startup = entries;
     f.unchecked = errors;
     let (events, closed) = reports::recent(env, DAYS);
     f.events = events;
-    f.usage_findings = crate::usage::analysis::worst_findings(env, DAYS as u32);
     f.unchecked.extend(
         closed
             .iter()
@@ -243,17 +260,13 @@ pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
     if !env.live {
         return Some(f);
     }
-
-    loop {
+    f.battery = battery::read(true);
+    f.worn = f.battery.as_ref().and_then(|_| battery::worn());
+    f.settings = read_settings(env);
+    let fronts = fronts(env);
+    while began.elapsed() < WATCH {
         if ctl.stopped() {
             return None;
-        }
-        let over = began.elapsed() >= WATCH;
-        if over || slices.last().is_none_or(|s| s.at.elapsed() >= SLICE) {
-            slices.push(Slice::take());
-        }
-        if over {
-            break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -261,101 +274,250 @@ pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
     if let (Some(a), Some(b)) = (swapped, host::swapped()) {
         f.swapping = (b.saturating_sub(a) as f64 / secs) as u64;
     }
+    let drawn = drawn.zip(usage::gpu_usage()).map(|(a, b)| {
+        let mut v: HashMap<i32, f64> = HashMap::new();
+        for (k, ns) in b {
+            let spent = ns.saturating_sub(a.get(&k).copied().unwrap_or(ns));
+            *v.entry(k.0).or_default() += spent as f64 / secs / 1e7;
+        }
+        v
+    });
     let n = s.sample(monitor::PROCS);
-    f.cpu = n.cpu_ok.then_some(n.cpu);
-    let fast: Vec<f64> = n
-        .cores
-        .iter()
-        .filter(|c| c.kind != "Efficiency")
-        .map(|c| c.percent)
-        .collect();
-    f.fast_cores = fast.len();
-    f.fast = (n.cpu_ok && !fast.is_empty()).then(|| fast.iter().sum::<f64>() / fast.len() as f64);
     f.memory = n.memory_ok.then_some(n.memory);
     f.uptime = n.uptime;
     f.heat = f.heat.max(host::heat());
-    f.low_power = host::low_power();
+    let now = Now {
+        at: fsutil::now(),
+        open: apps::open(),
+        front: usage::front_pid(),
+        sound: usage::audio_output_pids().unwrap_or_default(),
+        awake: usage::assertion_pids().unwrap_or_default(),
+        fronts,
+        // What starts by itself is meant to run.
+        starts: f
+            .startup
+            .iter()
+            .filter(|e| e.enabled)
+            .filter_map(|e| e.owner.clone())
+            .collect(),
+    };
     let me = std::process::id() as i32;
     f.programs = n
         .groups
         .into_iter()
         .filter(|g| !g.procs.iter().any(|p| p.pid == me))
         .map(|g| {
-            let pids: Vec<i32> = g.procs.iter().map(|p| p.pid).collect();
-            let r = rates(&slices, &pids);
+            let gpu = drawn.as_ref().map(|d| {
+                g.procs
+                    .iter()
+                    .filter_map(|p| d.get(&p.pid))
+                    .sum::<f64>()
+                    .min(100.0)
+            });
             Program {
-                fast: r.map(|r| r.0),
-                steady: r.map_or(0.0, |r| r.1),
+                role: now.role(&g, gpu),
+                hidden: now.main(&g).is_some_and(|o| o.hidden),
+                gpu,
                 system: is_system(&g),
                 translated: g.app.is_some() && g.procs.iter().any(|p| proc::translated(p.pid)),
                 group: g,
             }
         })
         .collect();
-    for e in &f.startup {
-        let Some(path) = &e.program else { continue };
-        // A login item is an app the user may have opened anyway; its memory is not the item's.
-        if e.kind == startup::Kind::LoginItem {
-            continue;
-        }
-        let mem: u64 = f
-            .programs
-            .iter()
-            .flat_map(|p| &p.group.procs)
-            .filter(|p| p.path.as_ref() == Some(path))
-            .map(|p| p.mem)
-            .sum();
-        if mem > 0 {
-            f.startup_mem.insert(e.key(), mem);
-        }
-    }
     Some(f)
 }
 
-/// CPU time on the fast cores of every process of this user, at one moment.
-struct Slice {
-    at: Instant,
-    ns: HashMap<i32, u64>,
+/// When each app was last in front, as far as it was recorded.
+fn fronts(env: &Env) -> HashMap<PathBuf, i64> {
+    use crate::usage::store;
+    let first = store::first_day(fsutil::now(), DAYS as u32);
+    store::merge_days(store::load_days(env, Some(&first)))
+        .1
+        .into_iter()
+        .filter(|a| a.last_front > 0)
+        .filter_map(|a| Some((a.app_path?.into(), a.last_front)))
+        .collect()
 }
 
-impl Slice {
-    fn take() -> Self {
-        Self {
-            at: Instant::now(),
-            ns: proc::pids()
-                .into_iter()
-                .filter_map(|p| Some((p, proc::fast_ns(p)?)))
-                .collect(),
-        }
-    }
+/// What macOS says about the open apps at the end of the measurement.
+#[derive(Default)]
+struct Now {
+    at: i64,
+    open: Vec<Open>,
+    front: Option<i32>,
+    sound: HashSet<i32>,
+    awake: HashSet<i32>,
+    fronts: HashMap<PathBuf, i64>,
+    starts: HashSet<PathBuf>,
 }
 
-/// Use of the fast cores by some processes in percent of one core: over all, and in the quietest
-/// slice. Nothing when none of them can be read.
-fn rates(v: &[Slice], pids: &[i32]) -> Option<(f64, f64)> {
-    let mut known = false;
-    let (mut sum, mut least) = (0.0, f64::INFINITY);
-    for w in v.windows(2) {
-        let spent: u64 = pids
+impl Now {
+    /// The process of a group that is the app itself, not one of its helpers.
+    fn main(&self, g: &Group) -> Option<Open> {
+        self.open
             .iter()
-            .filter_map(|p| Some(w[1].ns.get(p)?.saturating_sub(*w[0].ns.get(p)?)))
-            .inspect(|_| known = true)
-            .sum();
-        let secs = w[1].at.duration_since(w[0].at).as_secs_f64();
-        sum += spent as f64;
-        // What is left at the end can be too short to say anything.
-        if secs >= 0.5 {
-            least = least.min(spent as f64 / secs / 1e7);
+            .filter(|o| g.procs.iter().any(|p| p.pid == o.pid))
+            .max_by_key(|o| o.regular)
+            .copied()
+    }
+
+    fn role(&self, g: &Group, gpu: Option<f64>) -> Role {
+        let any = |v: &HashSet<i32>| g.procs.iter().any(|p| v.contains(&p.pid));
+        let Some(app) = &g.app else {
+            return Role::Quiet;
+        };
+        let Some(o) = self.main(g).filter(|o| o.regular) else {
+            let own = |d: &str| app.starts_with(d);
+            let closed = self.main(g).is_none()
+                && (own("/Applications") || own("/Users"))
+                && !self.starts.contains(app)
+                && self.fronts.contains_key(app);
+            return if closed { Role::Closed } else { Role::Quiet };
+        };
+        let ago = self.fronts.get(app).map(|t| (self.at - t).max(0));
+        if self.front == Some(o.pid) || ago.is_some_and(|a| a < LATELY) {
+            Role::Used
+        } else if any(&self.sound) {
+            Role::Sound
+        } else if any(&self.awake) {
+            Role::Awake
+        } else if g.cpu >= WORKING || gpu.is_some_and(|g| g >= DRAWS) {
+            Role::Busy
+        } else {
+            Role::Idle(ago)
         }
     }
-    let all = v
-        .last()?
-        .at
-        .duration_since(v.first()?.at)
-        .as_secs_f64()
-        .max(0.05);
-    let all = sum / all / 1e7;
-    known.then_some((all, least.min(all)))
+}
+
+const BATTERY: &str = "x-apple.systempreferences:com.apple.Battery-Settings.extension";
+const LOCK: &str = "x-apple.systempreferences:com.apple.Lock-Screen-Settings.extension";
+const DISPLAYS: &str = "x-apple.systempreferences:com.apple.Displays-Settings.extension";
+
+/// The settings that save energy, as they are now.
+pub fn read_settings(env: &Env) -> Vec<Setting> {
+    if !env.live {
+        return vec![];
+    }
+    let saver = ["-currentHost", "read", "com.apple.screensaver", "idleTime"];
+    settings(
+        &crate::run::tool("/usr/bin/pmset", &["-g", "custom"]).out,
+        &crate::run::tool("/usr/bin/defaults", &saver).out,
+        battery::read(false).is_some(),
+    )
+}
+
+/// The settings that save energy, from what `pmset -g custom` says and the seconds until the
+/// screen saver starts.
+fn settings(power: &str, saver: &str, laptop: bool) -> Vec<Setting> {
+    let read = |part: &str, key: &str| -> Option<u32> {
+        power
+            .split_once(part)?
+            .1
+            .lines()
+            .skip(1)
+            .take_while(|l| l.starts_with(' '))
+            .find_map(|l| {
+                let mut w = l.split_whitespace();
+                (w.next() == Some(key)).then(|| w.next()?.parse().ok())?
+            })
+    };
+    let both = |key: &str, word: &dyn Fn(u32) -> String| -> Vec<String> {
+        let on = |part| read(part, key).map(word);
+        match (on("Battery Power:"), on("AC Power:")) {
+            (Some(a), Some(b)) if a != b => {
+                vec![format!("On battery: {a}"), format!("Plugged in: {b}")]
+            }
+            (a, b) => a.or(b).into_iter().collect(),
+        }
+    };
+    let switch = |n: u32| if n == 0 { "Off" } else { "On" }.to_owned();
+    let after = |n: u32| match n {
+        0 => "Never".to_owned(),
+        n if n % 60 == 0 => format!("After {}", count(n as usize / 60, "hour")),
+        n => format!("After {}", count(n as usize, "minute")),
+    };
+    let saver: Vec<String> = match saver.trim().parse::<u32>() {
+        Ok(0) => vec!["Off".into()],
+        Ok(n) => vec![after(n.div_ceil(60))],
+        Err(_) => vec![],
+    };
+    let battery = |key, title, about, now| Setting {
+        key,
+        section: Section::Battery,
+        title,
+        about,
+        now,
+        url: BATTERY,
+    };
+    let display = |key, title, about, now, url| Setting {
+        key,
+        section: Section::Display,
+        title,
+        about,
+        now,
+        url,
+    };
+    let mut v = vec![battery(
+        "lowpower",
+        "Low Power Mode",
+        if laptop {
+            "The battery lasts longer and the Mac stays cooler. Heavy work takes longer."
+        } else {
+            "The Mac uses less energy and stays cooler. Heavy work takes longer."
+        },
+        both("lowpowermode", &switch),
+    )];
+    if laptop {
+        v.push(battery(
+            "limit",
+            "Charge Limit",
+            "Suits a Mac that is plugged in most of the day. The battery ages more slowly, but runs out sooner once you unplug.",
+            vec![],
+        ));
+        v.push(battery(
+            "charging",
+            "Optimized Battery Charging",
+            "macOS learns when you usually charge, so the battery spends less time at 100%.",
+            vec![],
+        ));
+    }
+    v.push(battery(
+        "wake",
+        "Wake for network access",
+        "Useful when other devices use files or a printer on this Mac.",
+        both("womp", &switch),
+    ));
+    v.push(display(
+        "display",
+        "Turn the display off when not in use",
+        "Saves energy while you are away. Leave it as it is if the display has to stay on.",
+        both("displaysleep", &after),
+        LOCK,
+    ));
+    v.push(display(
+        "saver",
+        "Screen saver",
+        "Covers what is on the display while you are away. To save energy, turning the display off helps more.",
+        saver,
+        LOCK,
+    ));
+    v.push(display(
+        "brightness",
+        "Brightness",
+        "A brighter display uses more energy. Choose the lowest level that is still comfortable for your eyes.",
+        vec![],
+        DISPLAYS,
+    ));
+    if laptop {
+        v.push(display(
+            "dim",
+            "Slightly dim the display on battery",
+            "The display gets a little darker when you unplug the Mac.",
+            both("lessbright", &switch),
+            BATTERY,
+        ));
+    }
+    v
 }
 
 /// Apps in /System/Applications are opened and quit like any other. Safari lives elsewhere, since
@@ -501,24 +663,14 @@ pub fn judge(f: &Facts) -> Verdict {
         ..Default::default()
     };
     memory(f, &mut v);
-    processor(f, &mut v);
     heat(f, &mut v);
     storage(f, &mut v);
-    background(f, &mut v);
-    stability(f, &mut v);
+    power(f, &mut v);
+    crashes(f, &mut v);
+    broken(f, &mut v);
     // Stable: within a level the order above is the order of what is felt most.
     v.findings.sort_by_key(|f| f.level);
     v
-}
-
-fn quit(p: &Program, detail: String) -> Choice {
-    Choice {
-        fix: Fix::Quit(p.group.clone()),
-        what: format!("Quit {}", p.group.name),
-        detail,
-        // It may hold unsaved work.
-        on: false,
-    }
 }
 
 /// An app the user can quit and open again.
@@ -526,291 +678,170 @@ fn can_quit(p: &Program) -> bool {
     p.group.app.is_some() && !p.system
 }
 
+fn most(f: &Facts, by: impl Fn(&Program) -> f64) -> Option<&Program> {
+    f.programs
+        .iter()
+        .filter(|p| can_quit(p))
+        .max_by(|a, b| by(a).total_cmp(&by(b)))
+}
+
+fn tile(title: &'static str, symbol: &'static str, bad: Option<&'static str>, r: String) -> Tile {
+    Tile {
+        title,
+        symbol,
+        state: if bad.is_some() {
+            State::Trouble
+        } else {
+            State::Normal
+        },
+        word: bad.unwrap_or("Normal"),
+        reading: r,
+    }
+}
+
+fn unknown(title: &'static str, symbol: &'static str) -> Tile {
+    Tile {
+        title,
+        symbol,
+        state: State::Unknown,
+        word: "Not checked",
+        reading: String::new(),
+    }
+}
+
 fn memory(f: &Facts, v: &mut Verdict) {
-    let Some(m) = &f.memory else {
-        v.unchecked.push("memory could not be read".into());
+    const LOOK: (&str, &str) = ("Memory", "memorychip");
+    let Some(m) = f
+        .memory
+        .as_ref()
+        .filter(|m| m.pressure != Pressure::Unknown)
+    else {
+        v.tiles.push(unknown(LOOK.0, LOOK.1));
         return;
     };
-    let ran_out = f
-        .events
-        .iter()
-        .filter(|e| e.kind == reports::Kind::Memory)
-        .count();
     // macOS counts swapping into the pressure. Without pressure it only fetches back what an app
     // that was not used for long needs again.
     let tight = m.pressure == Pressure::Warning;
-    let level = if m.pressure == Pressure::Critical || tight && f.swapping >= SWAPPING {
-        Level::Act
-    } else if tight || ran_out > 0 {
-        Level::Look
+    let short = m.pressure == Pressure::Critical || tight && f.swapping >= SWAPPING;
+    let bad = if short {
+        Some("Short")
     } else {
-        v.fine.push(Fine {
-            title: "Memory",
-            reading: format!(
-                "Enough: {} of {} in use, no pressure",
-                human_mem(m.used),
-                human_mem(m.total)
-            ),
-        });
-        return;
+        tight.then_some("Getting short")
     };
-    let mut proof = vec![format!(
-        "{} of {} in use, {} moved to the disk",
-        human_mem(m.used),
-        human_mem(m.total),
-        human_mem(m.swap_used)
-    )];
-    if f.swapping >= SWAPPING {
-        proof.push(format!("{}/s between memory and disk", human(f.swapping)));
+    v.tiles.push(tile(
+        LOOK.0,
+        LOOK.1,
+        bad,
+        format!("{} of {} in use", human_mem(m.used), human_mem(m.total)),
+    ));
+    if bad.is_none() {
+        return;
     }
-    if ran_out > 0 {
+    let mut proof = vec![format!("{} moved to the disk", human_mem(m.swap_used))];
+    if let Some(p) = most(f, |p| p.group.mem as f64).filter(|p| p.group.mem >= LARGE_APP) {
         proof.push(format!(
-            "ran out {} in the last {}",
-            times(ran_out),
-            count(DAYS as usize, "day")
+            "{} uses the most: {}",
+            p.group.name,
+            human_mem(p.group.mem)
         ));
     }
-    let mut large: Vec<&Program> = f
-        .programs
-        .iter()
-        .filter(|p| can_quit(p) && p.group.mem >= LARGE_APP)
-        .collect();
-    large.sort_by_key(|p| std::cmp::Reverse(p.group.mem));
-    let long = f.uptime > 7 * 86_400 && m.swap_used > m.total / 4;
     v.findings.push(Finding {
         key: "memory",
-        level,
-        symbol: "memorychip",
-        title: if level == Level::Act {
+        level: if short { Level::Act } else { Level::Look },
+        symbol: LOOK.1,
+        title: if short {
             "Memory is short, so apps wait for the disk".into()
-        } else if tight {
-            "Memory is getting short".into()
         } else {
-            "Memory ran out lately, but is enough now".into()
+            "Memory is getting short".into()
         },
         proof: proof.join("  ·  "),
-        advice: if !tight && level == Level::Look {
-            "macOS had to end programs to go on. Check again when it is slow: Owl then shows which apps take the most.".into()
-        } else if long {
-            "Quit apps you do not need now. This Mac has also been on for more than a week; a restart empties what has piled up.".into()
+        advice: if f.uptime > 7 * 86_400 && m.swap_used > m.total / 4 {
+            "Closing tabs, or apps you do not need right now, gives memory back. This Mac has also been on for more than a week; a restart empties what has piled up.".into()
         } else {
-            "Quit apps you do not need now. Browsers give memory back when you close tabs.".into()
+            "Closing tabs, or apps you do not need right now, gives memory back. What is open stands below.".into()
         },
-        choices: large
-            .iter()
-            .filter(|_| tight || level == Level::Act)
-            .take(5)
-            .map(|p| quit(p, human_mem(p.group.mem)))
-            .collect(),
-        go: Some(Go::Page("Show Processes", "processes")),
+        remove: vec![],
+        go: None,
     });
 }
 
-fn times(n: usize) -> String {
-    if n == 1 {
-        "once".into()
-    } else {
-        format!("{n} times")
-    }
-}
-
-fn processor(f: &Facts, v: &mut Verdict) {
-    let crowded = f.fast.is_some_and(|p| p >= CROWDED);
-    let mut busy: Vec<&Program> = f
-        .programs
-        .iter()
-        .filter(|p| !p.system && p.fast.is_some_and(|f| f >= BUSY) && p.steady >= STEADY)
-        .collect();
-    let used = |p: &Program| p.fast.unwrap_or(0.0);
-    busy.sort_by(|a, b| used(b).total_cmp(&used(a)));
-    if let Some(first) = busy.first() {
-        v.findings.push(Finding {
-            key: "processor",
-            level: if crowded { Level::Act } else { Level::Look },
-            symbol: "cpu",
-            title: if busy.len() == 1 {
-                format!("{} keeps the processor busy", first.group.name)
-            } else {
-                format!("{} keep the processor busy", count(busy.len(), "app"))
-            },
-            proof: match f.fast {
-                Some(p) => format!(
-                    "{:.1} of {} fast cores, measured for 10 seconds  ·  Fast cores {p:.0}% busy",
-                    busy.iter().map(|p| used(p)).sum::<f64>() / 100.0,
-                    f.fast_cores
-                ),
-                None => String::new(),
-            },
-            advice: if busy.iter().any(|p| can_quit(p)) {
-                "Fine while it works on something for you, such as a video or a build. If not, it is stuck: quit it and open it again.".into()
-            } else {
-                // A tool, such as a compiler, is not opened again by hand.
-                "Fine while it works on something for you, such as a video or a build. If not, it is stuck: quit it in Processes.".into()
-            },
-            choices: busy
-                .iter()
-                .filter(|p| can_quit(p))
-                .take(5)
-                .map(|p| quit(p, format!("{:.0}% of one core", used(p))))
-                .collect(),
-            go: Some(Go::Page("Show Processes", "processes")),
-        });
-    }
-    // Which cores the programs of other users run on is not readable, so nothing is said about it.
-    for p in f
-        .programs
-        .iter()
-        .filter(|p| !p.system && p.fast.is_none() && p.group.cpu >= BUSY)
-        .take(3)
-    {
-        v.findings.push(Finding {
-            key: "service",
-            level: Level::Look,
-            symbol: "gearshape.2",
-            title: format!("{} works hard in the background", p.group.name),
-            proof: format!("{:.0}% of one core", p.group.cpu),
-            advice: "It runs for the whole Mac, so Owl cannot quit it. If it goes on for long, update or uninstall the app it belongs to.".into(),
-            choices: vec![],
-            go: Some(Go::Page("Show Processes", "processes")),
-        });
-    }
-    let system = |p: &&Program| p.system && p.group.name != "kernel_task";
-    if let Some(w) = f
-        .programs
-        .iter()
-        .find(|p| p.group.name == "WindowServer" && p.group.cpu >= DRAWING)
-    {
-        v.findings.push(Finding {
-            key: "drawing",
-            level: Level::Look,
-            symbol: "macwindow.on.rectangle",
-            title: "Drawing windows takes a lot of work".into(),
-            proof: format!("WindowServer uses {:.0}% of one core", w.group.cpu),
-            advice: "Close windows you do not need. Reduce Transparency in the display settings for accessibility makes every window cheaper to draw.".into(),
-            choices: vec![],
-            go: Some(Go::Settings("Open Settings", DISPLAY)),
-        });
-    }
-    let mut own: Vec<&Program> = f
-        .programs
-        .iter()
-        .filter(system)
-        .filter(|p| p.group.name != "WindowServer" && p.group.cpu >= BUSY)
-        .collect();
-    own.sort_by(|a, b| b.group.cpu.total_cmp(&a.group.cpu));
-    if !own.is_empty() {
-        v.findings.push(Finding {
-            key: "macos",
-            level: Level::Wait,
-            symbol: "gearshape.2",
-            title: "macOS is working in the background".into(),
-            proof: own
-                .iter()
-                .take(4)
-                .map(|p| format!("{} {:.0}%", p.group.name, p.group.cpu))
-                .collect::<Vec<_>>()
-                .join(", "),
-            advice: "Normal after a restart, an update or many new files. Leave the Mac on and plugged in, and it ends by itself. Stopping it only makes it start again.".into(),
-            choices: vec![],
-            go: None,
-        });
-    }
-    let intel: Vec<&Program> = f.programs.iter().filter(|p| p.translated).collect();
-    if !intel.is_empty() {
-        v.findings.push(Finding {
-            key: "intel",
-            level: Level::Look,
-            symbol: "arrow.triangle.2.circlepath",
-            title: format!("{} made for Intel Macs", count(intel.len(), "app")),
-            proof: intel
-                .iter()
-                .map(|p| p.group.name.clone())
-                .collect::<Vec<_>>()
-                .join(", "),
-            advice: "macOS has to translate it while it runs. A version for Apple silicon is faster and uses less energy; look for one on the developer's website.".into(),
-            choices: vec![],
-            go: None,
-        });
-    }
-    if busy.is_empty()
-        && let (Some(all), Some(fast)) = (f.cpu, f.fast)
-    {
-        v.fine.push(Fine {
-            title: "Processor",
-            reading: format!("No app holds it up. Fast cores {fast:.0}% busy, all cores {all:.0}%"),
-        });
-    }
-}
-
-const DISPLAY: &str =
-    "x-apple.systempreferences:com.apple.Accessibility-Settings.extension?Seeing_Display";
-const BATTERY: &str = "x-apple.systempreferences:com.apple.Battery-Settings.extension";
-
 fn heat(f: &Facts, v: &mut Verdict) {
-    if f.heat >= Heat::Serious {
-        let mut hot: Vec<&Program> = f
-            .programs
-            .iter()
-            .filter(|p| can_quit(p) && p.group.cpu >= 30.0)
-            .collect();
-        hot.sort_by(|a, b| b.group.cpu.total_cmp(&a.group.cpu));
-        v.findings.push(Finding {
-            key: "heat",
-            level: Level::Act,
-            symbol: "thermometer.high",
-            title: "This Mac is hot, so macOS slows it down".into(),
-            proof: if f.heat == Heat::Critical {
-                "macOS reports the highest heat level".into()
-            } else {
-                "macOS reports a high heat level".into()
-            },
-            advice: "Put it on a hard surface, keep the vents free and out of the sun. Quitting what works hardest cools it soonest.".into(),
-            choices: hot
-                .iter()
-                .take(3)
-                .map(|p| quit(p, format!("{:.0}% of one core", p.group.cpu)))
-                .collect(),
-            go: None,
-        });
-    } else if f.heat != Heat::Unknown {
-        v.fine.push(Fine {
-            title: "Heat",
-            reading: "Not slowed down by heat".into(),
-        });
+    const LOOK: (&str, &str) = ("Heat", "thermometer.medium");
+    if f.heat == Heat::Unknown {
+        v.tiles.push(unknown(LOOK.0, LOOK.1));
+        return;
     }
-    if f.low_power {
-        v.findings.push(Finding {
-            key: "lowpower",
-            level: Level::Look,
-            symbol: "battery.25percent",
-            title: "Low Power Mode is on".into(),
-            proof: "macOS runs the processor slower to save energy".into(),
-            advice: "Good for a long day on battery. For full speed, turn it off or allow it only on battery.".into(),
-            choices: vec![],
-            go: Some(Go::Settings("Open Settings", BATTERY)),
-        });
+    let hot = f.heat >= Heat::Serious;
+    v.tiles.push(tile(
+        LOOK.0,
+        LOOK.1,
+        hot.then_some("Too hot"),
+        if hot {
+            "Slowed down by heat"
+        } else {
+            "Not slowed down by heat"
+        }
+        .into(),
+    ));
+    if !hot {
+        return;
     }
+    let mut proof = vec![
+        if f.heat == Heat::Critical {
+            "macOS reports the highest heat level"
+        } else {
+            "macOS reports a high heat level"
+        }
+        .to_owned(),
+    ];
+    if let Some(p) = most(f, |p| p.group.cpu).filter(|p| p.group.cpu >= WORKING) {
+        proof.push(format!(
+            "{} works the hardest: {:.0}% of one core",
+            p.group.name, p.group.cpu
+        ));
+    }
+    v.findings.push(Finding {
+        key: "heat",
+        level: Level::Act,
+        symbol: "thermometer.high",
+        title: "This Mac is hot, so macOS slows it down".into(),
+        proof: proof.join("  ·  "),
+        advice: "Put it on a hard surface, keep the vents free and out of the sun. It runs at full speed again once it has cooled down.".into(),
+        remove: vec![],
+        go: None,
+    });
 }
 
 fn storage(f: &Facts, v: &mut Verdict) {
+    const LOOK: (&str, &str) = ("Disk", "internaldrive");
     let Some(d) = &f.disk else {
-        v.unchecked
-            .push("the startup disk could not be read".into());
+        v.tiles.push(unknown(LOOK.0, LOOK.1));
         return;
     };
     let want = enough_space(d.total);
+    let low = d.available < DISK_LOW;
+    let bad = if low {
+        Some("Almost full")
+    } else {
+        (d.available < want).then_some("Filling up")
+    };
+    v.tiles.push(tile(
+        LOOK.0,
+        LOOK.1,
+        bad,
+        format!("{} available", human(d.available)),
+    ));
     let proof = format!(
         "{} available of {}  ·  {} free now",
         human(d.available),
         human(d.total),
         human(d.free)
     );
-    if d.available < want {
-        let low = d.available < DISK_LOW;
+    if bad.is_some() {
         v.findings.push(Finding {
             key: "storage",
             level: if low { Level::Act } else { Level::Look },
-            symbol: "internaldrive",
+            symbol: LOOK.1,
             title: if low {
                 "The startup disk is almost full".into()
             } else {
@@ -821,7 +852,7 @@ fn storage(f: &Facts, v: &mut Verdict) {
                 "macOS needs room for memory it moves to the disk and for updates, and the SSD writes slower when full. Keep at least {} available.",
                 human(want)
             ),
-            choices: vec![],
+            remove: vec![],
             go: Some(Go::Page("Clean Up", "clean")),
         });
     } else if d.free < DISK_LOW {
@@ -829,212 +860,267 @@ fn storage(f: &Facts, v: &mut Verdict) {
         v.findings.push(Finding {
             key: "purgeable",
             level: Level::Look,
-            symbol: "internaldrive",
+            symbol: LOOK.1,
             title: "Most of the available space is not free yet".into(),
             proof,
             advice: "macOS still has to delete snapshots and caches to make this room, and that can take a while or fail. If a copy or an update says the disk is full, delete the local snapshots.".into(),
-            choices: vec![],
+            remove: vec![],
             go: Some(Go::Page("Show Maintenance", "maintenance")),
         });
-    } else {
-        v.fine.push(Fine {
-            title: "Storage",
-            reading: format!(
-                "{} available, more than the {} Owl recommends",
-                human(d.available),
-                human(want)
-            ),
-        });
     }
 }
 
-fn background(f: &Facts, v: &mut Verdict) {
-    let own = crate::env::own_app();
-    let theirs = |e: &&Entry| {
-        !e.label.starts_with("com.apple.") && (own.is_none() || e.owner != own) && e.enabled
+fn power(f: &Facts, v: &mut Verdict) {
+    const LOOK: (&str, &str) = ("Battery", "battery.100percent");
+    // A Mac without a battery has nothing to say here.
+    let Some(b) = &f.battery else { return };
+    let reading = b
+        .health
+        .map(|h| format!("{h}% of its capacity when new"))
+        .unwrap_or_default();
+    let Some(worn) = f.worn else {
+        v.tiles.push(Tile {
+            reading,
+            ..unknown(LOOK.0, LOOK.1)
+        });
+        return;
     };
-    let all: Vec<&Entry> = f.startup.iter().filter(theirs).collect();
-    let (broken, works): (Vec<&Entry>, Vec<&Entry>) =
-        all.into_iter().partition(|e| e.broken.is_some());
-    if !broken.is_empty() {
+    v.tiles.push(tile(
+        LOOK.0,
+        LOOK.1,
+        worn.then_some("Needs service"),
+        reading.clone(),
+    ));
+    if worn {
         v.findings.push(Finding {
-            key: "broken",
+            key: "battery",
             level: Level::Look,
-            symbol: "bolt.slash",
-            title: format!("{} without a program", count(broken.len(), "startup item")),
-            proof: "What they start is not on this Mac, mostly because the app was deleted".into(),
-            advice: "macOS tries to start them in vain, some of them again and again. You can undo removing them in History.".into(),
-            choices: broken
-                .iter()
-                // Without a path Owl cannot tell which login item to take off the list.
-                .filter(|e| e.kind != startup::Kind::LoginItem || e.program.is_some())
-                .map(|e| Choice {
-                    fix: Fix::Remove((*e).clone()),
-                    what: format!("Remove {}", e.name),
-                    // An app that opens at login may only be on a disk that is not connected.
-                    detail: match e.kind {
-                        startup::Kind::LoginItem => e.broken.clone().unwrap_or_default(),
-                        _ => e.label.clone(),
-                    },
-                    on: e.kind != startup::Kind::LoginItem,
-                })
-                .collect(),
-            go: Some(Go::Page("Show Startup", "startup")),
-        });
-    }
-    let on: Vec<&Entry> = works
-        .into_iter()
-        .filter(|e| e.loaded || e.running)
-        .collect();
-    let mem = |e: &Entry| f.startup_mem.get(&e.key()).copied().unwrap_or(0);
-    // Two items may start the same program.
-    let mut seen = std::collections::HashSet::new();
-    let total: u64 = on
-        .iter()
-        .filter(|e| seen.insert(&e.program))
-        .map(|e| mem(e))
-        .sum();
-    if on.len() >= BACKGROUND_COUNT || total >= BACKGROUND_MEM {
-        let mut list: Vec<&Entry> = on.iter().copied().filter(|e| e.switchable()).collect();
-        list.sort_by_key(|e| (std::cmp::Reverse(mem(e)), e.name.to_lowercase()));
-        v.findings.push(Finding {
-            key: "startup",
-            level: Level::Look,
-            symbol: "power",
-            title: format!("{} start by themselves", count(on.len(), "program")),
-            proof: if total > 0 {
-                format!("They use {} of memory now", human_mem(total))
-            } else {
-                "A new Mac has none of these".into()
-            },
-            advice: "Turn off what you do not need all the time; the app still works when you open it. Keep what protects the Mac, syncs files or drives a device.".into(),
-            choices: list
-                .iter()
-                .map(|e| Choice {
-                    fix: Fix::TurnOff((*e).clone()),
-                    what: format!("Turn off {}", e.name),
-                    detail: match mem(e) {
-                        0 => e.kind.title().into(),
-                        m => human_mem(m),
-                    },
-                    on: false,
-                })
-                .collect(),
-            go: Some(Go::Page("Show Startup", "startup")),
-        });
-    } else if broken.is_empty() {
-        v.fine.push(Fine {
-            title: "Startup",
-            reading: match on.len() {
-                0 => "Nothing of other developers starts by itself".into(),
-                n => format!("Only {} in the startup list", count(n, "program")),
-            },
+            symbol: "battery.25percent",
+            title: "macOS says the battery needs service".into(),
+            proof: reading,
+            advice: "You can go on using the Mac, but it runs for a shorter time on battery. Apple or an authorized service provider can check it.".into(),
+            remove: vec![],
+            go: Some(Go::Settings("Open Settings", BATTERY)),
         });
     }
 }
 
-fn stability(f: &Facts, v: &mut Verdict) {
+/// Startup items whose program is gone. macOS goes on trying to start them.
+fn broken(f: &Facts, v: &mut Verdict) {
+    let own = crate::env::own_app();
+    let broken: Vec<&Entry> = f
+        .startup
+        .iter()
+        .filter(|e| {
+            !e.label.starts_with("com.apple.")
+                && (own.is_none() || e.owner != own)
+                && e.enabled
+                && e.broken.is_some()
+        })
+        .collect();
+    if broken.is_empty() {
+        return;
+    }
+    let mut names: Vec<String> = broken.iter().map(|e| e.name.clone()).collect();
+    names.dedup();
+    v.findings.push(Finding {
+        key: "broken",
+        level: Level::Look,
+        symbol: "bolt.slash",
+        title: format!("{} without a program", count(broken.len(), "startup item")),
+        proof: names.join(", "),
+        advice: "macOS still tries to start them, although their app is gone. If you remove them, you can undo it in History.".into(),
+        remove: broken
+            .iter()
+            // An app that opens at login may only be on a disk that is not connected.
+            .filter(|e| e.kind != startup::Kind::LoginItem)
+            .map(|e| (*e).clone())
+            .collect(),
+        go: Some(Go::Page("Show Startup", "startup")),
+    });
+}
+
+fn crashes(f: &Facts, v: &mut Verdict) {
     use reports::Kind;
     let all = reports::habits(&f.events);
     let days = count(DAYS as usize, "day");
-    let before = v.findings.len();
-    if let Some(h) = all.iter().find(|h| h.kind == Kind::Panic) {
+    let times = |n: usize| match n {
+        1 => format!("macOS recorded it once in the last {days}"),
+        n => format!("macOS recorded it {n} times in the last {days}"),
+    };
+    let now = |h: &&Habit| f.at - h.last < RECENT;
+    if let Some(h) = all.iter().filter(now).find(|h| h.kind == Kind::Panic) {
         v.findings.push(Finding {
             key: "panic",
             level: Level::Act,
             symbol: "exclamationmark.octagon",
             title: "macOS crashed and restarted".into(),
-            proof: format!(
-                "{} in the last {days}  ·  Last on {}",
-                fsutil::sentence(&times(h.times)),
-                fsutil::date(h.last)
-            ),
+            proof: format!("{}  ·  Last on {}", times(h.times), fsutil::date(h.last)),
             advice: "Mostly a driver, an accessory or damaged files. Check the startup disk, update macOS, and leave out accessories you added lately to see if it stops.".into(),
-            choices: vec![],
+            remove: vec![],
             go: Some(Go::Page("Show Maintenance", "maintenance")),
         });
     }
-    // Once can happen to any program. What comes back is a fault.
-    let often = |h: &&Habit| match h.kind {
-        Kind::Crash => h.times >= 3,
-        Kind::Hang => h.times >= 2,
-        // A single busy day of exporting or building is no habit; repeated days include macOS services.
-        Kind::Cpu => h.days >= 3,
-        Kind::DiskWrites => h.days >= 2 || h.max_writes_mb.is_some_and(|mb| mb >= 10_000.0),
-        Kind::Memory | Kind::Panic => false,
+    // Once can happen to any app. What comes back is a fault, and an update may bring the cure.
+    let often = |h: &&Habit| {
+        h.installed
+            && !h.apple
+            && match h.kind {
+                Kind::Crash => h.times >= 3,
+                Kind::Hang => h.times >= 2,
+                _ => false,
+            }
     };
-    for h in all.iter().filter(often).take(6) {
-        let (key, symbol, title) = match h.kind {
-            Kind::Crash => (
-                "crashes",
-                "exclamationmark.triangle",
-                format!("{} keeps crashing", h.name),
-            ),
-            Kind::Hang => ("hangs", "hourglass", format!("{} keeps freezing", h.name)),
-            Kind::DiskWrites => (
-                "writes",
-                "internaldrive",
-                format!("{} writes a lot to the disk", h.name),
-            ),
-            _ => (
-                "overuse",
-                "flame",
-                format!("{} often uses too much of the processor", h.name),
-            ),
-        };
-        let mut proof = format!(
-            "macOS recorded it {} in the last {days}  ·  Last on {}",
-            times(h.times),
-            fsutil::date(h.last)
-        );
-        if let Some(mb) = h.max_writes_mb {
-            proof += &format!("  ·  Largest report {}", human((mb * 1e6) as u64));
-        }
+    for h in all.iter().filter(now).filter(often).take(3) {
+        let crash = h.kind == Kind::Crash;
         v.findings.push(Finding {
-            key,
+            key: if crash { "crashes" } else { "hangs" },
             level: Level::Look,
-            symbol,
-            title,
-            proof,
-            advice: if h.apple {
-                "It is part of macOS. Install the latest macOS update; if it goes on, restart the Mac.".into()
-            } else if !h.app {
-                "It is not an app but a tool or a service. Update what it belongs to; if you do not know it, look for it in Startup.".into()
+            symbol: if crash {
+                "exclamationmark.triangle"
             } else {
-                "Update it first. If that does not help, reset or uninstall it in Uninstaller.".into()
+                "hourglass"
             },
-            choices: vec![],
-            go: match (h.apple, h.app) {
-                (true, _) => None,
-                (_, true) => Some(Go::Page("Check for Updates", "updates")),
-                _ => Some(Go::Page("Show Startup", "startup")),
+            title: if crash {
+                format!("{} keeps crashing", h.name)
+            } else {
+                format!("{} keeps freezing", h.name)
             },
+            proof: format!("{}  ·  Last on {}", times(h.times), fsutil::date(h.last)),
+            advice: "An update of the app may already fix it.".into(),
+            remove: vec![],
+            go: Some(Go::Page("Check for Updates", "updates")),
         });
     }
-    let steady = v.findings.len() == before;
-    let told = |name: &str| all.iter().filter(often).any(|h| h.name == name);
-    let new = f.usage_findings.iter().filter(|u| !told(&u.app_name));
-    for u in new.take(3) {
-        v.findings.push(Finding {
-            key: "usage",
-            level: match u.severity {
-                crate::usage::Impact::High => Level::Act,
-                _ => Level::Look,
+}
+
+// ---- what is running ----
+
+/// What is running apart from macOS itself, in the order it matters to the user, and how many
+/// more there are.
+pub fn running(f: &Facts) -> (Vec<Row>, usize) {
+    let mut v: Vec<(u8, Row)> = Vec::new();
+    for p in &f.programs {
+        let g = &p.group;
+        let (rank, note) = match (p.role, &g.app) {
+            _ if p.system => continue,
+            // Tools come and go by the dozen; only one that works is worth a row.
+            (_, None) if g.cpu < WORKING => continue,
+            (_, None) => (1, "A tool or a service at work".to_owned()),
+            (Role::Used, _) => (0, "You are using it".to_owned()),
+            (Role::Sound, _) => (1, "Playing sound".to_owned()),
+            (Role::Awake, _) => (
+                1,
+                "Keeps the Mac awake, so it may be working for you".into(),
+            ),
+            (Role::Busy, _) => (1, "Hard at work behind other windows, maybe for you".into()),
+            (Role::Idle(ago), _) => (
+                2,
+                match ago {
+                    Some(s) => format!("Open, last used {} ago", ago_words(s)),
+                    None => "Open behind other windows".to_owned(),
+                },
+            ),
+            (Role::Closed, _) => (3, "The app is closed, but a part of it still runs".into()),
+            // What macOS brings along runs for macOS.
+            (Role::Quiet, Some(a)) if a.starts_with("/System") => continue,
+            (Role::Quiet, _) => (4, "Works without a window".to_owned()),
+        };
+        let mut note = vec![note, format!("{} of memory", human_mem(g.mem))];
+        if p.translated {
+            note.push("Made for Intel Macs, so macOS has to translate it".into());
+        }
+        let open = matches!(
+            p.role,
+            Role::Sound | Role::Awake | Role::Busy | Role::Idle(_)
+        );
+        v.push((
+            rank,
+            Row {
+                name: g.name.clone(),
+                app: g.app.clone(),
+                note: note.join("  ·  "),
+                cpu: g.cpu,
+                gpu: p.gpu.filter(|g| *g >= 1.0),
+                hide: open && g.app.is_some(),
+                hidden: p.hidden,
+                quit: g.app.is_some() && matches!(p.role, Role::Idle(_) | Role::Closed),
+                group: g.clone(),
             },
-            symbol: "chart.bar",
-            title: u.what.clone(),
-            proof: u.why.clone(),
-            advice: u.help.clone(),
-            choices: vec![],
-            go: Some(Go::Usage("Show Usage", u.app_key.clone())),
+        ));
+    }
+    v.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(b.1.cpu.round().total_cmp(&a.1.cpu.round()))
+            .then(b.1.group.mem.cmp(&a.1.group.mem))
+    });
+    let mut v: Vec<Row> = v.into_iter().map(|r| r.1).collect();
+    let more = v.len().saturating_sub(ROWS);
+    v.truncate(ROWS);
+    let own: f64 = f
+        .programs
+        .iter()
+        .filter(|p| p.system && p.group.name != "kernel_task")
+        .map(|p| p.group.cpu)
+        .sum();
+    if own >= BUSY {
+        v.push(Row {
+            name: "macOS".into(),
+            app: None,
+            note:
+                "Background work, normal after an update or with many new files. It ends by itself"
+                    .into(),
+            cpu: own,
+            gpu: None,
+            hide: false,
+            hidden: false,
+            quit: false,
+            group: Group::default(),
         });
     }
-    if steady {
-        v.fine.push(Fine {
-            title: "Stability",
-            reading: format!("No app crashed or froze again and again in the last {days}"),
-        });
+    (v, more)
+}
+
+/// What is running, in one line.
+pub fn summary(rows: &[Row], more: usize) -> String {
+    let apps = rows.iter().filter(|r| r.app.is_some()).count() + more;
+    let mut v = vec![format!("{} running", count(apps, "app"))];
+    v.push(
+        match rows
+            .iter()
+            .max_by(|a, b| a.cpu.total_cmp(&b.cpu))
+            .filter(|r| r.cpu >= WORKING)
+        {
+            Some(r) => format!("{} works the hardest: {:.0}% of one core", r.name, r.cpu),
+            None => "None works hard".into(),
+        },
+    );
+    let idle = rows.iter().filter(|r| r.quit).count();
+    if idle > 0 {
+        v.push(format!("{} not in use", count(idle, "app")));
     }
+    v.join("  ·  ")
+}
+
+fn ago_words(s: i64) -> String {
+    let s = s.max(60) as usize;
+    if s < 3600 {
+        count(s / 60, "minute")
+    } else if s < 86_400 {
+        count(s / 3600, "hour")
+    } else {
+        count(s / 86_400, "day")
+    }
+}
+
+/// How many programs of other developers start by themselves.
+pub fn starting(f: &Facts) -> usize {
+    let own = crate::env::own_app();
+    f.startup
+        .iter()
+        .filter(|e| !e.label.starts_with("com.apple.") && (own.is_none() || e.owner != own))
+        .filter(|e| e.enabled && e.broken.is_none())
+        .count()
 }
 
 // ---- doing something about it ----
@@ -1047,52 +1133,25 @@ pub struct Outcome {
     pub ids: Vec<u64>,
 }
 
-/// Carries out what was chosen. Startup items first: an app that is quit must not come back.
-pub fn apply(env: &Env, fixes: &[Fix], ctl: &Ctl) -> Outcome {
+/// Removes startup items whose program is gone.
+pub fn apply(env: &Env, items: &[Entry], ctl: &Ctl) -> Outcome {
     let mut o = Outcome::default();
-    let mut order: Vec<&Fix> = Vec::new();
-    for f in fixes {
-        // One app can be the answer to several findings.
-        if !order.iter().any(|o| o.same(f)) {
-            order.push(f);
-        }
-    }
-    order.sort_by_key(|f| matches!(f, Fix::Quit(_)));
-    for f in order {
+    for e in items {
         if ctl.stopped() {
             break;
         }
-        let r: Report = match f {
-            Fix::Quit(g) => {
-                ctl.say(format!("Quitting {}", g.name));
-                match monitor::end(env, g, false) {
-                    Ok(()) => o.done += 1,
-                    Err(why) => o.failed.push(Failure {
-                        what: g.name.clone(),
-                        why,
-                    }),
-                }
-                continue;
-            }
-            Fix::TurnOff(e) => {
-                ctl.say(format!("Turning off {}", e.name));
-                startup::disable(env, e)
-            }
-            Fix::Remove(e) => {
-                ctl.say(format!("Removing {}", e.name));
-                startup::remove(env, e, crate::journal::Mode::Recoverable)
-            }
-        };
+        ctl.say(format!("Removing {}", e.name));
+        let r: Report = startup::remove(env, e, crate::journal::Mode::Recoverable);
         if r.cancelled && r.failed.is_empty() {
             o.failed.push(Failure {
-                what: f.name().to_owned(),
+                what: e.name.clone(),
                 why: "it was cancelled".into(),
             });
         } else if r.failed.is_empty() {
             o.done += 1;
         }
         o.failed.extend(r.failed.into_iter().map(|x| Failure {
-            what: f.name().to_owned(),
+            what: e.name.clone(),
             why: x.why,
         }));
         o.ids.extend(r.ids);
@@ -1100,30 +1159,13 @@ pub fn apply(env: &Env, fixes: &[Fix], ctl: &Ctl) -> Outcome {
     o
 }
 
-/// What changed for the better or worse, as measured before and after.
-pub fn compare(a: &Facts, b: &Facts) -> Vec<String> {
-    let mut v = Vec::new();
-    if let (Some(x), Some(y)) = (&a.memory, &b.memory) {
-        v.push(format!(
-            "Memory in use: {} before, {} now",
-            human_mem(x.used),
-            human_mem(y.used)
-        ));
-    }
-    if let (Some(x), Some(y)) = (a.fast, b.fast) {
-        v.push(format!("Fast cores: {x:.0}% busy before, {y:.0}% now"));
-    }
-    v
-}
-
-#[cfg(test)]
-pub(crate) mod tests {
+/// Made-up Macs for tests and previews: one in good order, one with every kind of trouble.
+#[cfg(any(test, debug_assertions))]
+pub mod sample {
     use super::*;
-    use crate::reports::Kind as K;
-    use crate::startup::Kind;
-    use crate::tests::fx::Fx;
+    use crate::reports::Kind;
 
-    fn program(name: &str, cpu: f64, fast: Option<f64>, mem: u64) -> Program {
+    pub fn program(name: &str, role: Role, cpu: f64, gpu: f64, mem: u64) -> Program {
         Program {
             group: Group {
                 name: name.into(),
@@ -1132,13 +1174,13 @@ pub(crate) mod tests {
                 mem,
                 ..Default::default()
             },
-            fast,
-            steady: fast.unwrap_or(0.0),
+            gpu: Some(gpu),
+            role,
             ..Default::default()
         }
     }
 
-    fn entry(name: &str, kind: Kind) -> Entry {
+    pub fn entry(name: &str, kind: startup::Kind) -> Entry {
         Entry {
             kind,
             name: name.into(),
@@ -1155,16 +1197,28 @@ pub(crate) mod tests {
         }
     }
 
-    /// A Mac with nothing to complain about.
-    fn well() -> Facts {
+    pub fn event(kind: Kind, name: &str, at: i64) -> Event {
+        Event {
+            kind,
+            name: name.into(),
+            apple: false,
+            app: true,
+            installed: true,
+            at,
+            writes_mb: None,
+        }
+    }
+
+    const POWER: &str = "Battery Power:\n lowpowermode 1\n displaysleep 5\n womp 0\n lessbright 1\nAC Power:\n lowpowermode 0\n displaysleep 0\n womp 1\n";
+
+    pub fn well() -> Facts {
+        const MB: u64 = 1 << 20;
         Facts {
-            cpu: Some(20.0),
-            fast: Some(10.0),
-            fast_cores: 4,
+            at: fsutil::now(),
             memory: Some(Memory {
                 total: 16 << 30,
-                used: 14 << 30,
-                swap_used: 2 << 30,
+                used: 11 << 30,
+                swap_used: 1 << 30,
                 pressure: Pressure::Normal,
                 ..Default::default()
             }),
@@ -1174,178 +1228,307 @@ pub(crate) mod tests {
                 name: "Macintosh HD".into(),
                 path: "/".into(),
                 total: 500_000_000_000,
-                free: 90_000_000_000,
-                available: 100_000_000_000,
+                free: 190_000_000_000,
+                available: 212_000_000_000,
                 removable: false,
                 snapshots: vec![],
             }),
+            battery: Some(Battery {
+                percent: 80,
+                charging: false,
+                plugged: false,
+                cycles: Some(120),
+                health: Some(94),
+                minutes_left: None,
+                minutes_to_full: None,
+                watts: None,
+                celsius: None,
+                adapter_watts: None,
+            }),
+            worn: Some(false),
+            programs: vec![
+                program("Pixel Forge", Role::Used, 214.0, 46.0, 2900 * MB),
+                program("Tidal Radio", Role::Sound, 3.0, 0.0, 310 * MB),
+                program("Render Barn", Role::Busy, 388.0, 0.0, 1800 * MB),
+                program(
+                    "Paper Trail",
+                    Role::Idle(Some(3 * 3600)),
+                    9.0,
+                    0.0,
+                    814 * MB,
+                ),
+                program(
+                    "Chatterbox",
+                    Role::Idle(Some(2 * 86_400)),
+                    0.4,
+                    0.0,
+                    620 * MB,
+                ),
+                program("Old Atlas", Role::Closed, 0.0, 0.0, 96 * MB),
+                program("Menu Weather", Role::Quiet, 0.1, 0.0, 44 * MB),
+            ],
+            startup: vec![entry("Menu Weather", startup::Kind::Agent)],
+            settings: settings(POWER, "1200\n", true),
             ..Default::default()
         }
     }
 
-    fn event(kind: K, name: &str, day: i64) -> Event {
-        Event {
-            kind,
-            name: name.into(),
-            apple: false,
-            app: name != "Baz",
-            at: 1_798_000_000 + day * 86_400,
-            writes_mb: None,
+    pub fn ill() -> Facts {
+        let mut f = well();
+        f.swapping = 20_000_000;
+        f.uptime = 9 * 86_400;
+        f.heat = Heat::Critical;
+        f.worn = Some(true);
+        if let Some(m) = &mut f.memory {
+            m.pressure = Pressure::Critical;
+            m.swap_used = 8 << 30;
+            m.used = 15 << 30;
         }
+        if let Some(b) = &mut f.battery {
+            b.health = Some(71);
+        }
+        if let Some(d) = &mut f.disk {
+            (d.free, d.available) = (2_000_000_000, 5_000_000_000);
+        }
+        f.startup.push(Entry {
+            broken: Some("gone".into()),
+            ..entry("Lost Helper", startup::Kind::Agent)
+        });
+        f.events = vec![event(Kind::Panic, "", f.at - 60)];
+        for n in 0..3 {
+            f.events
+                .push(event(Kind::Crash, "Paper Trail", f.at - 100 - n));
+            f.events
+                .push(event(Kind::Hang, "Chatterbox", f.at - 200 - n));
+        }
+        f.programs.push(Program {
+            system: true,
+            ..program("mds_stores", Role::Quiet, 150.0, 0.0, 1 << 30)
+        });
+        f.programs.push(Program {
+            translated: true,
+            ..program("Old Scanner", Role::Awake, 1.0, 0.0, 1 << 27)
+        });
+        let mut tool = program("encode", Role::Quiet, 99.0, 0.0, 1 << 27);
+        tool.group.app = None;
+        f.programs.push(tool);
+        f.unchecked = vec!["could not read /Library/Logs/DiagnosticReports".into()];
+        f
     }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::sample::{entry, event, ill, program, well};
+    use super::*;
+    use crate::reports::Kind as K;
+    use crate::startup::Kind;
+    use crate::tests::fx::Fx;
 
     fn keys(f: &Facts) -> Vec<&'static str> {
         judge(f).findings.iter().map(|f| f.key).collect()
     }
 
-    /// A Mac with every kind of trouble, for checking texts.
-    pub fn ill() -> Vec<Facts> {
-        let mut a = well();
-        a.fast = Some(95.0);
-        a.swapping = 20_000_000;
-        a.uptime = 9 * 86_400;
-        a.heat = Heat::Critical;
-        a.low_power = true;
-        if let Some(m) = &mut a.memory {
-            m.pressure = Pressure::Critical;
-            m.swap_used = 8 << 30;
-        }
-        if let Some(d) = &mut a.disk {
-            (d.free, d.available) = (2_000_000_000, 5_000_000_000);
-        }
-        a.programs = vec![
-            program("Foo", 210.0, Some(200.0), 3 << 30),
-            program("Bar", 120.0, Some(110.0), 1 << 30),
-            Program {
-                translated: true,
-                ..program("Old", 1.0, Some(1.0), 1 << 20)
-            },
-            Program {
-                system: true,
-                ..program("WindowServer", 80.0, None, 1 << 30)
-            },
-            Program {
-                system: true,
-                ..program("mds_stores", 150.0, None, 1 << 30)
-            },
-            program("Guard", 130.0, None, 1 << 30),
-        ];
-        a.startup = (0..9)
-            .map(|n| entry(&format!("Agent{n}"), Kind::Agent))
-            .collect();
-        a.startup_mem.insert(a.startup[0].key(), 300 << 20);
-        a.startup.push(Entry {
-            broken: Some("gone".into()),
-            ..entry("Gone", Kind::Daemon)
-        });
-        a.events = vec![event(K::Panic, "", 0), event(K::Memory, "", 0)];
-        for n in 0..3 {
-            for (k, name) in [(K::Crash, "Foo"), (K::Hang, "Bar"), (K::Cpu, "Baz")] {
-                a.events.push(event(k, name, n));
-            }
-        }
-        a.unchecked = vec!["could not read /Library/Logs/DiagnosticReports".into()];
-        let mut b = well();
-        b.programs = vec![program("Foo", 100.0, Some(100.0), 3 << 30)];
-        b.heat = Heat::Serious;
-        if let Some(m) = &mut b.memory {
-            m.pressure = Pressure::Warning;
-        }
-        if let Some(d) = &mut b.disk {
-            (d.free, d.available) = (2_000_000_000, 30_000_000_000);
-        }
-        b.startup = a.startup[1..9].to_vec();
-        b.events = (0..3)
-            .map(|n| Event {
-                apple: true,
-                ..event(K::Crash, "Finder", n)
-            })
-            .collect();
-        let mut c = well();
-        if let Some(d) = &mut c.disk {
-            d.free = 2_000_000_000;
-        }
-        c.startup = a.startup[..2].to_vec();
-        c.events = vec![event(K::Memory, "", 0)];
-        vec![a, b, c, well()]
+    fn row(f: &Facts, name: &str) -> Row {
+        running(f)
+            .0
+            .into_iter()
+            .find(|r| r.name == name)
+            .unwrap_or_else(|| panic!("{name} is not listed"))
     }
 
     #[test]
     fn a_healthy_mac_is_left_alone() {
         // Memory that is nearly all in use and some swap are normal.
-        let v = judge(&well());
+        let mut f = well();
+        f.memory.as_mut().unwrap().used = 15 << 30;
+        let v = judge(&f);
         assert!(v.findings.is_empty(), "{:?}", v.findings);
-        assert_eq!(v.title(), "Owl found nothing that slows this Mac down");
-        let fine: Vec<_> = v.fine.iter().map(|f| f.title).collect();
+        assert_eq!(v.title(), "Everything is normal");
+        let t: Vec<_> = v.tiles.iter().map(|t| (t.title, t.word)).collect();
         assert_eq!(
-            fine,
+            t,
             [
-                "Memory",
-                "Processor",
-                "Heat",
-                "Storage",
-                "Startup",
-                "Stability"
+                ("Memory", "Normal"),
+                ("Heat", "Normal"),
+                ("Disk", "Normal"),
+                ("Battery", "Normal")
             ]
         );
     }
 
     #[test]
-    fn background_work_is_not_a_slow_app() {
+    fn what_was_not_read_is_not_called_normal() {
         let mut f = well();
-        f.programs = vec![program("Indexer", 300.0, Some(5.0), 1 << 30)];
-        assert!(keys(&f).is_empty(), "it only uses efficiency cores");
-        (f.programs[0].fast, f.programs[0].steady) = (Some(120.0), 110.0);
-        assert_eq!(keys(&f), ["processor"]);
-        assert_eq!(judge(&f).findings[0].level, Level::Look);
-        f.fast = Some(90.0);
-        assert_eq!(judge(&f).findings[0].level, Level::Act);
-        // Part of macOS: nothing to quit, and it ends by itself.
-        f.programs[0].system = true;
+        (f.memory, f.disk, f.worn, f.heat) = (None, None, None, Heat::Unknown);
         let v = judge(&f);
-        assert_eq!((v.findings[0].key, v.open()), ("macos", 0));
-        assert!(v.findings[0].choices.is_empty());
+        assert!(v.tiles.iter().all(|t| t.state == State::Unknown));
+        assert!(v.title().contains("not everything could be checked"));
+        f.battery = None;
+        assert_eq!(judge(&f).tiles.len(), 3, "a Mac without a battery");
     }
 
     #[test]
-    fn nothing_that_may_lose_work_is_chosen_beforehand() {
-        for f in ill() {
-            for x in judge(&f).findings.iter().flat_map(|f| &f.choices) {
-                assert!(!x.on || matches!(x.fix, Fix::Remove(_)), "{x:?}");
-            }
-        }
+    fn trouble_is_called_by_its_name() {
         let mut f = well();
-        f.startup = vec![Entry {
-            broken: Some("gone".into()),
-            ..entry("Stick", Kind::LoginItem)
-        }];
-        assert!(!judge(&f).findings[0].choices[0].on);
+        f.disk.as_mut().unwrap().available = 8_000_000_000;
+        let v = judge(&f);
+        assert_eq!(v.title(), "The startup disk is almost full");
+        assert_eq!(v.tiles[2].word, "Almost full");
+        let v = judge(&ill());
+        assert_eq!(v.findings[0].key, "memory", "what is felt most");
+        assert!(v.findings[0].proof.contains("Pixel Forge uses the most"));
+        assert!(v.findings.is_sorted_by_key(|f| f.level));
+        assert!(v.tiles.iter().all(|t| t.state == State::Trouble));
+        let mut k = keys(&ill());
+        k.sort_unstable();
+        assert_eq!(
+            k,
+            [
+                "battery", "broken", "crashes", "hangs", "heat", "memory", "panic", "storage"
+            ]
+        );
     }
 
     #[test]
-    fn what_hurts_most_comes_first() {
-        let v = judge(&ill()[0]);
-        assert_eq!(v.findings[0].key, "memory");
-        assert!(v.findings.is_sorted_by_key(|f| f.level));
-        assert_eq!(v.findings.last().unwrap().key, "macos");
-        for k in [
-            "memory",
-            "processor",
-            "heat",
-            "storage",
-            "panic",
-            "lowpower",
-            "drawing",
-            "intel",
-            "broken",
-            "startup",
-            "crashes",
-            "hangs",
-            "overuse",
-            "service",
-        ] {
-            assert!(v.findings.iter().any(|f| f.key == k), "{k}");
+    fn hard_work_is_no_trouble() {
+        let mut f = well();
+        for p in &mut f.programs {
+            p.group.cpu = 700.0;
         }
+        assert!(keys(&f).is_empty());
+    }
+
+    #[test]
+    fn what_the_user_works_with_is_not_offered_to_be_quit() {
+        let mut f = well();
+        f.programs.extend([
+            program("Castle Game", Role::Awake, 120.0, 40.0, 1 << 30),
+            Program {
+                system: true,
+                ..program("Finder", Role::Idle(None), 1.0, 0.0, 1 << 28)
+            },
+        ]);
+        for (name, hide, quit) in [
+            ("Castle Game", true, false),
+            ("Pixel Forge", false, false),
+            ("Tidal Radio", true, false),
+            ("Render Barn", true, false),
+            ("Paper Trail", true, true),
+            ("Old Atlas", false, true),
+            ("Menu Weather", false, false),
+        ] {
+            let r = row(&f, name);
+            assert_eq!((r.hide, r.quit), (hide, quit), "{name}");
+        }
+        assert!(!running(&f).0.iter().any(|r| r.name == "Finder"));
+    }
+
+    #[test]
+    fn rows_come_in_the_order_they_matter() {
+        let names: Vec<String> = running(&well()).0.into_iter().map(|r| r.name).collect();
+        assert_eq!(
+            names,
+            [
+                "Pixel Forge",
+                "Render Barn",
+                "Tidal Radio",
+                "Paper Trail",
+                "Chatterbox",
+                "Old Atlas",
+                "Menu Weather"
+            ]
+        );
+        let mut f = well();
+        for n in 0..30 {
+            f.programs
+                .push(program(&format!("Tray{n}"), Role::Quiet, 0.0, 0.0, 1 << 20));
+        }
+        let (v, more) = running(&f);
+        assert_eq!((v.len(), more), (ROWS, 37 - ROWS));
+    }
+
+    #[test]
+    fn one_line_says_what_is_running() {
+        let (mut v, _) = running(&well());
+        assert_eq!(
+            summary(&v, 2),
+            "9 apps running  ·  Render Barn works the hardest: 388% of one core  ·  3 apps not in use"
+        );
+        v.retain(|r| r.cpu < 1.0 && !r.quit);
+        assert_eq!(summary(&v, 0), "1 app running  ·  None works hard");
+    }
+
+    #[test]
+    fn tells_a_used_app_from_a_forgotten_one() {
+        let app = PathBuf::from("/Applications/Foo.app");
+        let g = Group {
+            name: "Foo".into(),
+            app: Some(app.clone()),
+            procs: [7, 8]
+                .map(|pid| monitor::Proc {
+                    pid,
+                    ..Default::default()
+                })
+                .into(),
+            ..Default::default()
+        };
+        let mut n = Now {
+            at: 100_000,
+            open: vec![
+                Open {
+                    pid: 8,
+                    ..Default::default()
+                },
+                Open {
+                    pid: 7,
+                    regular: true,
+                    hidden: true,
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(n.main(&g).map(|o| o.pid), Some(7), "not its helper");
+        assert_eq!(n.role(&g, None), Role::Idle(None), "nothing was recorded");
+        n.fronts.insert(app.clone(), 100_000 - 7200);
+        assert_eq!(n.role(&g, None), Role::Idle(Some(7200)));
+        assert_eq!(n.role(&g, Some(50.0)), Role::Busy);
+        n.awake.insert(7);
+        assert_eq!(n.role(&g, None), Role::Awake);
+        n.sound.insert(8);
+        assert_eq!(n.role(&g, None), Role::Sound, "a helper plays it");
+        n.front = Some(7);
+        assert_eq!(n.role(&g, None), Role::Used);
+        n.front = None;
+        n.fronts.insert(app.clone(), 99_900);
+        assert_eq!(n.role(&g, None), Role::Used, "a moment ago");
+        // The app is gone, a helper stayed.
+        n.open.clear();
+        assert_eq!(n.role(&g, None), Role::Closed);
+        n.starts.insert(app.clone());
+        assert_eq!(n.role(&g, None), Role::Quiet, "it is meant to run");
+        n.starts.clear();
+        n.fronts.clear();
+        assert_eq!(n.role(&g, None), Role::Quiet, "nobody opened it");
+    }
+
+    #[test]
+    fn settings_say_how_they_are_set() {
+        let p = "Battery Power:\n Sleep On Power Button 1\n lowpowermode         1\n displaysleep         2\n womp                 0\n lessbright           1\nAC Power:\n lowpowermode         0\n displaysleep         120\n womp                 0\n";
+        let now = |v: &[Setting], k: &str| v.iter().find(|s| s.key == k).unwrap().now.clone();
+        let v = settings(p, "300\n", true);
+        assert_eq!(now(&v, "lowpower"), ["On battery: On", "Plugged in: Off"]);
+        assert_eq!(
+            now(&v, "display"),
+            ["On battery: After 2 minutes", "Plugged in: After 2 hours"]
+        );
+        assert_eq!(now(&v, "wake"), ["Off"], "the same for both is said once");
+        assert_eq!(now(&v, "dim"), ["On"]);
+        assert_eq!(now(&v, "saver"), ["After 5 minutes"]);
+        assert!(now(&v, "limit").is_empty(), "nothing is guessed");
+        let v = settings("AC Power:\n displaysleep 0\n", "", false);
+        assert_eq!(now(&v, "display"), ["Never"]);
+        assert!(now(&v, "saver").is_empty() && !v.iter().any(|s| s.key == "limit"));
     }
 
     #[test]
@@ -1356,12 +1539,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn one_crash_is_no_habit() {
+    fn trouble_that_is_over_is_not_brought_up_again() {
         let mut f = well();
-        f.events = vec![event(K::Crash, "Foo", 0), event(K::Crash, "Foo", 1)];
-        assert!(keys(&f).is_empty());
-        // A day of exporting videos is no habit either.
-        f.events = (0..9).map(|_| event(K::Cpu, "Bar", 0)).collect();
+        let crash = |ago: i64| event(K::Crash, "Paper Trail", f.at - ago);
+        let (two, old) = (
+            vec![crash(1), crash(2)],
+            vec![crash(3 * 86_400), crash(4 * 86_400), crash(5 * 86_400)],
+        );
+        f.events = two.clone();
+        assert!(keys(&f).is_empty(), "twice is no habit");
+        f.events = old.clone();
+        assert!(keys(&f).is_empty(), "it stopped");
+        f.events = [two, old].concat();
+        assert_eq!(keys(&f), ["crashes"]);
+        // Nothing can be done about what is gone, and heavy use alone is no fault.
+        f.events.iter_mut().for_each(|e| e.installed = false);
+        f.events
+            .extend((0..9).map(|_| event(K::DiskWrites, "tool", f.at)));
+        f.events.push(event(K::Memory, "", f.at));
         assert!(keys(&f).is_empty());
     }
 
@@ -1374,19 +1569,24 @@ pub(crate) mod tests {
             std::path::Path::new("/usr/local/bin/gone"),
         );
         let ctl = Ctl::default();
-        let v = judge(&gather(&f.env, &ctl).unwrap());
-        let b = v.findings.iter().find(|f| f.key == "broken").unwrap();
-        let fixes: Vec<Fix> = b
-            .choices
-            .iter()
-            .filter(|c| c.on)
-            .map(|c| c.fix.clone())
-            .collect();
-        let o = apply(&f.env, &fixes, &ctl);
+        let find = || judge(&gather(&f.env, &ctl).unwrap()).findings;
+        let v = find();
+        let b = v.iter().find(|f| f.key == "broken").unwrap();
+        let o = apply(&f.env, &b.remove, &ctl);
         assert!(o.failed.is_empty() && o.done == 1 && !p.exists(), "{o:?}");
-        assert!(judge(&gather(&f.env, &ctl).unwrap()).findings.is_empty());
+        assert!(find().is_empty());
         crate::ops::undo(&f.env, o.ids[0], &ctl);
         assert!(p.exists());
+    }
+
+    #[test]
+    fn an_app_on_a_disk_that_is_away_is_not_removed() {
+        let mut f = well();
+        f.startup = vec![Entry {
+            broken: Some("gone".into()),
+            ..entry("Stick", Kind::LoginItem)
+        }];
+        assert!(judge(&f).findings[0].remove.is_empty());
     }
 
     #[test]
@@ -1408,36 +1608,6 @@ pub(crate) mod tests {
         // An app that was not used for hours comes back from the disk: 100 MB at once.
         f.swapping = 10_000_000;
         assert!(keys(&f).is_empty(), "macOS reports no pressure");
-    }
-
-    #[test]
-    fn loading_a_page_is_not_a_stuck_app() {
-        let t = Instant::now();
-        let slices = |ms: &[u64]| {
-            let mut sum = 0;
-            let mut v = vec![Slice {
-                at: t,
-                ns: [(7, 0)].into(),
-            }];
-            for (n, x) in ms.iter().enumerate() {
-                sum += x * 1_000_000;
-                v.push(Slice {
-                    at: t + SLICE * (n as u32 + 1),
-                    ns: [(7, sum)].into(),
-                });
-            }
-            v
-        };
-        // Both use 100% of a core on average.
-        let (burst, stuck) = (slices(&[5000, 4000, 1000, 0, 0]), slices(&[2000; 5]));
-        assert_eq!(rates(&burst, &[7]), Some((100.0, 0.0)));
-        assert_eq!(rates(&stuck, &[7, 8]), Some((100.0, 100.0)));
-        assert_eq!(rates(&stuck, &[8]), None, "a process that cannot be read");
-        let mut f = well();
-        f.programs = vec![program("Foo", 100.0, Some(100.0), 1 << 30)];
-        assert_eq!(keys(&f), ["processor"]);
-        f.programs[0].steady = 0.0;
-        assert!(keys(&f).is_empty());
     }
 
     fn calm() -> (monitor::Snap, Vec<(i64, f32)>) {
@@ -1528,134 +1698,60 @@ pub(crate) mod tests {
         assert!(!glance(&s, &busy, Heat::Nominal).trouble, "it is over");
     }
 
-    #[test]
-    fn a_tool_is_not_opened_again() {
-        let mut f = well();
-        f.programs = vec![program("Foo", 100.0, Some(100.0), 1 << 30)];
-        f.programs[0].group.app = None;
-        let x = &judge(&f).findings[0];
-        assert!(x.choices.is_empty() && x.advice.ends_with("quit it in Processes."));
-    }
-
-    #[test]
-    fn memory_that_ran_out_last_week_is_not_short_now() {
-        let mut f = well();
-        f.events = vec![event(K::Memory, "", 0)];
-        f.programs = vec![program("Foo", 1.0, Some(1.0), 3 << 30)];
-        let v = judge(&f);
-        assert_eq!(
-            v.findings[0].title,
-            "Memory ran out lately, but is enough now"
-        );
-        assert!(
-            v.findings[0].choices.is_empty(),
-            "quitting now helps nobody"
-        );
-    }
-
-    #[test]
-    fn an_app_is_quit_once() {
-        let f = Fx::new();
-        let g = Group {
-            name: "Foo".into(),
-            procs: vec![],
-            ..Default::default()
-        };
-        let o = apply(
-            &f.env,
-            &[Fix::Quit(g.clone()), Fix::Quit(g)],
-            &Ctl::default(),
-        );
-        assert_eq!(o.done + o.failed.len(), 1);
-    }
-
-    #[test]
-    fn a_disk_that_is_away_is_not_a_deleted_app() {
-        let mut f = well();
-        f.startup = vec![Entry {
-            broken: Some("gone".into()),
-            ..entry("Stick", Kind::LoginItem)
-        }];
-        assert!(!judge(&f).findings[0].title.contains("deleted"));
-    }
-
-    #[test]
-    fn owl_does_not_put_words_in_the_mouth_of_macos() {
-        for x in judge(&well()).fine {
-            assert!(!x.reading.contains("macOS needs"), "{}", x.reading);
-        }
-    }
-
     /// The window shows all of this, so all of it needs a translation.
     #[test]
-    fn every_verdict_speaks_vietnamese() {
+    fn everything_about_the_mac_speaks_vietnamese() {
         use crate::i18n::{Lang, set, tr};
         let mut all: Vec<String> = Vec::new();
-        let mut ill = ill();
-        let mut tool = well();
-        tool.programs = vec![program("Foo", 100.0, Some(100.0), 1 << 30)];
-        tool.programs[0].group.app = None;
-        ill.push(tool);
-        for f in &ill {
+        let mut bad = ill();
+        bad.programs
+            .push(program("Bare", Role::Idle(None), 0.0, 0.0, 1 << 20));
+        let mut tight = well();
+        tight.memory.as_mut().unwrap().pressure = Pressure::Warning;
+        tight.heat = Heat::Serious;
+        tight.disk.as_mut().unwrap().available = 30_000_000_000;
+        let mut later = well();
+        later.disk.as_mut().unwrap().free = 2_000_000_000;
+        let mut blind = well();
+        (blind.memory, blind.settings) =
+            (None, settings("AC Power:\n displaysleep 5\n", "0", false));
+        for f in [&bad, &tight, &later, &blind, &well()] {
             let v = judge(f);
             all.push(v.title());
+            for t in &v.tiles {
+                all.extend([t.title.into(), t.word.into(), t.reading.clone()]);
+            }
             for x in &v.findings {
-                // The names of programs of macOS stand alone.
-                let proof = (x.key != "macos" && x.key != "intel").then(|| x.proof.clone());
-                all.extend(proof);
                 all.extend([x.title.clone(), x.advice.clone()]);
-                all.extend(x.choices.iter().map(|c| c.what.clone()));
-                if let Some(Go::Page(n, _) | Go::Settings(n, _) | Go::Usage(n, _)) = &x.go {
+                // Names stand alone.
+                all.extend((x.key != "broken").then(|| x.proof.clone()));
+                if let Some(Go::Page(n, _) | Go::Settings(n, _)) = &x.go {
                     all.push((*n).into());
                 }
             }
-            for x in &v.fine {
-                all.extend([x.title.into(), x.reading.clone()]);
+            let (rows, more) = running(f);
+            all.push(summary(&rows, more));
+            all.extend(rows.into_iter().map(|r| r.note));
+            for s in &f.settings {
+                all.extend([s.title.into(), s.about.into()]);
+                all.extend(s.now.clone());
             }
             all.extend(v.unchecked.iter().map(|u| fsutil::sentence(u)));
         }
-        all.extend(compare(&ill[0], &ill[1]));
         set(Lang::Vi);
         // Every part on its own: one that stayed English would hide between the others.
-        let gone: Vec<&str> = all
+        let mut gone: Vec<&str> = all
             .iter()
             .flat_map(|s| s.split("  ·  "))
-            .filter(|s| tr(s) == **s)
+            .filter(|s| !s.is_empty() && tr(s) == **s)
             .collect();
-        let sample = tr(&judge(&ill[0]).findings[0].proof);
+        let sample = tr(&row(&well(), "Paper Trail").note);
         set(Lang::En);
+        gone.dedup();
         assert!(gone.is_empty(), "no translation for:\n{}", gone.join("\n"));
         assert_eq!(
             sample,
-            "Đang dùng 14,0 GB trên 16,0 GB, 8,0 GB đã chuyển ra ổ đĩa  ·  20,0 MB/s qua lại giữa bộ nhớ và ổ đĩa  ·  Hết bộ nhớ một lần trong 7 ngày qua"
+            "Đang mở, dùng lần cuối 3 giờ trước  ·  814 MB bộ nhớ"
         );
-    }
-
-    /// The one number everything about the processor rests on.
-    #[test]
-    fn background_time_is_not_fast_time() {
-        let me = std::process::id() as i32;
-        let burn = |qos: libc::qos_class_t| {
-            let a = (proc::usage(me).unwrap().cpu_ns, proc::fast_ns(me).unwrap());
-            std::thread::spawn(move || {
-                // SAFETY: changes only this thread.
-                unsafe { libc::pthread_set_qos_class_self_np(qos, 0) };
-                let t = Instant::now();
-                while t.elapsed() < Duration::from_millis(300) {
-                    std::hint::spin_loop();
-                }
-            })
-            .join()
-            .unwrap();
-            let b = (proc::usage(me).unwrap().cpu_ns, proc::fast_ns(me).unwrap());
-            (b.0 - a.0, b.1 - a.1)
-        };
-        // A virtual Mac does not count the time on fast cores.
-        if crate::sys::host::number("kern.hv_vmm_present") == Some(1) {
-            return;
-        }
-        // Other tests run in this process too, so only what must hold with them is checked.
-        let (all, fast) = burn(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE);
-        assert!(fast > 0 && fast <= all + 50_000_000, "{fast} of {all}");
     }
 }

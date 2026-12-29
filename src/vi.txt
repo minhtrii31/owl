@@ -1341,61 +1341,24 @@ There is nothing for you to do. Only software that ran as root could have left s
 @change → thay đổi
 @more item → mục nữa
 Optimize → Tối ưu
-Optimize {c} → Tối ưu {}
 Checking this Mac → Đang kiểm tra máy Mac này
 Watching what the Mac is doing → Đang theo dõi máy Mac hoạt động
-Optimizing → Đang tối ưu
-Turning off {} → Đang tắt {}
-Stopped before everything was done → Đã dừng khi chưa làm xong tất cả
 The check was stopped → Đã dừng kiểm tra
 Checking takes about ten seconds and changes nothing. → Kiểm tra mất khoảng mười giây và không thay đổi gì.
-In good order → Đang ổn
-Owl does not empty memory or clear caches as a routine: macOS and your apps would only fill them again, and be slower meanwhile. → Owl không giải phóng bộ nhớ hay xóa bộ nhớ đệm định kỳ: macOS và ứng dụng sẽ phải nạp lại từ đầu, và chậm hơn trong lúc đó.
 Measured for 10 seconds. Nothing leaves this Mac. → Đo trong 10 giây. Không dữ liệu nào rời khỏi máy Mac này.
-There is nothing to do, and Owl leaves alone what works. If this Mac is slow only now and then, check again at that moment. → Không cần làm gì, và cái gì đang chạy tốt thì Owl để yên. Nếu máy chỉ thỉnh thoảng mới chậm, hãy kiểm tra lại đúng lúc đó.
-What you feel most comes first. Tick what you want done; nothing happens before you click Optimize. → Điều ảnh hưởng nhiều nhất nằm trên cùng. Hãy chọn những gì bạn muốn làm; chưa có gì thay đổi cho tới khi bạn bấm Tối ưu.
-Something makes this Mac slow or unstable → Có thứ đang làm máy Mac này chậm hoặc kém ổn định
-Some things could run better → Có vài điểm có thể chạy tốt hơn
-Owl found nothing that slows this Mac down → Owl không thấy gì làm chậm máy Mac này
 {c} done → Đã thực hiện {}
-Memory in use: {s} before, {s} now → Bộ nhớ đang dùng: trước {}, giờ {}
-Fast cores: {s} busy before, {s} now → Lõi nhanh: trước bận {}, giờ {}
 Quit {} → Thoát {}
 Remove {} → Xóa {}
 {s} of one core → {} của một lõi
 Memory is short, so apps wait for the disk → Thiếu bộ nhớ nên ứng dụng phải chờ ổ đĩa
 Memory is getting short → Bộ nhớ sắp thiếu
-Enough: {s} of {s} in use, no pressure → Đủ dùng: đang dùng {} trên {}, không bị áp lực
-{s} of {s} in use, {s} moved to the disk → Đang dùng {} trên {}, {} đã chuyển ra ổ đĩa
-{s} between memory and disk → {} qua lại giữa bộ nhớ và ổ đĩa
-ran out once in the last {c} → Hết bộ nhớ một lần trong {} qua
-ran out {n} times in the last {c} → Hết bộ nhớ {} lần trong {} qua
-Quit apps you do not need now. This Mac has also been on for more than a week; a restart empties what has piled up. → Hãy thoát những ứng dụng chưa cần dùng. Máy cũng đã chạy liên tục hơn một tuần; khởi động lại sẽ dọn những gì tích tụ.
-Quit apps you do not need now. Browsers give memory back when you close tabs. → Hãy thoát những ứng dụng chưa cần dùng. Trình duyệt sẽ trả lại bộ nhớ khi bạn đóng bớt thẻ.
-{} keeps the processor busy → {} đang chiếm bộ xử lý
-{c} keep the processor busy → {} đang chiếm bộ xử lý
-{n} of {n} fast cores, measured for 10 seconds → Chiếm {} trên {} lõi nhanh, đo trong 10 giây
-Fast cores {s} busy → Lõi nhanh bận {}
-Fine while it works on something for you, such as a video or a build. If not, it is stuck: quit it and open it again. → Bình thường nếu nó đang làm việc cho bạn, như xuất video hay biên dịch. Nếu không thì nó đã bị kẹt: hãy thoát rồi mở lại.
-Drawing windows takes a lot of work → Việc vẽ cửa sổ đang tốn nhiều sức
-WindowServer uses {s} of one core → WindowServer dùng {} của một lõi
-Close windows you do not need. Reduce Transparency in the display settings for accessibility makes every window cheaper to draw. → Hãy đóng những cửa sổ không cần. Bật Giảm độ trong suốt trong phần Trợ năng > Màn hình giúp mọi cửa sổ nhẹ hơn.
 Open Settings → Mở Cài đặt
-macOS is working in the background → macOS đang làm việc trong nền
-Normal after a restart, an update or many new files. Leave the Mac on and plugged in, and it ends by itself. Stopping it only makes it start again. → Bình thường sau khi khởi động lại, cập nhật hoặc có nhiều tệp mới. Cứ để máy bật và cắm sạc, việc này sẽ tự xong. Nếu dừng ngang, nó sẽ phải làm lại.
-{c} made for Intel Macs → {} dành cho máy Mac Intel
-macOS has to translate it while it runs. A version for Apple silicon is faster and uses less energy; look for one on the developer's website. → macOS phải dịch ứng dụng trong lúc chạy. Bản dành cho Apple silicon nhanh hơn và ít tốn pin hơn; hãy tìm trên trang web của nhà phát triển.
 Processor → Bộ xử lý
-No app holds it up. Fast cores {s} busy, all cores {s} → Không ứng dụng nào chiếm dụng. Lõi nhanh bận {}, toàn bộ {}
 This Mac is hot, so macOS slows it down → Máy đang nóng nên macOS giảm tốc độ
 macOS reports the highest heat level → macOS báo mức nhiệt cao nhất
 macOS reports a high heat level → macOS báo mức nhiệt cao
-Put it on a hard surface, keep the vents free and out of the sun. Quitting what works hardest cools it soonest. → Hãy đặt máy trên mặt phẳng cứng, để thoáng khe tản nhiệt và tránh nắng. Thoát ứng dụng nặng nhất là cách làm mát nhanh nhất.
 Heat → Nhiệt
 Not slowed down by heat → Không bị chậm vì nóng
-Low Power Mode is on → Đang bật Chế độ nguồn điện thấp
-macOS runs the processor slower to save energy → macOS cho bộ xử lý chạy chậm lại để tiết kiệm pin
-Good for a long day on battery. For full speed, turn it off or allow it only on battery. → Hữu ích khi dùng pin cả ngày. Muốn máy chạy hết tốc độ, hãy tắt hoặc chỉ bật khi dùng pin.
 {s} free now → {} trống ngay lúc này
 The startup disk is almost full → Ổ đĩa khởi động gần đầy
 The startup disk is filling up → Ổ đĩa khởi động đang đầy dần
@@ -1404,17 +1367,8 @@ Clean Up → Dọn dẹp
 Most of the available space is not free yet → Phần lớn dung lượng khả dụng chưa thực sự trống
 macOS still has to delete snapshots and caches to make this room, and that can take a while or fail. If a copy or an update says the disk is full, delete the local snapshots. → macOS còn phải xóa ảnh chụp nhanh và bộ nhớ đệm mới có chỗ này, việc đó có thể mất thời gian hoặc không thành công. Nếu khi sao chép hay cập nhật máy báo đầy ổ đĩa, hãy xóa các ảnh chụp nhanh cục bộ.
 Show Maintenance → Xem Bảo trì
-{s} available, more than the {s} Owl recommends → Còn trống {}, nhiều hơn mức {} Owl khuyên giữ
 {c} without a program → {} không còn chương trình
-What they start is not on this Mac, mostly because the app was deleted → Chương trình chúng khởi động không có trên máy, thường là vì ứng dụng đã bị xóa
-macOS tries to start them in vain, some of them again and again. You can undo removing them in History. → macOS vẫn cố khởi động chúng vô ích, có mục lặp đi lặp lại. Nếu xóa, bạn có thể hoàn tác trong Lịch sử.
-{c} start by themselves → {} tự khởi động
-They use {s} of memory now → Đang dùng {} bộ nhớ
-A new Mac has none of these → Máy Mac mới không có mục nào như vậy
-Turn off what you do not need all the time; the app still works when you open it. Keep what protects the Mac, syncs files or drives a device. → Hãy tắt những gì bạn không cần chạy thường trực; ứng dụng vẫn hoạt động khi bạn mở. Nên giữ những mục bảo vệ máy, đồng bộ tệp hoặc điều khiển thiết bị.
 Show Startup → Xem Khởi động
-Nothing of other developers starts by itself → Không có gì của nhà phát triển khác tự khởi động
-Only {c} in the startup list → Chỉ {} tự khởi động
 macOS crashed and restarted → macOS bị sập và khởi động lại
 once in the last {c} → Một lần trong {} qua
 {n} times in the last {c} → {} lần trong {} qua
@@ -1422,25 +1376,97 @@ Last on {} → Gần nhất {}
 Mostly a driver, an accessory or damaged files. Check the startup disk, update macOS, and leave out accessories you added lately to see if it stops. → Thường do trình điều khiển, phụ kiện hoặc tệp bị hỏng. Hãy kiểm tra ổ đĩa khởi động, cập nhật macOS và thử rút các phụ kiện mới thêm gần đây.
 {} keeps crashing → {} liên tục bị sập
 {} keeps freezing → {} liên tục bị treo
-{} often uses too much of the processor → {} thường xuyên chiếm quá nhiều bộ xử lý
 macOS recorded it once in the last {c} → macOS ghi nhận một lần trong {} qua
 macOS recorded it {n} times in the last {c} → macOS ghi nhận {} lần trong {} qua
-It is part of macOS. Install the latest macOS update; if it goes on, restart the Mac. → Đây là một phần của macOS. Hãy cài bản cập nhật macOS mới nhất; nếu vẫn còn, hãy khởi động lại máy.
-Update it first. If that does not help, reset or uninstall it in Uninstaller. → Trước hết hãy cập nhật ứng dụng. Nếu không đỡ, hãy đặt lại hoặc gỡ nó trong Gỡ cài đặt.
 Check for Updates → Kiểm tra cập nhật
-Stability → Độ ổn định
-No app crashed or froze again and again in the last {c} → Không ứng dụng nào bị sập hay treo nhiều lần trong {} qua
 could not read {} → không đọc được {}
-memory could not be read → không đọc được bộ nhớ
-the startup disk could not be read → không đọc được ổ đĩa khởi động
-{c} on the page itself → Còn {} ở trang chi tiết
-Memory ran out lately, but is enough now → Bộ nhớ từng hết gần đây, nhưng giờ đủ dùng
-macOS had to end programs to go on. Check again when it is slow: Owl then shows which apps take the most. → macOS đã phải tắt bớt chương trình để chạy tiếp. Hãy kiểm tra lại khi máy chậm: lúc đó Owl sẽ chỉ ra ứng dụng nào dùng nhiều nhất.
-{} works hard in the background → {} đang chạy nặng trong nền
-It runs for the whole Mac, so Owl cannot quit it. If it goes on for long, update or uninstall the app it belongs to. → Nó chạy cho toàn bộ máy nên Owl không thể thoát. Nếu kéo dài, hãy cập nhật hoặc gỡ ứng dụng chứa nó.
-It is not an app but a tool or a service. Update what it belongs to; if you do not know it, look for it in Startup. → Đây không phải ứng dụng mà là công cụ hoặc dịch vụ. Hãy cập nhật phần mềm chứa nó; nếu không biết nó là gì, hãy tìm trong Khởi động.
 it was cancelled → đã bị hủy
-Fine while it works on something for you, such as a video or a build. If not, it is stuck: quit it in Processes. → Bình thường nếu nó đang làm việc cho bạn, như xuất video hay biên dịch. Nếu không, nó bị kẹt: hãy thoát nó trong Quá trình.
+Everything is normal → Mọi thứ đều bình thường
+Nothing wrong was found, but not everything could be checked → Không thấy gì bất thường, nhưng có phần chưa kiểm tra được
+@thing → điểm
+{c} not as they should be → Máy có {} không bình thường
+Press a line to see more. Change only what suits you. → Bấm vào từng dòng để xem thêm. Bạn chỉ cần đổi những gì hợp với mình.
+What helps stands right below. The rest is only a suggestion. → Cách xử lý có ngay bên dưới. Phần còn lại chỉ là gợi ý.
+Short → Đang thiếu
+Getting short → Sắp thiếu
+Too hot → Quá nóng
+Almost full → Sắp đầy
+Filling up → Đang đầy dần
+Needs service → Cần bảo dưỡng
+{s} of {s} in use → Dùng {} / {}
+Slowed down by heat → Đang chậm lại vì nóng
+{s} of its capacity when new → Còn {} so với lúc mới
+{s} moved to the disk → {} đã chuyển ra ổ đĩa
+{} uses the most: {s} → {} đang dùng nhiều nhất: {}
+{} works the hardest: {s} of one core → {} đang chạy nặng nhất: {} của một nhân
+Closing tabs, or apps you do not need right now, gives memory back. What is open stands below. → Đóng bớt thẻ hoặc ứng dụng bạn chưa cần sẽ trả lại bộ nhớ. Những gì đang mở có ở bên dưới.
+Closing tabs, or apps you do not need right now, gives memory back. This Mac has also been on for more than a week; a restart empties what has piled up. → Đóng bớt thẻ hoặc ứng dụng bạn chưa cần sẽ trả lại bộ nhớ. Máy cũng đã chạy liên tục hơn một tuần; khởi động lại sẽ dọn những gì tích tụ.
+Put it on a hard surface, keep the vents free and out of the sun. It runs at full speed again once it has cooled down. → Hãy đặt máy trên mặt phẳng cứng, để thoáng khe tản nhiệt và tránh nắng. Khi nguội bớt, máy sẽ tự chạy lại hết tốc độ.
+macOS says the battery needs service → macOS báo pin cần bảo dưỡng
+You can go on using the Mac, but it runs for a shorter time on battery. Apple or an authorized service provider can check it. → Bạn vẫn dùng máy bình thường, nhưng pin sẽ hết nhanh hơn trước. Apple hoặc nơi bảo hành ủy quyền có thể kiểm tra giúp bạn.
+macOS still tries to start them, although their app is gone. If you remove them, you can undo it in History. → macOS vẫn cố khởi động chúng dù ứng dụng không còn. Nếu xóa, bạn có thể hoàn tác trong Lịch sử.
+An update of the app may already fix it. → Có thể bản cập nhật của ứng dụng đã sửa lỗi này.
+{c} removed → Đã xóa {}
+Running now → Đang chạy
+A tool or a service at work → Công cụ hoặc dịch vụ đang làm việc
+You are using it → Bạn đang dùng
+Keeps the Mac awake, so it may be working for you → Đang giữ cho máy thức, có thể đang làm việc cho bạn
+Hard at work behind other windows, maybe for you → Đang chạy nặng phía sau, có thể là việc của bạn
+Open, last used {c} ago → Đang mở, dùng lần cuối {} trước
+Open behind other windows → Đang mở ở phía sau
+The app is closed, but a part of it still runs → Ứng dụng đã đóng nhưng còn một phần vẫn chạy
+Works without a window → Chạy ngầm, không có cửa sổ
+{s} of memory → {} bộ nhớ
+Made for Intel Macs, so macOS has to translate it → Bản dành cho máy Mac Intel, macOS phải dịch khi chạy
+Background work, normal after an update or with many new files. It ends by itself → Đang làm việc ngầm, bình thường sau khi cập nhật hoặc có nhiều tệp mới. Việc này sẽ tự xong
+@more app → ứng dụng khác
+{c} running → {} đang chạy
+None works hard → Không có ứng dụng nào chạy nặng
+{c} not in use → {} không dùng tới
+Starting by themselves: {c} → Tự khởi động: {}
+Show more → Xem thêm
+Show less → Thu gọn
+They use little, and are all in Processes. → Tất cả đều có trong Quá trình.
+Processor under 1% → Bộ xử lý dưới 1%
+Processor {s} → Bộ xử lý {}
+Graphics → Đồ họa
+Graphics under 1% → Đồ họa dưới 1%
+Graphics {s} → Đồ họa {}
+Hides its windows. The app goes on running. → Ẩn các cửa sổ. Ứng dụng vẫn chạy tiếp.
+Hidden. It goes on running, and you find it in the Dock → Đã ẩn. Ứng dụng vẫn chạy, bạn mở lại từ Dock
+Its windows are back → Đã hiện lại các cửa sổ
+macOS did not do it. The app may have quit already → macOS chưa làm được. Có thể ứng dụng đã thoát rồi
+Asked it to quit… → Đã yêu cầu thoát…
+It has quit. You can open it again at any time → Đã thoát. Bạn có thể mở lại bất cứ lúc nào
+Asks the app to quit, as from its own menu. It can still ask you to save. → Yêu cầu ứng dụng thoát như khi bạn chọn trong menu của nó. Ứng dụng vẫn có thể hỏi bạn lưu.
+On battery: {t} → Dùng pin: {}
+Plugged in: {t} → Cắm sạc: {}
+After {c} → Sau {}
+Low Power Mode → Chế độ nguồn điện thấp
+The battery lasts longer and the Mac stays cooler. Heavy work takes longer. → Pin dùng lâu hơn và máy mát hơn. Việc nặng sẽ chậm hơn.
+The Mac uses less energy and stays cooler. Heavy work takes longer. → Máy ít tốn điện và mát hơn. Việc nặng sẽ chậm hơn.
+Charge Limit → Giới hạn sạc
+Suits a Mac that is plugged in most of the day. The battery ages more slowly, but runs out sooner once you unplug. → Hợp khi máy cắm sạc gần như cả ngày. Pin lâu chai hơn, nhưng mỗi lần rút sạc sẽ dùng ngắn hơn.
+Optimized Battery Charging → Sạc pin được tối ưu hóa
+macOS learns when you usually charge, so the battery spends less time at 100%. → macOS học giờ bạn hay sạc để pin đỡ nằm lâu ở mức 100%.
+Wake for network access → Đánh thức để truy cập mạng
+Useful when other devices use files or a printer on this Mac. → Cần khi thiết bị khác dùng chung tệp hoặc máy in với máy này.
+Turn the display off when not in use → Tắt màn hình khi không dùng
+Saves energy while you are away. Leave it as it is if the display has to stay on. → Đỡ tốn pin lúc bạn rời máy. Cứ để nguyên nếu bạn cần màn hình luôn sáng.
+Covers what is on the display while you are away. To save energy, turning the display off helps more. → Che nội dung trên màn hình lúc bạn rời máy. Muốn đỡ tốn pin thì tắt màn hình có ích hơn.
+A brighter display uses more energy. Choose the lowest level that is still comfortable for your eyes. → Màn hình càng sáng càng tốn pin. Hãy chọn mức thấp nhất mà mắt bạn vẫn thoải mái.
+Slightly dim the display on battery → Giảm sáng nhẹ khi dùng pin
+The display gets a little darker when you unplug the Mac. → Màn hình tự tối đi một chút khi bạn rút sạc.
+Display → Màn hình
+Disk and startup → Ổ đĩa và khởi động
+What takes up space → Thứ gì đang chiếm chỗ
+See which folders and files are the largest. → Xem thư mục và tệp nào lớn nhất.
+Show Disk → Xem Ổ đĩa
+Caches, logs and other files that can go → Bộ nhớ đệm, nhật ký và những tệp xóa được
+Clearing them makes room, but does not make the Mac faster. Nothing goes before you choose it. → Dọn đi thì có thêm chỗ trống, nhưng máy không nhanh hơn. Owl chỉ xóa những gì bạn chọn.
+Show Clean → Xem Dọn dẹp
+What starts by itself → Những gì tự khởi động
+You can turn off what does not have to run all the time. → Bạn có thể tắt những gì không cần chạy suốt.
 
 # ---- menu bar panel
 Your Mac is doing well → Máy Mac của bạn đang chạy tốt
@@ -1648,8 +1674,6 @@ It is part of macOS. Restarting the Mac often helps, and so do updates of macOS.
 Quit it when you do not need it, or look for an update. → Hãy thoát khi không dùng, hoặc tìm bản cập nhật.
 Stop it when you do not need it. → Hãy dừng nó khi không dùng.
 Quitting and opening it again gives the memory back. → Thoát rồi mở lại sẽ trả lại bộ nhớ.
-{} writes a lot to the disk → {} ghi nhiều ra ổ đĩa
-Largest report {s} → Báo cáo lớn nhất {}
 CPU use has been above {s} for a minute. Most used by {} ({s} of one core). → CPU đã dùng trên {} suốt một phút. Dùng nhiều nhất là {} ({} của một nhân).
 Memory use is {s}. Most used by {} ({s}). → Đang dùng {} bộ nhớ. Dùng nhiều nhất là {} ({}).
 

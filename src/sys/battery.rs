@@ -20,16 +20,45 @@ pub struct Battery {
     pub adapter_watts: Option<i64>,
 }
 
-/// Changes over weeks, so it is read once. `system_profiler` is the only source of the figure System Settings shows.
-pub fn health() -> Option<i64> {
-    static H: OnceLock<Option<i64>> = OnceLock::new();
-    *H.get_or_init(|| {
-        let o = crate::run::tool("/usr/sbin/system_profiler", &["SPPowerDataType", "-json"]).out;
-        let v = o
-            .split("\"sppower_battery_health_maximum_capacity\"")
-            .nth(1)?;
-        v.split('"').nth(1)?.trim_end_matches('%').parse().ok()
+/// Changes over weeks, so it is read once. `system_profiler` is the only source of the figures
+/// System Settings shows.
+fn profile() -> &'static (Option<i64>, Option<bool>) {
+    static P: OnceLock<(Option<i64>, Option<bool>)> = OnceLock::new();
+    P.get_or_init(|| {
+        parse(&crate::run::tool("/usr/sbin/system_profiler", &["SPPowerDataType", "-json"]).out)
     })
+}
+
+/// The maximum capacity, and whether macOS says that the battery needs service. A word that is
+/// not known says nothing.
+fn parse(s: &str) -> (Option<i64>, Option<bool>) {
+    let word = |k: &str| s.split(&format!("\"{k}\"")).nth(1)?.split('"').nth(1);
+    (
+        word("sppower_battery_health_maximum_capacity")
+            .and_then(|v| v.trim_end_matches('%').parse().ok()),
+        match word("sppower_battery_health") {
+            Some("Good" | "Normal") => Some(false),
+            Some(
+                "Fair"
+                | "Poor"
+                | "Check Battery"
+                | "Service Battery"
+                | "Service Recommended"
+                | "Replace Soon"
+                | "Replace Now",
+            ) => Some(true),
+            _ => None,
+        },
+    )
+}
+
+pub fn health() -> Option<i64> {
+    profile().0
+}
+
+/// Does macOS say that the battery needs service?
+pub fn worn() -> Option<bool> {
+    profile().1
 }
 
 pub fn read(with_health: bool) -> Option<Battery> {
@@ -73,4 +102,26 @@ pub fn read(with_health: bool) -> Option<Battery> {
             .filter(|t| (1.0..100.0).contains(t)),
         adapter_watts: adapter,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_macos_says_that_a_battery_needs_service() {
+        let t = |w: &str| {
+            parse(&format!(
+                r#"{{"sppower_battery_health" : "{w}", "sppower_battery_health_maximum_capacity" : "71%"}}"#
+            ))
+        };
+        assert_eq!(
+            t("Good"),
+            (Some(71), Some(false)),
+            "a low capacity alone is no fault"
+        );
+        assert_eq!(t("Poor"), (Some(71), Some(true)));
+        assert_eq!(t("Something new"), (Some(71), None));
+        assert_eq!(parse(""), (None, None));
+    }
 }

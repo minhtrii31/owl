@@ -19,7 +19,7 @@ owl help
 | `owl clean [group]` | Caches, logs, old installers, Trash and more |
 | `owl projects [folder]` | Build output that can be made again |
 | `owl disk [folder]` | What takes up space. Also `large`, `duplicates`, `search`, `volumes` |
-| `owl optimize` | What slows this Mac down, and what helps |
+| `owl optimize` | How this Mac is, what is running, and settings that save energy. `--yes` only removes startup items whose program is gone |
 | `owl status`, `owl processes` | Readings of this Mac |
 | `owl usage` | What each app uses, and in which state |
 | `owl startup`, `owl maintenance` | Login items, and maintenance that still has an effect |

@@ -787,6 +787,9 @@ impl Engine {
             }
             if dt > 0.0 {
                 a.day.last_seen = now;
+                if t.front {
+                    a.day.last_front = now;
+                }
                 a.day.partial |= a.procs > a.readable;
                 let full = t.readable;
                 let o = Observation {
@@ -1410,6 +1413,9 @@ mod tests {
             p.step(1.0, &[(100, 2.0), (200, 10.0)]);
         }
         let a = p.app("Paint.app");
+        let b = p.app("Notebook.app");
+        assert_eq!(b.last_front, b.last_seen, "in front to the end");
+        assert_eq!(b.last_front - a.last_front, 20, "until the switch");
         close(a.states.get("app:front").unwrap().cpu_avg(), 40.0);
         close(Some(a.states.get("app:front").unwrap().secs), 20.4);
         close(a.states.get("app:hidden").unwrap().cpu_avg(), 2.0);

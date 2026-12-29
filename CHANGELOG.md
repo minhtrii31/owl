@@ -5,6 +5,11 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 ## [Unreleased]
 
 ### Changed
+- Optimize is new. It says whether memory, heat, disk and battery are normal, or names what is wrong and what helps.
+- Optimize lists what is running: what you use, what works for you, what is open without being used, and what still runs after its app was closed. You can hide or quit what you do not use, right there.
+- Optimize suggests settings for the battery and the display, with what each one brings and costs, how it is set now, and a button that opens it in System Settings. Owl changes none of them.
+- Optimize no longer lists trouble that is over, or apps only because they work hard.
+- `owl optimize` shows the same. `--yes` only removes startup items whose program is gone.
 - After an uninstall, each thing that is left says in one sentence what to do, with a button that opens Keychain Access, the right page of System Settings or Finder. What no app can check is one line, and no longer counts as something for you to do.
 - For a keychain item that macOS does not let Owl delete, Owl names the entry and the account to look for.
 

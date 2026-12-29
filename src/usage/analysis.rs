@@ -777,26 +777,6 @@ pub fn history(env: &Env, app: &AppDay, days: u32) -> (Vec<RunRecord>, Vec<Timel
     (runs, points.into_iter().map(|p| p.1).collect())
 }
 
-/// Findings about all apps of the last days, the worst first, one for each app.
-pub fn worst_findings(env: &Env, days: u32) -> Vec<Finding> {
-    let stored = store::load_days(env, Some(&store::first_day(fsutil::now(), days)));
-    let had = stored.len() as u32;
-    let (mac, apps) = store::merge_days(stored);
-    let mut all: Vec<(f64, Finding)> = report(Source::Recorded, mac, apps, had)
-        .apps
-        .into_iter()
-        .filter_map(|a| {
-            let f = a.findings.into_iter().find(|f| f.key != "build")?;
-            Some((a.impact.score, f))
-        })
-        .collect();
-    all.sort_by(|a, b| {
-        let high = |f: &Finding| f.severity == Impact::High;
-        high(&b.1).cmp(&high(&a.1)).then(b.0.total_cmp(&a.0))
-    });
-    all.into_iter().map(|x| x.1).collect()
-}
-
 // Output for scripts. Names carry their units, and what is not known is null.
 
 /// Without `spread`, the figures are one long reading and tell nothing about peaks.

@@ -605,6 +605,12 @@ impl Main {
         self.page().map(|p| p.paths()).unwrap_or_default()
     }
 
+    pub fn returned(&self) {
+        if let Some(p) = self.page() {
+            p.returned();
+        }
+    }
+
     pub fn go(&self, id: &str) {
         if self.now.get() != id {
             self.side.select(id);

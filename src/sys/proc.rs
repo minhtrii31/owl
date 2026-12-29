@@ -282,20 +282,6 @@ pub fn usage(pid: i32) -> Option<Usage> {
     }
 }
 
-/// CPU time in nanoseconds a process of this user spent on the fast cores since it started.
-/// macOS keeps background work on the efficiency cores, so only this share competes with the
-/// app in front.
-pub fn fast_ns(pid: i32) -> Option<u64> {
-    const RUSAGE_INFO_V6: i32 = 6;
-    // rusage_info_v6: a UUID, then 56 counters of 64 bits. ri_user_ptime and ri_system_ptime:
-    const USER: usize = 2 + 36;
-    const SYSTEM: usize = 2 + 37;
-    let mut r = [0u64; 64];
-    // SAFETY: the buffer is larger than the 464 bytes this flavor fills in.
-    let ok = unsafe { libc::proc_pid_rusage(pid, RUSAGE_INFO_V6, r.as_mut_ptr().cast()) == 0 };
-    ok.then(|| ((r[USER] + r[SYSTEM]) as f64 * timebase()) as u64)
-}
-
 /// Is it a program for Intel that Rosetta translates?
 pub fn translated(pid: i32) -> bool {
     const P_TRANSLATED: u32 = 0x0002_0000;

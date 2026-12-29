@@ -171,6 +171,18 @@ pub fn fullness() -> Retained<NSLevelIndicator> {
 
 /// Rows in one box with lines between them, as in System Settings.
 pub fn grouped(rows: &[Retained<NSStackView>]) -> Retained<Plate> {
+    boxed(&lined(rows))
+}
+
+/// A box around something, with the margins every box has.
+pub fn boxed(v: &NSView) -> Retained<Plate> {
+    let p = plate(false);
+    fill(v, &p, [14.0, 14.0, 14.0, 14.0]);
+    p
+}
+
+/// Rows with lines between them.
+pub fn lined(rows: &[Retained<NSStackView>]) -> Retained<NSStackView> {
     let group = column(&[], 12.0);
     for r in rows {
         if !group.arrangedSubviews().is_empty() {
@@ -181,9 +193,7 @@ pub fn grouped(rows: &[Retained<NSStackView>]) -> Retained<Plate> {
         group.addArrangedSubview(r);
         stretch(r, &group, 0.0);
     }
-    let p = plate(false);
-    fill(&group, &p, [14.0, 14.0, 14.0, 14.0]);
-    p
+    group
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

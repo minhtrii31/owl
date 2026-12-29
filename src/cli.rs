@@ -42,7 +42,7 @@ DISK
   disk remove <path>...        remove files you name
 
 OPTIMIZE
-  optimize                     what slows this Mac down or makes it unstable, and what helps
+  optimize                     how this Mac is, what is running, and what could suit you better
                                (--yes removes startup items whose program is gone)
 
 WATCH
@@ -2756,16 +2756,11 @@ fn optimize(env: &Env, a: &Args, ctl: &Ctl) -> u8 {
         return 130;
     };
     let v = health::judge(&facts);
-    // Only what is chosen from the start. The rest is for the user to name, one by one.
-    let fixes: Vec<health::Fix> = v
-        .findings
-        .iter()
-        .flat_map(|f| &f.choices)
-        .filter(|c| c.on)
-        .map(|c| c.fix.clone())
-        .collect();
+    let (rows, more) = health::running(&facts);
+    // Startup items whose program is gone: nothing works worse without them, and they can be put back.
+    let items: Vec<_> = v.findings.iter().flat_map(|f| f.remove.clone()).collect();
     if a.yes {
-        if fixes.is_empty() {
+        if items.is_empty() {
             if a.json {
                 print_json(&json!({"verdict": v, "outcome": health::Outcome::default()}));
             } else {
@@ -2773,11 +2768,11 @@ fn optimize(env: &Env, a: &Args, ctl: &Ctl) -> u8 {
             }
             return NOTHING;
         }
-        let o = health::apply(env, &fixes, ctl);
+        let o = health::apply(env, &items, ctl);
         if a.json {
             print_json(&json!({"verdict": v, "outcome": o}));
         } else {
-            out!("{} done", fsutil::count(o.done, "change"));
+            out!("{} removed", fsutil::count(o.done, "startup item"));
             o.failed
                 .iter()
                 .for_each(|x| eprintln!("  {}: {}", x.what, x.why));
@@ -2786,42 +2781,51 @@ fn optimize(env: &Env, a: &Args, ctl: &Ctl) -> u8 {
         return if o.failed.is_empty() { 0 } else { FAILED };
     }
     if a.json {
-        print_json(&json!({"facts": facts, "verdict": v, "preview": true}));
+        print_json(&json!({"facts": facts, "verdict": v, "running": rows, "preview": true}));
         return 0;
     }
-    out!("{}", v.title());
+    out!("{}\n", v.title());
+    for t in &v.tiles {
+        out!("  {:<9} {:<15} {}", t.title, t.word, t.reading);
+    }
     for f in &v.findings {
-        out!(
-            "\n{} {}\n  {}\n  {}",
-            match f.level {
-                health::Level::Act => "!",
-                health::Level::Look => "-",
-                health::Level::Wait => "~",
-            },
-            f.title,
-            f.proof,
-            f.advice
-        );
-        for c in &f.choices {
-            let how = match &c.fix {
-                health::Fix::Quit(g) => format!("owl quit \"{}\" --yes", g.name),
-                health::Fix::TurnOff(e) => format!("owl startup off \"{}\" --yes", e.label),
-                health::Fix::Remove(e) => format!("owl startup remove \"{}\" --yes", e.label),
+        out!("\n{}\n  {}\n  {}", f.title, f.proof, f.advice);
+    }
+    if !rows.is_empty() {
+        out!("\nRunning now, in percent of one processor core");
+        for r in &rows {
+            let how = if r.quit {
+                format!("  ·  owl quit \"{}\" --yes", r.name)
+            } else {
+                String::new()
             };
-            out!("    {} ({}): {how}", c.what, c.detail);
+            out!("  {:>4.0}%  {}: {}{how}", r.cpu, r.name, r.note);
+        }
+        if more > 0 {
+            out!(
+                "  {} running. See: owl processes",
+                fsutil::count(more, "more app")
+            );
         }
     }
-    out!("\nIn good order");
-    for f in &v.fine {
-        out!("  {:<10} {}", f.title, f.reading);
+    if !facts.settings.is_empty() {
+        out!("\nSettings that save energy, for you to change in System Settings");
+        for s in &facts.settings {
+            let now = if s.now.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", s.now.join(", "))
+            };
+            out!("  {}{now}\n    {}", s.title, s.about);
+        }
     }
     for u in &v.unchecked {
         eprintln!("Not checked: {u}");
     }
-    if !fixes.is_empty() {
+    if !items.is_empty() {
         out!(
             "\nAdd --yes to remove {} whose program is gone. You can undo it.",
-            fsutil::count(fixes.len(), "startup item")
+            fsutil::count(items.len(), "startup item")
         );
     }
     0

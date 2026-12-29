@@ -828,6 +828,10 @@ fn is_zero(v: &u64) -> bool {
     *v == 0
 }
 
+fn never(at: &i64) -> bool {
+    *at == 0
+}
+
 /// One app on one day, or over several days once merged.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AppDay {
@@ -854,6 +858,9 @@ pub struct AppDay {
     pub first_seen: i64,
     #[serde(rename = "l")]
     pub last_seen: i64,
+    /// When it was last the app in front. 0: not on this day.
+    #[serde(rename = "w", default, skip_serializing_if = "never")]
+    pub last_front: i64,
     #[serde(rename = "b", default)]
     pub builds: Vec<BuildDay>,
     /// The run that goes on, or the last one of the day.
@@ -926,6 +933,7 @@ impl AppDay {
     pub fn merge(&mut self, o: &Self) {
         self.first_seen = self.first_seen.min(o.first_seen);
         self.last_seen = self.last_seen.max(o.last_seen);
+        self.last_front = self.last_front.max(o.last_front);
         for (mine, other) in [
             (&mut self.app_path, &o.app_path),
             (&mut self.exe_path, &o.exe_path),

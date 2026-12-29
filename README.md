@@ -43,7 +43,7 @@
 | **Projects** | Build output that can be made again. |
 | **Overview** | CPU, GPU, memory, disk, network, temperatures, power and battery, with menu bar items and optional alerts. |
 | **Processes** | What each app uses now, today and over 7 days: on average, at its peak, in the background, with the display off or on battery. |
-| **Optimize** | Finds what slows the Mac down or makes it unstable, shows the evidence, and measures again afterwards. |
+| **Optimize** | Says whether memory, heat, disk and battery are normal, or what is wrong and what helps. Lists what is running, and suggests settings that save energy. It changes nothing by itself. |
 | **Touch Bar** | For MacBook Pro with Touch Bar: keeps the bar at a brightness you choose instead of dimming it, and helps when it is black or stuck. |
 | **Startup, Maintenance, History** | Login and background items, maintenance that still has an effect, and everything Owl did, with undo. |
 
@@ -80,7 +80,7 @@ $ alias owl="/Applications/Owl.app/Contents/MacOS/owl"
 $ owl uninstall "Pixel Forge"          # shows what would be removed
 $ owl uninstall "Pixel Forge" --yes    # does it
 $ owl undo                             # puts it back
-$ owl optimize                         # why is this Mac slow, and what helps
+$ owl optimize                         # is this Mac all right, and what is running
 ```
 
 Nothing is removed without `--yes`, and nothing is deleted for good without `--erase`. Add `--json` for scripts. See the [command line guide](docs/cli.md).
