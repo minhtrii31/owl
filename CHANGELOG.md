@@ -2,7 +2,7 @@
 
 All notable changes to Owl. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.3.0] - 2026-12-29
 
 ### Added
 - For MacBook Pro with Touch Bar: Maintenance > Touch Bar keeps the bar at a brightness you choose. It is then lit or off, and never dimmed. You choose after how many seconds it switches off, and how. This is off until you switch it on.
@@ -128,5 +128,6 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 
 First version.
 
+[1.3.0]: https://github.com/minhtrii31/owl/releases/tag/v1.3.0
 [1.2.0]: https://github.com/minhtrii31/owl/releases/tag/v1.2.0
 [1.1.3]: https://github.com/minhtrii31/owl/releases/tag/v1.1.3
