@@ -1885,12 +1885,24 @@ fn a_recorded_folder_other_apps_use_stays() {
         .to_owned();
     trace::finish(&f.env).unwrap();
     f.app("Bar", "com.acme.Bar");
-    let p = plan(&f, &app);
+    let record = f.env.data.join("trace/apps/com.acme.foo.json");
+    let mut t = trace::load(&f.env, "com.acme.Foo").expect("a record");
+    assert_eq!(t.entries.len(), 1, "{t:?}");
+    assert_eq!(t.entries[0].path, shared);
+    let mut planned = |how| {
+        // Not every Mac marks which software created a file, so the record says it here.
+        t.entries[0].how = how;
+        fs::write(&record, serde_json::to_vec(&t).unwrap()).unwrap();
+        plan(&f, &app)
+    };
+    // Time alone is no reason to list what another app may use.
+    assert!(find(&planned(trace::How::Timing), &shared).is_none());
+    let p = planned(trace::How::SameSoftware);
     let item = find(&p, &shared).expect("recorded shared folder must appear in plan");
     assert!(item.blocked.is_some(), "{item:?}");
     assert!(!item.selected);
     let _ = uninstall::run(&f.env, &[p], Mode::Erase, false, &ctl());
-    assert!(shared.exists());
+    assert!(!app.exists() && shared.exists());
 }
 
 #[test]
