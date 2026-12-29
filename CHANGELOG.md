@@ -2,7 +2,7 @@
 
 All notable changes to Owl. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.4.0] - 2026-12-30
 
 ### Added
 - Keep Awake, in the bottom row of every panel in the menu bar. One press keeps the Mac awake for as long as the last time; the arrow beside it chooses 30 minutes, one or two hours, or until you switch it off, and whether the display stays on. The button shows the time that is left. A cup in the menu bar shows that it is on. It ends by itself when the time is up or the battery is low.
@@ -21,6 +21,7 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - Owl says so when macOS does not show it in the menu bar, and opens the place where that is changed.
 
 ### Changed
+- Owl is now under the GNU General Public License, version 3 or later. Versions up to 1.3.0 stay under the MIT License.
 - The panels in the menu bar are new. Every reading is a line with its name, a graph and the figure, all over the same last five minutes. Point at a moment and every figure shows what it was then. The name at the top leads to every other panel. The Overview page shows the same.
 - Updates fetches Homebrew's whole list once and compares it on your Mac, so the server no longer learns which apps you have. The list is sent again only when it has changed.
 - Before a check, Owl says what each server learns.
@@ -172,6 +173,7 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 
 First version.
 
+[1.4.0]: https://github.com/minhtrii31/owl/releases/tag/v1.4.0
 [1.3.0]: https://github.com/minhtrii31/owl/releases/tag/v1.3.0
 [1.2.0]: https://github.com/minhtrii31/owl/releases/tag/v1.2.0
 [1.1.3]: https://github.com/minhtrii31/owl/releases/tag/v1.1.3

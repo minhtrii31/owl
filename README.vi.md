@@ -10,7 +10,7 @@
 [![Release](https://img.shields.io/github/v/release/minhtrii31/owl?color=2f7bf6)](https://github.com/minhtrii31/owl/releases/latest)
 [![macOS 27+](https://img.shields.io/badge/macOS-27%2B-black?logo=apple)](#cài-đặt)
 [![Rust](https://img.shields.io/badge/Rust-2024-b7410e?logo=rust&logoColor=white)](docs/development.md)
-[![MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![GPL 3.0](https://img.shields.io/badge/license-GPL--3.0-green)](LICENSE)
 
 [English](README.md) · **Tiếng Việt**
 
@@ -115,7 +115,7 @@ Lần chạy đầu tải Rust vào thư mục dự án và không thay đổi g
 
 ## Đóng góp
 
-Báo lỗi, ý tưởng, bản dịch và pull request đều được hoan nghênh. Bạn có thể viết issue bằng tiếng Việt. [CONTRIBUTING.md](CONTRIBUTING.md) hướng dẫn cách bắt đầu.
+Báo lỗi, ý tưởng, bản dịch và pull request đều được hoan nghênh. **Trợ giúp > Báo lỗi…** trong Owl điền sẵn biểu mẫu và cho bạn xem trước nội dung. Bạn có thể viết issue bằng tiếng Việt. [CONTRIBUTING.md](CONTRIBUTING.md) hướng dẫn cách bắt đầu.
 
 ## Lời cảm ơn
 
@@ -123,4 +123,4 @@ Báo lỗi, ý tưởng, bản dịch và pull request đều được hoan ngh�
 
 ## Giấy phép
 
-[MIT](LICENSE)
+Copyright © 2026 minhtrii31. Owl là phần mềm tự do theo [Giấy phép Công cộng GNU](LICENSE), phiên bản 3 trở lên: bạn được dùng, sửa và chia sẻ, còn ai phát hành bản đã sửa thì phải công khai mã nguồn theo cùng giấy phép. Các bản đến 1.3.0 được phát hành theo giấy phép MIT.

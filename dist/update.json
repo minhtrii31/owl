@@ -1,4 +1,4 @@
 {
- "release": "{\"version\": \"1.3.0\", \"min_macos\": \"27.0\", \"size\": 4143335, \"sha256\": \"18a5d3923efe5e60702c921e135d4d343bd7b5524c0e2ebb68517032ef0c24df\"}",
- "signature": "3045022100a15be1adea29b22ec0d17cf54c0acb44e535b17e59bad9038804d4cac5003f58022070a03b616e3137e7d63c9462f5f68c9fa73611aa9e58a36d41ed37cc6b218422"
+ "release": "{\"version\": \"1.4.0\", \"min_macos\": \"27.0\", \"size\": 4820928, \"sha256\": \"12f9e76855484adb29aacafa0f42f634b79126e7a3cb17b068ff1cab32db0de0\"}",
+ "signature": "3046022100e9832fe25ab8f5c932ce20dcdedd84205f5fb97f32a6d6ac1086285931be96590221008f6a297f6eaeb67292f8a33a29c5254e4e32c533621c76baed8abe7b19c46375"
 }

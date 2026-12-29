@@ -10,7 +10,7 @@
 [![Release](https://img.shields.io/github/v/release/minhtrii31/owl?color=2f7bf6)](https://github.com/minhtrii31/owl/releases/latest)
 [![macOS 27+](https://img.shields.io/badge/macOS-27%2B-black?logo=apple)](#install)
 [![Rust](https://img.shields.io/badge/Rust-2024-b7410e?logo=rust&logoColor=white)](docs/development.md)
-[![MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![GPL 3.0](https://img.shields.io/badge/license-GPL--3.0-green)](LICENSE)
 
 **English** · [Tiếng Việt](README.vi.md)
 
@@ -121,4 +121,4 @@ Bug reports, ideas, translations and pull requests are welcome. **Help > Report 
 
 ## License
 
-[MIT](LICENSE)
+Copyright © 2026 minhtrii31. Owl is free software under the [GNU General Public License](LICENSE), version 3 or later: you may use, change and share it, and whoever passes on a changed version has to share its source code under the same license. Versions up to 1.3.0 were released under the MIT License.

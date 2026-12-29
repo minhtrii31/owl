@@ -17,3 +17,4 @@ If Owl removed or offered to remove something it should not have, say so in the 
 - A change to what Owl may remove needs a test that shows what stays.
 - If you do not speak Vietnamese, say so and we will help with the translation.
 - Leave `dist/` alone.
+- What you contribute is under the license of Owl, the GPL version 3 or later.

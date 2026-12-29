@@ -61,7 +61,7 @@ cat > "$APP/Contents/Info.plist" <<P
 <key>LSArchitecturePriority</key><array><string>arm64</string></array>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
-<key>NSHumanReadableCopyright</key><string>MIT License</string>
+<key>NSHumanReadableCopyright</key><string>Copyright © 2026 minhtrii31. GNU General Public License, version 3 or later.</string>
 <key>CFBundleDocumentTypes</key><array><dict>
   <key>CFBundleTypeName</key><string>Application</string>
   <key>CFBundleTypeRole</key><string>Viewer</string>
