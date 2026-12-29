@@ -132,9 +132,83 @@ pub fn group(mut all: Vec<(String, f64)>) -> Temperatures {
     }
 }
 
+/// A part of the Mac with every sensor in it: its name in macOS and what it says. None: it sleeps.
+pub type Part = (&'static str, Vec<(String, Option<f64>)>);
+
+/// Every sensor, by the part of the Mac it is in. macOS does not say which core a sensor of the
+/// processor belongs to, only which kind of cores.
+pub fn parts(all: &[(String, f64)]) -> Vec<Part> {
+    const NAMES: &[&str] = &[
+        "Efficiency cores",
+        "Performance cores",
+        "CPU",
+        "GPU",
+        "Neural Engine",
+        "Image processor",
+        "Chip",
+        "Power controller",
+        "Disk",
+        "Battery",
+        "Other sensors",
+    ];
+    let of = |n: &str| -> usize {
+        let n = n.to_lowercase();
+        let has = |k: &str| n.contains(k);
+        match () {
+            () if has("eacc") => 0,
+            () if has("pacc") => 1,
+            () if of_cpu(&n) => 2,
+            () if has("gpu") => 3,
+            () if n.starts_with("ane ") => 4,
+            () if n.starts_with("isp ") => 5,
+            () if has("soc") => 6,
+            () if n.starts_with("pmu") => 7,
+            () if has("nand") => 8,
+            () if has("battery") => 9,
+            () => 10,
+        }
+    };
+    let mut v: Vec<Part> = NAMES.iter().map(|n| (*n, vec![])).collect();
+    // A value for calibration stands among the sensors and never changes.
+    for (n, t) in all.iter().filter(|x| !x.0.ends_with(" tcal")) {
+        v[of(n)].1.push((n.clone(), (!asleep(n, *t)).then_some(*t)));
+    }
+    v.retain(|p| !p.1.is_empty());
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_sensor_is_listed_once_where_it_belongs() {
+        let all: Vec<(String, f64)> = [
+            ("ANE MTR Temp Sensor1", 30.0),
+            ("GPU MTR Temp Sensor1", 41.0),
+            ("NAND CH0 temp", 48.0),
+            ("PMGR SOC Die Temp Sensor0", 50.0),
+            ("PMU tcal", 51.9),
+            ("PMU tdie1", 56.0),
+            ("SOC MTR Temp Sensor0", 49.0),
+            ("Something new", 33.0),
+            ("eACC MTR Temp Sensor0", 47.0),
+            ("gas gauge battery", 36.0),
+            ("gas gauge battery", 39.0),
+            ("pACC MTR Temp Sensor2", 52.0),
+        ]
+        .map(|(n, t)| (n.to_owned(), t))
+        .to_vec();
+        let v = parts(&all);
+        let count = |k: &str| v.iter().find(|p| p.0 == k).map_or(0, |p| p.1.len());
+        assert_eq!(v.iter().map(|p| p.1.len()).sum::<usize>(), all.len() - 1);
+        assert_eq!((count("Chip"), count("Battery")), (2, 2));
+        assert_eq!(count("Other sensors"), 1, "an unknown name is not lost");
+        assert_eq!(
+            v.iter().find(|p| p.0 == "Neural Engine").unwrap().1[0].1,
+            None
+        );
+    }
+
     #[test]
     fn sensors_that_are_off_do_not_count() {
         let v = |l: &[(&str, f64)]| l.iter().map(|(n, t)| ((*n).to_owned(), *t)).collect();

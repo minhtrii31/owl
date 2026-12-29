@@ -571,7 +571,6 @@ On for → Đã bật
 {s} in → Đang nhận {}
 {s} out → Đang xả {}
 {s} in use → Đang dùng {}
-Use of each core → Mức sử dụng của từng nhân
 Used space → Dung lượng đã dùng
 {n} more → thêm {}
 Measuring… → Đang đo…
@@ -1738,7 +1737,6 @@ System → Hệ thống
 Cores → Các nhân
 Memory and Power → Bộ nhớ và công suất
 Pressure and Parts → Mức áp lực và thành phần
-Storage and Power → Dung lượng và nguồn
 Using the most → Dùng nhiều nhất
 Disks → Các ổ đĩa
 Activity → Hoạt động
@@ -1746,7 +1744,6 @@ Condition → Tình trạng
 Total → Tổng cộng
 Addresses → Địa chỉ
 Fans → Quạt
-Apps Using Power → Ứng dụng tốn điện
 Whole Mac → Cả máy
 Adapter and Charging → Bộ sạc và pin
 Battery Health → Độ bền pin
@@ -1759,7 +1756,6 @@ Left {s}  Right {s}  Case {s} → Trái {}  Phải {}  Hộp {}
 Left {s} → Trái {}
 Right {s} → Phải {}
 Case {s} → Hộp {}
-Hottest core {s} → Nhân nóng nhất {}
 {s} free → Trống {}
 {s} of {s} free → Trống {} / {}
 Connected devices → Thiết bị đang nối
@@ -1773,13 +1769,11 @@ Since the Mac started → Từ lúc bật máy
 Download → Tải xuống
 Upload → Tải lên
 Battery temperature → Nhiệt độ pin
-What the Mac uses right now → Máy đang dùng lúc này
 Adapter → Bộ sạc
 {s} at most → Tối đa {}
 Connected → Đã nối
 Giving power to the Mac → Đang cấp điện cho máy
 Not charging → Không sạc
-Apps using the most power → Ứng dụng tốn điện nhất
 @cycle → chu kỳ
 highest {s} → cao nhất {}
 No readings yet → Chưa có số đo
@@ -1806,8 +1800,6 @@ Awake {t} → Thức {}
 {n}h → {} giờ
 {n}h {n}m → {}g {}p
 Bluetooth → Bluetooth
-Keep Awake Options → Tùy chọn giữ thức
-How long, and whether the display stays on → Bao lâu, và có giữ màn hình sáng không
 30 Minutes → 30 phút
 1 Hour → 1 giờ
 2 Hours → 2 giờ
@@ -1819,7 +1811,6 @@ The battery is below {s}, so the Mac may sleep again. → Pin dưới {} nên m�
 macOS did not allow Owl to keep the Mac awake. → macOS không cho Owl giữ máy thức.
 Keep awake for → Giữ thức trong
 The last choice counts for the next time. → Lần sau dùng lại lựa chọn gần nhất.
-Keep the display on too → Giữ cả màn hình sáng
 Otherwise only the display sleeps. → Nếu tắt, chỉ màn hình ngủ.
 Stop when the battery is low → Ngừng khi pin yếu
 Owl tells you when this happens. → Owl sẽ báo khi điều này xảy ra.
@@ -1853,3 +1844,29 @@ POWER → ĐIỆN
 FAN → QUẠT
 ACC → P.KIỆN
 DEV → T.BỊ
+{s} in all → Tổng cộng {}
+{n} minutes ago → {} phút trước
+{n} seconds ago → {} giây trước
+{n}:{n} minutes ago → {}:{} phút trước
+Panel → Bảng
+Normal pressure → Áp lực bình thường
+High pressure → Áp lực cao
+Critical pressure → Áp lực rất cao
+Keep the Display On Too → Giữ cả màn hình luôn sáng
+Storage and Battery → Dung lượng và pin
+Keep the display on too → Giữ cả màn hình sáng
+{n} to {n} °C → {} đến {} °C
+Efficiency cores → Nhân tiết kiệm điện
+Performance cores → Nhân hiệu năng cao
+Neural Engine → Neural Engine
+Image processor → Bộ xử lý ảnh
+Chip → Chip
+Power controller → Mạch điều khiển nguồn
+Other sensors → Cảm biến khác
+Every Sensor → Tất cả cảm biến
+Standing still → Đang đứng yên
+Turning → Đang quay
+At its slowest, fastest is {n} rpm → Đang quay chậm nhất, tối đa {} vòng/phút
+At its fastest → Đang quay nhanh nhất
+At {n}% between {n} and {n} rpm → Ở mức {}% trong khoảng {} đến {} vòng/phút
+Load and Power → Tải và công suất

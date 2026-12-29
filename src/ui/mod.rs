@@ -3,6 +3,7 @@ mod apps;
 mod arrange;
 mod board;
 mod cards;
+mod chart;
 mod disk;
 #[cfg(debug_assertions)]
 mod drive;

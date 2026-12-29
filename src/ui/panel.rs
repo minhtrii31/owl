@@ -2,7 +2,7 @@
 //! Awake, Settings and Quit. Every panel leads to all others.
 use super::arrange::Arrange;
 use super::board::Board;
-use super::cards::{Kind, plate};
+use super::cards::Kind;
 use super::kit::*;
 use super::readings;
 use super::{app, env};
@@ -20,9 +20,11 @@ use objc2_foundation::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-const WIDTH: f64 = 340.0;
-const EDGE: f64 = 14.0;
+const WIDTH: f64 = 360.0;
+const EDGE: f64 = 16.0;
 const GAP: f64 = 8.0;
+/// What is said above the readings stands in line with their names.
+const SIDE: f64 = 8.0;
 /// Clear room around the glass for its shadow, which the window would cut off at its edges. Above
 /// it is only the gap to the menu bar, so that nothing lies over the item.
 pub const ROOM: f64 = 32.0;
@@ -218,8 +220,6 @@ pub struct Touch {
     /// Has a background of its own, not only under the pointer.
     plate: Cell<bool>,
     over: Cell<bool>,
-    /// The one of several that is shown now.
-    chosen: Cell<bool>,
     /// Moves what it stands for up (-1) or down (1).
     moves: RefCell<Option<Move>>,
 }
@@ -250,8 +250,6 @@ define_class!(
             let s = self.ivars();
             let alpha = if self.isHighlighted() {
                 0.18
-            } else if s.chosen.get() {
-                0.15
             } else if s.over.get() {
                 0.11
             } else if s.plate.get() {
@@ -345,12 +343,6 @@ impl Tap {
         self.ivars().over.get() || self.isHighlighted()
     }
 
-    pub fn choose(&self, on: bool) {
-        self.ivars().chosen.set(on);
-        self.setAccessibilitySelected(on);
-        self.redraw();
-    }
-
     pub fn moves(&self, f: impl Fn(i32) + 'static) {
         *self.ivars().moves.borrow_mut() = Some(Rc::new(f));
     }
@@ -389,6 +381,8 @@ struct Head {
     now: Rc<RefCell<Glance>>,
     app: Rc<RefCell<Option<Group>>>,
     quitting: Rc<Cell<bool>>,
+    /// The list that puts the groups in order is shown instead of the readings.
+    ordering: Cell<bool>,
 }
 
 pub struct Panel {
@@ -399,11 +393,12 @@ pub struct Panel {
     board: Rc<Board>,
     foot: Foot,
     /// The readings, or the list that puts them in order.
-    card: Retained<super::cards::Plate>,
+    card: Retained<NSView>,
     /// Tall enough for the readings, or as tall as the screen allows.
     tall: Retained<NSLayoutConstraint>,
     arrange: RefCell<Option<Arrange>>,
-    adjust: Retained<NSButton>,
+    /// Leaves the list that puts the groups in order.
+    done: Retained<NSButton>,
 }
 
 /// The battery as full as it is.
@@ -432,9 +427,9 @@ fn place_for(k: Kind) -> &'static str {
 impl Head {
     fn new() -> (Self, Retained<NSStackView>) {
         let icon = image_view(None);
-        width(&icon, 28.0);
-        let title = label("Checking…", Style::Head);
-        let text = para(" ", Style::Small, WIDTH - 2.0 * EDGE - 42.0);
+        icon.setHidden(true);
+        let title = label("Checking…", Style::Title);
+        let text = para(" ", Style::Small, WIDTH - 2.0 * EDGE - 2.0 * SIDE);
         faint(&text);
         let now = Rc::new(RefCell::new(Glance::default()));
         let who: Rc<RefCell<Option<Group>>> = Rc::default();
@@ -464,10 +459,9 @@ impl Head {
             );
         });
         let acts = row(&[&quit, &help], 8.0);
-        let words = column(&[&title, &text, &acts], 2.0);
-        words.setCustomSpacing_afterView(8.0, &text);
-        let all = row(&[&icon, &words], 10.0);
-        all.setAlignment(NSLayoutAttribute::Top);
+        let top = row(&[&icon, &title], 6.0);
+        let all = column(&[&top, &text, &acts], 2.0);
+        all.setCustomSpacing_afterView(8.0, &text);
         (
             Self {
                 icon,
@@ -479,12 +473,21 @@ impl Head {
                 now,
                 app: who,
                 quitting,
+                ordering: Cell::new(false),
             },
             all,
         )
     }
 
     fn show(&self, d: &Shared) {
+        let ordering = self.ordering.get();
+        self.text.setHidden(ordering);
+        if ordering {
+            self.icon.setHidden(true);
+            self.acts.setHidden(true);
+            set(&self.title, "Choose and Order");
+            return;
+        }
         // Disk and temperature are read only while someone looks; the first answer takes a moment.
         let g = if d.now.disk().is_none() {
             Glance {
@@ -495,18 +498,12 @@ impl Head {
         } else {
             health::glance(&d.now, &d.series("cpu"), host::heat())
         };
-        let (sym, tint) = if g.trouble {
-            (
-                "exclamationmark.triangle.fill",
-                NSColor::systemOrangeColor(),
-            )
-        } else if d.now.disk().is_none() {
-            ("ellipsis.circle", NSColor::secondaryLabelColor())
-        } else {
-            ("checkmark.circle.fill", NSColor::systemGreenColor())
-        };
-        self.icon.setImage(symbol_sized(sym, 24.0).as_deref());
-        self.icon.setContentTintColor(Some(&tint));
+        // The sentence says that all is well. Only trouble needs a sign.
+        self.icon.setHidden(!g.trouble);
+        self.icon
+            .setImage(symbol_sized("exclamationmark.triangle.fill", 15.0).as_deref());
+        self.icon
+            .setContentTintColor(Some(&super::board::warning()));
         set(&self.title, &g.title);
         set(&self.text, &g.text);
         self.acts.setHidden(!g.trouble);
@@ -534,23 +531,27 @@ impl Head {
     }
 }
 
+/// A button of the system in the size a panel needs.
+fn act(name: &str, sym: &str, f: impl Fn() + 'static) -> Retained<NSButton> {
+    let b = button(name, f);
+    b.setControlSize(NSControlSize::Large);
+    b.setImage(symbol(sym).as_deref());
+    b.setImagePosition(NSCellImagePosition::ImageLeading);
+    b.setImageHugsTitle(true);
+    b
+}
+
 /// What people come to do.
 fn deeds() -> Retained<NSStackView> {
-    let one = |id: &'static str, name: &str, sym: &str| {
-        let tap = Tap::new(name, true, page(id));
-        let (icon, text) = (glyph(sym, 14.0), label(name, Style::Body));
-        let r = row(&[&icon, &text], 7.0);
-        centre(&r, &tap);
-        height(&tap, 36.0);
-        width(&tap, (WIDTH - 2.0 * EDGE - GAP) / 2.0);
-        tap.setAccessibilityLabel(Some(&ns(&tr(name))));
-        tap
-    };
-    let (a, b) = (
-        one("clean", "Clean", "sparkles"),
-        one("optimize", "Optimize", "bolt.heart"),
+    let r = row(
+        &[
+            &act("Clean", "sparkles", page("clean")),
+            &act("Optimize", "bolt.heart", page("optimize")),
+        ],
+        GAP,
     );
-    row(&[&a, &b], GAP)
+    r.setDistribution(NSStackViewDistribution::FillEqually);
+    r
 }
 
 /// Puts `v` in the middle of `on`.
@@ -610,34 +611,69 @@ fn name(k: Option<Kind>) -> &'static str {
     k.map_or("System", Kind::title)
 }
 
-/// The signs that lead to every other panel.
-fn strip(now: Option<Kind>) -> Retained<NSStackView> {
-    let r = row(&[], 0.0);
-    for k in PANELS {
-        let t = Tap::new(&format!("panel {}", readings::key(*k)), false, {
-            let k = *k;
-            move || {
-                later(0.0, move || super::menubar::turn(k));
-            }
-        });
-        let i = glyph(
-            match k {
-                None => "gauge.with.needle",
-                // A Mac without a battery uses power too.
-                Some(Kind::Battery) => "bolt",
-                Some(k) => k.symbol(),
-            },
-            14.0,
-        );
-        centre(&i, &t);
-        hint(&t, name(*k));
-        t.setAccessibilityLabel(Some(&ns(&tr(name(*k)))));
-        t.choose(*k == now);
-        height(&t, 28.0);
-        r.addArrangedSubview(&t);
+/// A menu that opens from a word or a sign. Its first entry is what the button shows.
+fn pull(name: &str, shows: &NSMenuItem, items: &[Retained<NSMenuItem>]) -> Retained<NSPopUpButton> {
+    let b = NSPopUpButton::new(mtm());
+    b.setPullsDown(true);
+    b.setBordered(false);
+    let m = menu(&[retain(shows)]);
+    items.iter().for_each(|i| m.addItem(i));
+    b.setMenu(Some(&m));
+    b.setAccessibilityLabel(Some(&ns(&tr(name))));
+    b.setAccessibilityIdentifier(Some(&ns(name)));
+    b
+}
+
+/// The name of the panel, from which every other one can be reached.
+fn heading(now: Kind) -> Retained<NSPopUpButton> {
+    let shows = menu_item(name(Some(now)), "", || {});
+    let items: Vec<_> = PANELS
+        .iter()
+        .map(|k| {
+            let i = menu_item(name(*k), "", || super::menubar::turn(*k));
+            i.setState(isize::from(*k == Some(now)));
+            i
+        })
+        .collect();
+    let b = pull("Panel", &shows, &items);
+    b.setFont(Some(&font(Style::Title)));
+    b
+}
+
+/// What is needed now and then.
+fn more(kind: Option<Kind>) -> Retained<NSPopUpButton> {
+    let shows = NSMenuItem::new(mtm());
+    shows.setTitle(&ns(""));
+    shows.setImage(symbol_sized("ellipsis.circle", 15.0).as_deref());
+    // SAFETY: a call of macOS 27 that takes a number: the sign is all this button shows.
+    let () = unsafe { msg_send![&*shows, setPreferredImageVisibility: 1_isize] };
+    let b = pull(
+        "More",
+        &shows,
+        &[
+            menu_item("Choose and Order", "", || {
+                later(0.0, super::menubar::arrange);
+            }),
+            menu_item("Open Owl", "", move || {
+                then(move || match (kind, app()) {
+                    // Where the same reading goes on.
+                    (Some(k), Some(a)) => a.go(place_for(k)),
+                    (None, Some(a)) => {
+                        a.show();
+                    }
+                    _ => {}
+                });
+            }),
+        ],
+    );
+    if let Some(c) = b
+        .cell()
+        .and_then(|c| c.downcast::<NSPopUpButtonCell>().ok())
+    {
+        c.setArrowPosition(NSPopUpArrowPosition::NoArrow);
     }
-    r.setDistribution(NSStackViewDistribution::FillEqually);
-    r
+    hint(&b, "More");
+    b
 }
 
 // ---- the row of buttons that is always there ----
@@ -645,79 +681,57 @@ fn strip(now: Option<Kind>) -> Retained<NSStackView> {
 /// Keep Awake, Settings and Quit, in the same place in every panel.
 struct Foot {
     view: Retained<NSStackView>,
-    main: Retained<Tap>,
-    icon: Retained<NSImageView>,
-    text: Retained<NSTextField>,
+    main: Retained<NSComboButton>,
     note: Retained<NSTextField>,
-}
-
-fn wide_button(id: &str, name: &str, sym: &str, w: f64, f: impl Fn() + 'static) -> Retained<Tap> {
-    let t = Tap::new(id, true, f);
-    let (i, l) = (glyph(sym, 12.0), label(name, Style::Body));
-    let r = row(&[&i, &l], 5.0);
-    centre(&r, &t);
-    height(&t, 32.0);
-    width(&t, w);
-    t.setAccessibilityLabel(Some(&ns(&tr(id))));
-    t
+    /// What its menu shows as chosen.
+    chosen: Cell<Option<(u32, bool)>>,
 }
 
 impl Foot {
     fn new() -> Self {
-        let main = Tap::new("Keep Awake", false, || {
+        // SAFETY: the menu is of this thread; the action is set below.
+        let main = unsafe {
+            NSComboButton::comboButtonWithTitle_menu_target_action(
+                &ns(&tr("Keep Awake")),
+                Some(&menu(&[])),
+                None,
+                None,
+                mtm(),
+            )
+        };
+        on(&main, || {
             later(0.0, || {
                 if let Some(a) = app() {
                     a.toggle_awake();
                 }
             });
         });
-        let (icon, text) = (glyph("eye.slash", 13.0), label("Keep Awake", Style::Body));
-        text.setFont(Some(&digits(13.0)));
-        width(&icon, 18.0);
-        let r = row(&[&icon, &text], 5.0);
-        fill(&r, &main, [0.0, 9.0, 0.0, 2.0]);
-        let at: Rc<RefCell<objc2::rc::Weak<Tap>>> = Rc::default();
-        let a = at.clone();
-        let more = Tap::new("Keep Awake Options", false, move || {
-            let Some(b) = a.borrow().load() else { return };
-            options().popUpMenuPositioningItem_atLocation_inView(
-                None,
-                NSPoint::new(0.0, b.bounds().size.height + 6.0),
-                Some(&b),
-            );
-        });
-        *at.borrow_mut() = objc2::rc::Weak::from_retained(&more);
-        more.setAccessibilityLabel(Some(&ns(&tr("Keep Awake Options"))));
-        hint(&more, "How long, and whether the display stays on");
-        let c = glyph("chevron.down", 9.0);
-        centre(&c, &more);
-        width(&more, 24.0);
-        let both = row(&[&main, &more], 0.0);
-        for t in [&main, &more] {
-            height(t, 32.0);
-        }
-        let back = plate(true);
-        fill(&both, &back, [0.0; 4]);
-        const AWAKE: f64 = 136.0;
-        width(&back, AWAKE);
-        let rest = (WIDTH - 2.0 * EDGE - AWAKE - 2.0 * GAP) / 2.0;
-        let buttons = row(
-            &[
-                &back,
-                &wide_button("Settings", "Settings", "gearshape", rest, || then(settings)),
-                &wide_button("Quit Owl", "Quit", "power", rest, || then(quit_owl)),
-            ],
-            GAP,
+        main.setControlSize(NSControlSize::Large);
+        main.setImage(symbol("cup.and.saucer").as_deref());
+        main.setAccessibilityIdentifier(Some(&ns("Keep Awake")));
+        let (set, quit) = (
+            act("Settings", "gearshape", || then(settings)),
+            act("Quit", "power", || then(quit_owl)),
         );
+        let buttons = row(&[&main, &set, &quit], GAP);
+        activate(&[set
+            .widthAnchor()
+            .constraintEqualToAnchor(&quit.widthAnchor())]);
+        for (b, p) in [(&*set as &NSView, 1.0), (&quit, 1.0), (&main, 200.0)] {
+            b.setContentHuggingPriority_forOrientation(
+                p,
+                NSLayoutConstraintOrientation::Horizontal,
+            );
+        }
+        width(&buttons, WIDTH - 2.0 * EDGE);
         let note = para(" ", Style::Small, WIDTH - 2.0 * EDGE - 8.0);
         faint(&note);
         note.setHidden(true);
         Self {
             view: column(&[&buttons, &note], 6.0),
             main,
-            icon,
-            text,
             note,
+            chosen: Cell::new(None),
         }
     }
 
@@ -729,12 +743,24 @@ impl Foot {
             Some(None) => "Awake".into(),
             Some(Some(t)) => format!("Awake {}", awake::left(t, crate::fsutil::now())),
         };
-        set(&self.text, &words);
-        let on = until.is_some();
-        self.icon
-            .setImage(symbol_sized(if on { "eye.fill" } else { "eye.slash" }, 13.0).as_deref());
-        if self.main.ivars().chosen.get() != on {
-            self.main.choose(on);
+        let title = ns(&tr(&words));
+        if self.main.title() != title {
+            self.main.setTitle(&title);
+            let on = until.is_some();
+            let sign = if on {
+                "cup.and.saucer.fill"
+            } else {
+                "cup.and.saucer"
+            };
+            self.main.setImage(symbol(sign).as_deref());
+        }
+        let now = {
+            let s = a.settings.borrow();
+            (s.awake_minutes, s.awake_display)
+        };
+        if self.chosen.replace(Some(now)) != Some(now) {
+            // SAFETY: a menu of this thread.
+            unsafe { self.main.setMenu(&options()) };
         }
         let state = match until {
             None => tr("Off"),
@@ -810,39 +836,50 @@ pub fn build(key: &str, kind: Option<Kind>, from: Option<&Pane>) -> Panel {
         col.addArrangedSubview(v);
         stretch(v, &col, EDGE);
     };
-    add(&strip(kind));
-
-    let title = label(name(kind), Style::Title);
-    let open = icon_button("macwindow", "Open Owl", move || {
-        then(move || match (kind, app()) {
-            // Where the same reading goes on.
-            (Some(k), Some(a)) => a.go(place_for(k)),
-            (None, Some(a)) => {
-                a.show();
-            }
-            _ => {}
-        });
-    });
-    let adjust = icon_button("slider.horizontal.3", "Choose and Order", || {
+    let done = button("Done", || {
         later(0.0, super::menubar::arrange);
     });
-    let top = row(&[&title, &spacer()], GAP);
+    done.setHidden(true);
+    done.setContentCompressionResistancePriority_forOrientation(
+        1000.0,
+        NSLayoutConstraintOrientation::Horizontal,
+    );
+    let top = row(&[], 6.0);
+    top.setEdgeInsets(NSEdgeInsets {
+        top: 0.0,
+        left: SIDE,
+        bottom: 0.0,
+        right: SIDE - 4.0,
+    });
+    let mut head = None;
+    match kind {
+        None => {
+            let (h, v) = Head::new();
+            top.setAlignment(NSLayoutAttribute::Top);
+            top.addArrangedSubview(&v);
+            head = Some(h);
+        }
+        Some(k) => {
+            if from.is_some() {
+                let b = icon_button("chevron.backward", "System", || {
+                    later(0.0, || super::menubar::turn(None));
+                });
+                b.setBordered(false);
+                top.addArrangedSubview(&b);
+            }
+            top.addArrangedSubview(&heading(k));
+        }
+    }
+    top.addArrangedSubview(&spacer());
     if let Some(r) = super::update::offered() {
         // With its window closed, Owl has no other place to say so.
         top.addArrangedSubview(&button(&format!("Update to Owl {}", r.version), || {
             then(super::update::offer_known);
         }));
     }
-    top.addArrangedSubview(&open);
-    top.addArrangedSubview(&adjust);
+    top.addArrangedSubview(&done);
+    top.addArrangedSubview(&more(kind));
     add(&top);
-
-    let mut head = None;
-    if kind.is_none() {
-        let (h, v) = Head::new();
-        add(&v);
-        head = Some(h);
-    }
 
     let board = Board::new(kind, true);
     if let Some(l) = app().and_then(|a| {
@@ -851,7 +888,7 @@ pub fn build(key: &str, kind: Option<Kind>, from: Option<&Pane>) -> Panel {
     }) {
         board.arrange(&l);
     }
-    let card = plate(true);
+    let card = NSView::new(mtm());
     let scroll = scrolling(&card);
     scroll.setAutomaticallyAdjustsContentInsets(false);
     scroll.setAutohidesScrollers(true);
@@ -890,13 +927,18 @@ pub fn build(key: &str, kind: Option<Kind>, from: Option<&Pane>) -> Panel {
         card,
         tall,
         arrange: RefCell::default(),
-        adjust,
+        done,
     };
-    p.fill_card(&p.board.view);
+    p.fill_card(&p.board.stage);
     p
 }
 
 impl Panel {
+    #[cfg(debug_assertions)]
+    pub fn try_point(&self, part: f64) -> bool {
+        self.board.try_point(part)
+    }
+
     pub fn show(&self, d: &Shared) {
         if let Some(h) = &self.head {
             h.show(d);
@@ -929,7 +971,7 @@ impl Panel {
         for old in &self.card.subviews() {
             old.removeFromSuperview();
         }
-        fill(v, &self.card, [6.0, 4.0, 6.0, 4.0]);
+        fill(v, &self.card, [0.0; 4]);
     }
 
     /// Turns to the list that puts the groups in order, or back to the readings.
@@ -941,19 +983,13 @@ impl Panel {
             *self.arrange.borrow_mut() = Some(a);
         } else {
             self.arrange.borrow_mut().take();
-            self.fill_card(&self.board.view);
+            self.fill_card(&self.board.stage);
         }
-        self.adjust.setImage(
-            symbol(if on {
-                "checkmark"
-            } else {
-                "slider.horizontal.3"
-            })
-            .as_deref(),
-        );
-        let name = if on { "Done" } else { "Choose and Order" };
-        hint(&self.adjust, name);
-        self.adjust.setAccessibilityLabel(Some(&ns(&tr(name))));
+        self.done.setHidden(!on);
+        if let Some(h) = &self.head {
+            h.ordering.set(on);
+            h.show(d);
+        }
     }
 }
 

@@ -150,9 +150,9 @@ impl Card {
         let title = label(kind.title(), Style::Head);
         let top = row(&[&icon, &title, &spacer()], 6.0);
         let board = Board::new(Some(kind), false);
-        let col = column(&[&top, &board.view], 8.0);
+        let col = column(&[&top, &board.stage], 8.0);
         stretch(&top, &col, 0.0);
-        stretch(&board.view, &col, 0.0);
+        stretch(&board.stage, &col, 0.0);
         view.addSubview(&col);
         const M: f64 = 16.0;
         activate(&[

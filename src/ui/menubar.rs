@@ -278,6 +278,14 @@ fn open_link() -> Option<Retained<Link>> {
         .map(|i| i.link.clone())
 }
 
+/// The pointer is at a moment of the charts in the open panel.
+#[cfg(debug_assertions)]
+pub fn try_point(part: f64) -> bool {
+    open_link()
+        .and_then(|l| l.ivars().panel.borrow().clone())
+        .is_some_and(|p| p.try_point(part))
+}
+
 /// The open panel turns to the list of its groups, or back.
 pub fn arrange() {
     let Some(p) = open_link().and_then(|l| l.ivars().panel.borrow().clone()) else {

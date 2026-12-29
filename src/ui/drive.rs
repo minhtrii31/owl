@@ -239,6 +239,7 @@ fn act(line: &str) -> Result<(), String> {
             let (c, e) = two("choose")?;
             let c = control(c).ok_or(format!("no control {c}"))?;
             let p = c.downcast_ref::<NSPopUpButton>().ok_or("not a pop-up")?;
+            let e = &*crate::i18n::tr(e);
             if p.indexOfItemWithTitle(&ns(e)) < 0 {
                 return Err(format!("no entry {e}"));
             }
@@ -518,6 +519,13 @@ fn act(line: &str) -> Result<(), String> {
                 .borrow()
                 .try_open(rest)
                 .ok_or(format!("no menu bar item {rest}"))?;
+        }
+        // point <0 to 1>: the pointer is at this moment of the charts
+        "point" => {
+            let part = rest.parse().map_err(|_| "needs a number")?;
+            if !super::menubar::try_point(part) {
+                return Err("no chart there".into());
+            }
         }
         "hide" => {
             // The question holds up whoever asks it, which must not be this script.

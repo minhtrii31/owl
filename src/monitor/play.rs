@@ -131,7 +131,27 @@ pub fn snap(env: &Env, which: &str, at: i64) -> Snap {
             gpu: heat(44.0, 3.0),
             battery: laptop.then_some(31.0),
             storage: Some(38.0),
-            all: vec![],
+            all: {
+                let mut v = vec![];
+                for (name, n, mid) in [
+                    ("pACC MTR Temp Sensor", 7, 55.0),
+                    ("eACC MTR Temp Sensor", 2, 49.0),
+                    ("GPU MTR Temp Sensor", 2, 44.0),
+                    ("SOC MTR Temp Sensor", 3, 50.0),
+                    ("PMU tdie", 8, 52.0),
+                    ("PMU tdev", 6, 48.0),
+                ] {
+                    v.extend(
+                        (0..n).map(|i| (format!("{name}{i}"), wave(at + i * 53, mid, 5.0, 40.0))),
+                    );
+                }
+                v.push(("ANE MTR Temp Sensor1".into(), 30.0));
+                v.push(("NAND CH0 temp".into(), 38.0));
+                if laptop {
+                    v.extend((0..4).map(|i| ("gas gauge battery".into(), 30.0 + i as f64)));
+                }
+                v
+            },
         },
         fans: if laptop {
             vec![smc::Fan {

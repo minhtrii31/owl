@@ -1,13 +1,14 @@
 //! Draws the groups of `readings`: one kind of row, one kind of graph, everywhere the same.
 use super::cards::Kind;
+use super::chart::{self, Axis, Chart};
 use super::kit::*;
 use super::panel::{Tap, faint, glyph};
-use super::readings::{self, Block, By, Does, Hue, Plot, Row, See, Shape, Tone};
+use super::readings::{self, Block, By, Does, Hue, Row, See, Shape, Tone};
 use super::{app, env, mac};
-use crate::fsutil::{human_mem, now};
+use crate::fsutil::human_mem;
 use crate::health;
 use crate::i18n::tr;
-use crate::monitor::{Core, Group, Shared, Snap};
+use crate::monitor::{Group, Shared, Snap};
 use crate::settings::Layout;
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
@@ -18,16 +19,18 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
-/// Seconds shown in a graph.
-const SPAN: i64 = 300;
 /// From the edge of a row to what is in it. The light under the pointer reaches the edge.
 const PAD: f64 = 8.0;
 /// The place of an arrow or symbol in front of a name.
 const SLOT: f64 = 16.0;
-const LINE: f64 = 27.0;
-/// Apps that are always listed, and those that a row unfolds.
-const LISTED: usize = 5;
-const UNFOLDED: usize = 4;
+const LINE: f64 = 25.0;
+/// The columns of rows with a chart: the name, and the figure behind the chart.
+const NAMES: f64 = 112.0;
+const FIGURES: f64 = 86.0;
+/// Apps in a list.
+const MOST: usize = 3;
+/// Between groups. Room tells them apart, without a line.
+const APART: f64 = 14.0;
 
 // ---- colours ----
 
@@ -48,19 +51,6 @@ fn dynamic(light: [f64; 3], dark: [f64; 3]) -> Retained<NSColor> {
     });
     // SAFETY: the block returns one of the colours it owns.
     unsafe { NSColor::colorWithName_dynamicProvider(None, &pick) }
-}
-
-pub fn color(h: Hue) -> Retained<NSColor> {
-    match h {
-        Hue::Cpu => NSColor::systemBlueColor(),
-        Hue::Gpu => NSColor::systemPurpleColor(),
-        Hue::Memory => NSColor::systemTealColor(),
-        Hue::Battery => NSColor::systemGreenColor(),
-        Hue::Power => NSColor::systemIndigoColor(),
-        Hue::Storage => NSColor::systemGrayColor(),
-        Hue::In => NSColor::systemCyanColor(),
-        Hue::Out => NSColor::systemIndigoColor(),
-    }
 }
 
 /// The colour of a kind for figures: they need more contrast than a graph.
@@ -96,7 +86,6 @@ fn tone(t: Tone) -> Retained<NSColor> {
 pub struct Level {
     part: Cell<f64>,
     warn: Cell<bool>,
-    hue: Cell<Option<Hue>>,
 }
 
 define_class!(
@@ -125,7 +114,7 @@ define_class!(
             if s.warn.get() {
                 NSColor::systemOrangeColor().setFill();
             } else {
-                s.hue.get().map_or_else(NSColor::controlAccentColor, color).setFill();
+                NSColor::controlAccentColor().setFill();
             }
             bar((b.width * part).max(b.height));
         }
@@ -136,202 +125,144 @@ fn meter() -> Retained<Meter> {
     let t = Meter::alloc(mtm()).set_ivars(Level::default());
     // SAFETY: plain init of a view.
     let t: Retained<Meter> =
-        unsafe { msg_send![super(t), initWithFrame: rect(0.0, 0.0, 100.0, 6.0)] };
-    height(&t, 6.0);
+        unsafe { msg_send![super(t), initWithFrame: rect(0.0, 0.0, 100.0, 5.0)] };
+    height(&t, 5.0);
     t
 }
 
-// ---- graph ----
+// ---- many readings of one kind ----
 
+/// What the cells of a view show, and how they are arranged.
 #[derive(Default)]
-pub struct Drawn(RefCell<Option<Plot>>);
+pub struct Many {
+    cells: RefCell<Vec<readings::Cell>>,
+    columns: Cell<usize>,
+    /// The height of a line.
+    tall: Cell<f64>,
+    /// What the hints over the cells say. macOS does not keep them.
+    hints: RefCell<Vec<Retained<NSString>>>,
+}
+
+/// The height of a figure alone, and of one with a bar below it.
+const FIGURE: f64 = 17.0;
+const WITH_BAR: f64 = 26.0;
 
 define_class!(
-    /// The last minutes of a reading. A dashed line marks the top of the scale and says what it is.
+    /// Every core or every sensor as a small figure, in columns.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
-    #[name = "OwlGraph"]
-    #[ivars = Drawn]
-    pub struct Graph;
+    #[name = "OwlCells"]
+    #[ivars = Many]
+    pub struct Cells;
 
-    impl Graph {
+    impl Cells {
+        #[unsafe(method(isFlipped))]
+        fn flipped(&self) -> bool {
+            true
+        }
+
         #[unsafe(method(drawRect:))]
         fn draw(&self, _r: NSRect) {
-            if let Some(p) = &*self.ivars().0.borrow() {
-                self.paint(p);
+            const BAR: f64 = 3.0;
+            for (n, c) in self.ivars().cells.borrow().iter().enumerate() {
+                let r = self.place(n);
+                let ink = NSColor::labelColor()
+                    .colorWithAlphaComponent(if c.top { 1.0 } else { 0.75 });
+                // SAFETY: AppKit constants.
+                let font = unsafe {
+                    let w = if c.top { NSFontWeightBold } else { NSFontWeightRegular };
+                    NSFont::monospacedDigitSystemFontOfSize_weight(11.0, w)
+                };
+                // SAFETY: a font and a colour are the right values for these keys.
+                let look = unsafe {
+                    NSDictionary::<NSString, objc2::runtime::AnyObject>::from_slices(
+                        &[NSFontAttributeName, NSForegroundColorAttributeName],
+                        &[&*font, &*ink],
+                    )
+                };
+                // SAFETY: only the attributes above.
+                unsafe { ns(&c.value).drawAtPoint_withAttributes(r.origin, Some(&look)) };
+                let Some(part) = c.part else { continue };
+                let line = |w: f64| {
+                    let r = rect(r.origin.x, r.origin.y + 16.0, w.max(BAR), BAR);
+                    let half = BAR / 2.0;
+                    NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, half, half).fill();
+                };
+                NSColor::labelColor().colorWithAlphaComponent(0.13).setFill();
+                line(r.size.width);
+                NSColor::controlAccentColor().setFill();
+                line(r.size.width * part.clamp(0.0, 1.0));
             }
+        }
+
+        #[unsafe(method(layout))]
+        fn layout(&self) {
+            // SAFETY: calling the overridden method.
+            let () = unsafe { msg_send![super(self), layout] };
+            self.removeAllToolTips();
+            let hints: Vec<_> = {
+                let cells = self.ivars().cells.borrow();
+                cells.iter().map(|c| ns(&c.name)).collect()
+            };
+            for (n, h) in hints.iter().enumerate() {
+                // SAFETY: the string is kept as long as the hint is there.
+                unsafe {
+                    self.addToolTipRect_owner_userData(self.place(n), h, std::ptr::null_mut())
+                };
+            }
+            *self.ivars().hints.borrow_mut() = hints;
         }
     }
 );
 
-fn peak(p: &Plot) -> f64 {
-    p.lines
-        .iter()
-        .flat_map(|l| &l.1)
-        .map(|v| f64::from(v.1))
-        .fold(0.0, f64::max)
-}
-
-impl Graph {
-    fn new(name: &str) -> Retained<Self> {
-        let t = Self::alloc(mtm()).set_ivars(Drawn::default());
+impl Cells {
+    fn new(cells: &[readings::Cell], columns: usize) -> Retained<Self> {
+        let t = Self::alloc(mtm()).set_ivars(Many {
+            columns: Cell::new(columns.max(1)),
+            ..Default::default()
+        });
         // SAFETY: plain init of a view.
         let t: Retained<Self> =
-            unsafe { msg_send![super(t), initWithFrame: rect(0.0, 0.0, 200.0, 40.0)] };
-        // The oldest line begins a little before the edge.
-        t.setClipsToBounds(true);
-        height(&t, 40.0);
+            unsafe { msg_send![super(t), initWithFrame: rect(0.0, 0.0, 150.0, 20.0)] };
+        let tall = if cells.iter().any(|c| c.part.is_some()) {
+            WITH_BAR
+        } else {
+            FIGURE
+        };
+        t.ivars().tall.set(tall);
+        // The last line needs no room below it.
+        let lines = cells.len().div_ceil(columns.max(1)) as f64;
+        height(&t, lines * tall - if tall > FIGURE { 7.0 } else { 3.0 });
         t.setAccessibilityElement(true);
         // SAFETY: an AppKit constant.
-        t.setAccessibilityRole(Some(unsafe { NSAccessibilityImageRole }));
-        t.setAccessibilityLabel(Some(&ns(&format!(
-            "{}, {}",
-            tr(name),
-            tr("last five minutes")
-        ))));
+        t.setAccessibilityRole(Some(unsafe { NSAccessibilityStaticTextRole }));
+        t.show(cells);
         t
     }
 
-    fn paint(&self, p: &Plot) {
+    fn place(&self, n: usize) -> NSRect {
+        const GAP: f64 = 10.0;
+        let s = self.ivars();
+        let per = s.columns.get();
         let b = self.bounds().size;
-        let (top, text) = p.scale.top(peak(p));
-        // SAFETY: a font and a colour are the right values for these keys.
-        let look = unsafe {
-            NSDictionary::<NSString, objc2::runtime::AnyObject>::from_slices(
-                &[NSFontAttributeName, NSForegroundColorAttributeName],
-                &[&*digits(9.0), &*NSColor::secondaryLabelColor()],
-            )
-        };
-        let text = ns(&tr(&text));
-        // SAFETY: only the attributes above.
-        let z = unsafe { text.sizeWithAttributes(Some(&look)) };
-        // The label stands in line with the figures above it, and the dashes run up to it.
-        let ceiling = (b.height - z.height / 2.0).floor() - 0.5;
-        // SAFETY: as above.
-        unsafe {
-            text.drawAtPoint_withAttributes(
-                NSPoint::new(b.width - z.width, b.height - z.height),
-                Some(&look),
-            );
-        }
-        let level = |y: f64, to: f64, dashed: bool| {
-            let l = NSBezierPath::new();
-            l.moveToPoint(NSPoint::new(0.0, y));
-            l.lineToPoint(NSPoint::new(to, y));
-            if dashed {
-                let d = [2.0, 3.0];
-                // SAFETY: two lengths, as said.
-                unsafe { l.setLineDash_count_phase(d.as_ptr(), 2, 0.0) };
-            }
-            l.stroke();
-        };
-        NSColor::tertiaryLabelColor().setStroke();
-        level(ceiling, b.width - z.width - 4.0, true);
-        level(0.5, b.width, false);
-        let t = now();
-        let x = |at: i64| b.width * (1.0 - (t - at) as f64 / SPAN as f64);
-        let y = |v: f32| (f64::from(v) / top).clamp(0.0, 1.0) * (ceiling - 2.0) + 1.5;
-        for (n, (hue, l)) in p.lines.iter().enumerate() {
-            let c = color(*hue);
-            // A gap ends one line and starts another.
-            for l in l.split(|p| p.1.is_nan()) {
-                // One reading before the edge, so that the line comes from outside.
-                let from = l.iter().rposition(|p| t - p.0 > SPAN).unwrap_or(0);
-                let v: Vec<NSPoint> = l[from.min(l.len())..]
-                    .iter()
-                    .map(|p| NSPoint::new(x(p.0), y(p.1)))
-                    .collect();
-                let (Some(first), Some(last)) = (v.first(), v.last()) else {
-                    continue;
-                };
-                let path = NSBezierPath::new();
-                path.moveToPoint(*first);
-                v[1..].iter().for_each(|q| path.lineToPoint(*q));
-                // The second line is told apart without colour too: it is dashed and not filled.
-                if n == 0 {
-                    let fill: Retained<NSBezierPath> = path.copy();
-                    fill.lineToPoint(NSPoint::new(last.x, 0.0));
-                    fill.lineToPoint(NSPoint::new(first.x, 0.0));
-                    fill.closePath();
-                    c.colorWithAlphaComponent(0.18).setFill();
-                    fill.fill();
-                } else {
-                    let d = [4.0, 2.0];
-                    // SAFETY: two lengths, as said.
-                    unsafe { path.setLineDash_count_phase(d.as_ptr(), 2, 0.0) };
-                }
-                c.setStroke();
-                path.setLineWidth(1.5);
-                path.setLineJoinStyle(NSLineJoinStyle::Round);
-                path.stroke();
-            }
-        }
+        let w = (b.width + GAP) / per as f64;
+        let h = s.tall.get();
+        rect((n % per) as f64 * w, (n / per) as f64 * h, w - GAP, h)
     }
 
-    fn show(&self, p: &Plot) {
-        let last = |l: &[(i64, f32)]| l.last().filter(|v| !v.1.is_nan()).map(|v| f64::from(v.1));
-        let now: Vec<String> = p
-            .lines
+    fn show(&self, cells: &[readings::Cell]) {
+        if *self.ivars().cells.borrow() == cells {
+            return;
+        }
+        let say: Vec<_> = cells
             .iter()
-            .filter_map(|l| last(&l.1))
-            .map(|v| p.scale.say(v))
+            .map(|c| format!("{} {}", c.name, c.value))
             .collect();
-        let say = if now.is_empty() {
-            tr("No readings yet")
-        } else {
-            format!(
-                "{}, {}",
-                now.join(", "),
-                tr(&format!("highest {}", p.scale.say(peak(p))))
-            )
-        };
         // SAFETY: a string is a valid value.
-        unsafe { self.setAccessibilityValue(Some(&ns(&say))) };
-        *self.ivars().0.borrow_mut() = Some(p.clone());
+        unsafe { self.setAccessibilityValue(Some(&ns(&say.join(", ")))) };
+        *self.ivars().cells.borrow_mut() = cells.to_vec();
         self.setNeedsDisplay(true);
     }
-}
-
-define_class!(
-    /// One bar per core. Those that save power are lighter.
-    #[unsafe(super(NSView))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "OwlBars"]
-    #[ivars = RefCell<Vec<Core>>]
-    pub struct Bars;
-
-    impl Bars {
-        #[unsafe(method(drawRect:))]
-        fn draw(&self, _r: NSRect) {
-            let c = self.ivars().borrow();
-            let b = self.bounds().size;
-            let gap = if c.len() > 16 { 2.0 } else { 4.0 };
-            let w = ((b.width + gap) / c.len().max(1) as f64 - gap).max(2.0);
-            let shape = |x: f64, h: f64| {
-                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect(x, 0.0, w, h), 2.0, 2.0).fill();
-            };
-            for (n, c) in c.iter().enumerate() {
-                let x = n as f64 * (w + gap);
-                NSColor::labelColor().colorWithAlphaComponent(0.13).setFill();
-                shape(x, b.height);
-                color(Hue::Cpu).colorWithAlphaComponent(if c.kind.starts_with('E') { 0.55 } else { 1.0 }).setFill();
-                shape(x, (b.height * c.percent / 100.0).max(1.5));
-            }
-        }
-    }
-);
-
-fn bars() -> Retained<Bars> {
-    let b = Bars::alloc(mtm()).set_ivars(RefCell::default());
-    // SAFETY: plain init of a view.
-    let b: Retained<Bars> =
-        unsafe { msg_send![super(b), initWithFrame: rect(0.0, 0.0, 200.0, 26.0)] };
-    height(&b, 26.0);
-    b.setAccessibilityElement(true);
-    // SAFETY: an AppKit constant.
-    b.setAccessibilityRole(Some(unsafe { NSAccessibilityImageRole }));
-    b.setAccessibilityLabel(Some(&ns(&tr("Use of each core"))));
-    b
 }
 
 // ---- who uses the most ----
@@ -576,7 +507,7 @@ struct Build {
     word: bool,
     bar: bool,
     plot: bool,
-    cores: bool,
+    cells: usize,
     does: u8,
     open: bool,
     picked: bool,
@@ -591,34 +522,35 @@ struct Shown {
     dot: Retained<NSImageView>,
     word: Retained<NSTextField>,
     meter: Option<Retained<Meter>>,
-    graph: Option<Retained<Graph>>,
-    bars: Option<Retained<Bars>>,
-    apps: Option<Ranking>,
+    graph: Option<Retained<Chart>>,
+    strip: bool,
+    cells: Option<Retained<Cells>>,
+    /// The cells stand inside of the row, not below it.
+    inside: bool,
     list: Vec<(Retained<NSTextField>, Retained<NSTextField>)>,
     /// Speaks for the whole row.
     face: View,
-    front: Option<Retained<NSImageView>>,
 }
 
-/// A small sign in the colour of a line in the graph: a dot, or a ring for the dashed one.
+/// Which line of a chart with two a figure belongs to: the filled one or the thin one.
 fn swatch(h: Hue) -> Retained<NSImageView> {
-    let v = image_view(
-        symbol_sized(
-            if h == Hue::Out {
-                "circle"
-            } else {
-                "circle.fill"
-            },
-            7.0,
-        )
-        .as_deref(),
-    );
-    v.setContentTintColor(Some(&color(h)));
+    let first = h != Hue::Out;
+    let v = image_view(symbol_sized(if first { "circle.fill" } else { "circle" }, 7.0).as_deref());
+    v.setContentTintColor(Some(&*if first {
+        NSColor::controlAccentColor()
+    } else {
+        NSColor::labelColor()
+    }));
     v
 }
 
 pub struct Board {
-    pub view: Retained<NSStackView>,
+    /// Everything, and what follows the pointer around it.
+    pub stage: Retained<chart::Stage>,
+    view: Retained<NSStackView>,
+    axes: RefCell<Vec<Retained<Axis>>>,
+    /// The moment under the pointer.
+    at: Cell<Option<i64>>,
     kind: Option<Kind>,
     panel: bool,
     /// The groups as they are built now.
@@ -640,10 +572,9 @@ fn build(r: &Row, open: bool) -> Build {
         word: r.word.is_some(),
         bar: r.bar.is_some(),
         plot: r.plot.is_some(),
-        cores: !r.cores.is_empty(),
+        cells: r.cells.len(),
         does: match r.does {
             Does::Nothing => 0,
-            Does::Apps(_) => 1,
             Does::List(_) => 2,
             Does::Go(_) => 3,
             Does::Pick(_) => 4,
@@ -660,19 +591,70 @@ fn build(r: &Row, open: bool) -> Build {
 
 impl Board {
     pub fn new(kind: Option<Kind>, panel: bool) -> Rc<Self> {
-        Rc::new_cyclic(|me| Self {
-            view: column(&[], 0.0),
-            kind,
-            panel,
-            built: RefCell::default(),
-            rows: RefCell::default(),
-            lists: RefCell::default(),
-            last: RefCell::default(),
-            open: RefCell::default(),
-            disk: RefCell::default(),
-            layout: RefCell::default(),
-            me: me.clone(),
+        Rc::new_cyclic(|me: &Weak<Self>| {
+            let view = column(&[], 0.0);
+            let m = me.clone();
+            let stage = chart::stage(&view, move |p| {
+                if let Some(b) = m.upgrade() {
+                    b.point(p);
+                }
+            });
+            Self {
+                stage,
+                view,
+                axes: RefCell::default(),
+                at: Cell::new(None),
+                kind,
+                panel,
+                built: RefCell::default(),
+                rows: RefCell::default(),
+                lists: RefCell::default(),
+                last: RefCell::default(),
+                open: RefCell::default(),
+                disk: RefCell::default(),
+                layout: RefCell::default(),
+                me: me.clone(),
+            }
         })
+    }
+
+    /// Points at a moment, from 0 for the oldest to 1 for now.
+    #[cfg(debug_assertions)]
+    pub fn try_point(&self, part: f64) -> bool {
+        let to = self.rows.borrow().values().find_map(|r| {
+            let g = r.graph.as_ref()?;
+            let b = g.bounds().size;
+            Some(g.convertPoint_toView(NSPoint::new(b.width * part, b.height / 2.0), None))
+        });
+        self.point(to);
+        self.at.get().is_some()
+    }
+
+    /// The pointer is at a place in the window: every reading is shown as it was at that moment.
+    fn point(&self, p: Option<NSPoint>) {
+        let rows = self.rows.borrow();
+        let at = p.and_then(|p| {
+            rows.values().find_map(|r| {
+                let g = r.graph.as_ref()?;
+                // A strip answers over its whole height, a large chart where it is.
+                let over: &NSView = if r.strip { &r.face } else { g };
+                let inside = over.convertPoint_fromView(p, None);
+                (0.0..=over.bounds().size.height)
+                    .contains(&inside.y)
+                    .then(|| g.moment(p))?
+            })
+        });
+        if self.at.replace(at) == at {
+            return;
+        }
+        for r in self.last.borrow().iter().flat_map(|b| &b.rows) {
+            if let Some(v) = rows.get(&r.id) {
+                v.point(r, at);
+            }
+        }
+        for a in self.axes.borrow().iter() {
+            a.point(at);
+        }
     }
 
     pub fn arrange(&self, l: &Layout) {
@@ -693,12 +675,9 @@ impl Board {
     }
 
     pub fn wants(&self) -> u32 {
-        // Lists of apps are read only while they are open.
         let lists = self.lists.borrow();
-        let rows = self.rows.borrow();
-        let shown = rows.values().filter_map(|r| r.apps.as_ref());
-        shown
-            .chain(lists.iter())
+        lists
+            .iter()
             .fold(readings::wants(self.kind, self.panel), |w, l| {
                 w | l.by.wants()
             })
@@ -729,7 +708,10 @@ impl Board {
         }
         for r in all.iter().flat_map(|b| &b.rows) {
             if let Some(v) = self.rows.borrow().get(&r.id) {
-                v.fill_in(r, d);
+                v.fill_in(r);
+                if self.at.get().is_some() {
+                    v.point(r, self.at.get());
+                }
             }
         }
         self.lists.borrow().iter().for_each(|l| l.show(d));
@@ -747,13 +729,28 @@ impl Board {
         for v in &self.view.arrangedSubviews() {
             v.removeFromSuperview();
         }
+        self.axes.take();
         let mut rows = HashMap::new();
         let mut lists = vec![];
+        let strip = |r: &Row| r.shape == Shape::Strip;
+        // Once is enough: a large chart has the same time below it.
+        let large = |r: &Row| r.plot.is_some() && !strip(r) && r.shape != Shape::Half;
+        let timed = all.iter().flat_map(|b| &b.rows).any(large);
+        let last = all
+            .iter()
+            .flat_map(|b| &b.rows)
+            .rfind(|r| strip(r))
+            .filter(|_| !timed)
+            .map(|r| r.id.clone());
         for (n, (b, w)) in all.iter().zip(want).enumerate() {
-            if n > 0 {
-                let l = line();
-                let l = self.add(&l, PAD);
-                self.view.setCustomSpacing_afterView(5.0, &l);
+            let begins = b.rows.first().is_some_and(strip);
+            // Charts one after the other stand together.
+            let goes_on = n > 0 && begins && all[n - 1].rows.last().is_some_and(strip);
+            if n > 0
+                && !goes_on
+                && let Some(v) = self.view.arrangedSubviews().lastObject()
+            {
+                self.view.setCustomSpacing_afterView(APART, &v);
             }
             if b.titled {
                 let t = label(b.name, Style::Small);
@@ -786,18 +783,18 @@ impl Board {
                 for m in &made {
                     self.below(m);
                 }
+                if these.iter().any(|r| last.as_ref() == Some(&r.id)) {
+                    self.time();
+                }
                 for (r, m) in these.iter().zip(made) {
                     rows.insert(r.id.clone(), m);
                 }
                 k += these.len();
             }
             if let Some(by) = b.apps {
-                let l = Ranking::new(by, LISTED, PAD);
+                let l = Ranking::new(by, MOST, PAD);
                 self.add(&l.view, 0.0);
                 lists.push(l);
-            }
-            if let Some(v) = self.view.arrangedSubviews().lastObject() {
-                self.view.setCustomSpacing_afterView(6.0, &v);
             }
         }
         *self.rows.borrow_mut() = rows;
@@ -825,16 +822,28 @@ impl Board {
         }
     }
 
-    /// What belongs to a row and stands under it: the cores, the graph, the apps, the list.
+    /// The time below the last row with a chart.
+    fn time(&self) {
+        let a = chart::axis();
+        let r = row(&[&spacer_of(NAMES), &a, &spacer_of(FIGURES)], 0.0);
+        self.add(&r, PAD);
+        self.axes.borrow_mut().push(a);
+    }
+
+    /// What belongs to a row and stands under it: the cells, the graph, the list.
     fn below(&self, m: &Shown) {
-        if let Some(b) = &m.bars {
-            self.add(b, PAD);
+        if let Some(c) = m.cells.as_ref().filter(|_| !m.inside) {
+            let c = self.add(c, PAD);
+            self.view.setCustomSpacing_afterView(7.0, &c);
         }
-        if let Some(g) = &m.graph {
+        if let Some(g) = m.graph.as_ref().filter(|_| !m.strip) {
             self.add(g, PAD);
-        }
-        if let Some(a) = &m.apps {
-            self.add(&a.view, 0.0);
+            if self.panel {
+                let a = chart::axis();
+                let r = row(&[&a, &spacer_of(chart::SCALE)], 0.0);
+                self.add(&r, PAD);
+                self.axes.borrow_mut().push(a);
+            }
         }
         for (a, b) in &m.list {
             let r = row(&[&spacer_of(SLOT), a, &spacer(), b], 7.0);
@@ -853,7 +862,7 @@ impl Board {
             .find(|r| r.id == id)
             .map(|r| r.does.clone());
         match does {
-            Some(Does::Apps(_) | Does::List(_)) => {
+            Some(Does::List(_)) => {
                 let mut o = self.open.borrow_mut();
                 if !o.remove(id) {
                     o.insert(id.to_owned());
@@ -881,7 +890,7 @@ impl Board {
         faint(&note);
         value.setFont(Some(&display(match r.shape {
             Shape::Big => 26.0,
-            Shape::Half => 16.0,
+            Shape::Half | Shape::Strip => 15.0,
             Shape::Line => 13.0,
             _ => 12.0,
         })));
@@ -893,12 +902,9 @@ impl Board {
             faint(&name);
         }
         let bar = w.bar.then(meter);
-        if let Some(b) = &bar {
-            b.ivars().hue.set(r.hue);
-        }
 
         // In front: an arrow that unfolds, the mark of the chosen disk, or a symbol.
-        let folds = matches!(r.does, Does::Apps(_) | Does::List(_));
+        let folds = matches!(r.does, Does::List(_));
         let front: Option<Retained<NSImageView>> = if folds {
             let a = glyph(
                 if w.open {
@@ -919,13 +925,11 @@ impl Board {
                 },
                 11.0,
             ))
-        } else if r.shape == Shape::Half {
+        } else if matches!(r.shape, Shape::Half | Shape::Strip) {
             None
-        } else if let Some(s) = sign(&r.id) {
+        } else if let Some(s) = sign(&r.id).filter(|_| matches!(self.kind, None | Some(Kind::Mac)))
+        {
             let i = glyph(s, 12.0);
-            if let Some(h) = r.hue.or_else(|| hue_of(&r.id)) {
-                i.setContentTintColor(Some(&color(h)));
-            }
             Some(i)
         } else {
             None
@@ -942,22 +946,52 @@ impl Board {
         if w.note {
             words.addArrangedSubview(&note);
         }
+        let strip = r.shape == Shape::Strip;
+        let half = r.shape == Shape::Half;
+        let cells = (w.cells > 0).then(|| Cells::new(&r.cells, if half { 4 } else { 8 }));
+        let graph = w.plot.then(|| Chart::new(&r.name, !strip && self.panel));
         let inner: View = match r.shape {
+            Shape::Strip => {
+                // SAFETY: an AppKit constant.
+                let f = unsafe { NSFont::systemFontOfSize_weight(13.0, NSFontWeightMedium) };
+                name.setFont(Some(&f));
+                width(&words, NAMES);
+                width(&value, FIGURES);
+                let l = row(&[&words], 0.0);
+                if let Some(g) = &graph {
+                    l.addArrangedSubview(g);
+                }
+                l.addArrangedSubview(&value);
+                up(&l)
+            }
             Shape::Half => {
                 let top = row(&[], 5.0);
-                if let Some(h) = r.hue {
+                if let Some(h) = r.hue.filter(|h| matches!(h, Hue::In | Hue::Out)) {
                     top.addArrangedSubview(&swatch(h));
                 }
                 name.setFont(Some(&font(Style::Small)));
                 faint(&name);
                 top.addArrangedSubview(&name);
-                up(&column(&[&top, &value], 1.0))
+                let c = column(&[&top, &value], 1.0);
+                if w.note {
+                    c.addArrangedSubview(&note);
+                }
+                let below = [bar.as_ref().map(|b| up(b)), cells.as_ref().map(|v| up(v))];
+                for v in below.iter().flatten() {
+                    if let Some(l) = c.arrangedSubviews().lastObject() {
+                        c.setCustomSpacing_afterView(6.0, &l);
+                    }
+                    c.addArrangedSubview(v);
+                    stretch(v, &c, 0.0);
+                }
+                up(&c)
             }
             Shape::Big => {
                 let top = row(&[&words, &state, &spacer(), &value], 8.0);
                 let c = column(&[&top], 5.0);
                 stretch(&top, &c, 0.0);
-                if let Some(b) = &bar {
+                // Its chart says it already.
+                if let Some(b) = bar.as_ref().filter(|_| !w.plot) {
                     c.addArrangedSubview(b);
                     stretch(b, &c, 0.0);
                 }
@@ -983,7 +1017,11 @@ impl Board {
                 up(&c)
             }
             Shape::Line | Shape::Small => {
-                let l = row(&[&slot, &name], 7.0);
+                let l = row(&[], 7.0);
+                if front.is_some() {
+                    l.addArrangedSubview(&slot);
+                }
+                l.addArrangedSubview(&name);
                 match &bar {
                     Some(b) => {
                         width(&name, 74.0);
@@ -1000,7 +1038,11 @@ impl Board {
                 l.addArrangedSubview(&value);
                 if w.note {
                     // Below the name and as wide as the row, so it is read whole.
-                    let n = row(&[&spacer_of(SLOT), &note], 7.0);
+                    let n = row(&[], 7.0);
+                    if front.is_some() {
+                        n.addArrangedSubview(&spacer_of(SLOT));
+                    }
+                    n.addArrangedSubview(&note);
                     let c = column(&[&l, &n], 0.0);
                     stretch(&l, &c, 0.0);
                     stretch(&n, &c, 0.0);
@@ -1012,13 +1054,19 @@ impl Board {
         };
         let tall = match r.shape {
             Shape::Big => 0.0,
+            Shape::Half if w.bar || w.note || w.cells > 0 => 0.0,
             Shape::Half => 42.0,
+            Shape::Strip => 42.0,
             Shape::Wide => 36.0,
             Shape::Small => 21.0,
-            Shape::Line if w.note => 39.0,
+            Shape::Line if w.note => 42.0,
             Shape::Line => LINE,
         };
-        let above = if big { 2.0 } else { 0.0 };
+        let above = if big || (r.shape == Shape::Half && tall == 0.0) {
+            4.0
+        } else {
+            0.0
+        };
         let face: View = if r.does == Does::Nothing {
             let v = NSView::new(mtm());
             fill(&inner, &v, [above, PAD, above, PAD]);
@@ -1066,19 +1114,16 @@ impl Board {
             _ => vec![],
         };
         Shown {
-            front,
             name,
             note,
             value,
             dot,
             word,
             meter: bar,
-            graph: w.plot.then(|| Graph::new(&r.name)),
-            bars: w.cores.then(bars),
-            apps: match r.does {
-                Does::Apps(by) if w.open => Some(Ranking::new(by, UNFOLDED, PAD + SLOT + 7.0)),
-                _ => None,
-            },
+            graph,
+            strip,
+            cells,
+            inside: half,
             list,
             face,
         }
@@ -1104,52 +1149,12 @@ fn find(v: &NSView, id: &NSString) -> Option<Retained<NSButton>> {
     v.subviews().iter().find_map(|s| find(&s, id))
 }
 
-/// The symbol in front of a row, by what it is about.
+/// The symbol in front of a row about the Mac as a whole. Everywhere else the names stand in line.
 fn sign(id: &str) -> Option<&'static str> {
     Some(match id {
-        "storage" => "internaldrive",
-        "battery" | "current" => "battery.75percent",
         "on" => "clock",
         "devices" => "cable.connector",
-        "heat cpu" => "cpu",
-        "heat gpu" => "square.3.layers.3d",
-        "heat battery" => "thermometer.medium",
-        "heat storage" => "internaldrive",
-        "whole" | "gpu power" => "bolt",
-        "ane power" => "brain",
-        "gpu memory" => "memorychip",
-        "adapter" => "powerplug",
-        "health" => "heart",
-        "cores" => "square.grid.2x2",
-        "pressure" => "gauge.with.dots.needle.33percent",
-        "purgeable" => "sparkles",
-        "smart" => "stethoscope",
-        "here" => "clock",
-        "boot" => "power",
         _ if id.starts_with("fan ") => "fan",
-        _ if id.starts_with("link ") => "network",
-        _ if id.starts_with("device ") => {
-            let k = id.split(' ').nth(1).unwrap_or_default().to_lowercase();
-            [
-                ("mouse", "magicmouse"),
-                ("trackpad", "rectangle.and.hand.point.up.left"),
-                ("keyboard", "keyboard"),
-                ("head", "headphones"),
-                ("game", "gamecontroller"),
-                ("speaker", "hifispeaker"),
-            ]
-            .iter()
-            .find(|(n, _)| k.contains(n))
-            .map_or("dot.radiowaves.left.and.right", |(_, s)| *s)
-        }
-        _ => return None,
-    })
-}
-
-fn hue_of(id: &str) -> Option<Hue> {
-    Some(match id {
-        "whole" | "adapter" | "gpu power" => Hue::Power,
-        "current" | "health" | "heat battery" => Hue::Battery,
         _ => return None,
     })
 }
@@ -1185,7 +1190,31 @@ fn eject(p: PathBuf, name: &str) -> Retained<NSButton> {
 }
 
 impl Shown {
-    fn fill_in(&self, r: &Row, d: &Shared) {
+    /// The figure as it was at a moment, or as it is now.
+    fn point(&self, r: &Row, at: Option<i64>) {
+        let Some(g) = &self.graph else { return };
+        g.point(at);
+        // What is said about the present does not hold for the past.
+        let both = r.id == "network";
+        self.note
+            .setAlphaValue(if at.is_some() && !both { 0.3 } else { 0.8 });
+        let Some(t) = at else {
+            set_name(&self.value, &tr(&r.value));
+            set_name(&self.note, &tr(&r.note));
+            return;
+        };
+        let was: Vec<String> = g.readings(t).iter().map(|v| tr(v)).collect();
+        match (&was[..], both) {
+            ([down, up], true) => {
+                set_name(&self.value, &format!("↓ {down}"));
+                set_name(&self.note, &format!("↑ {up}"));
+            }
+            ([one], _) => set_name(&self.value, one),
+            _ => {}
+        }
+    }
+
+    fn fill_in(&self, r: &Row) {
         let name = if r.own_name {
             r.name.clone()
         } else {
@@ -1220,15 +1249,6 @@ impl Shown {
             // SAFETY: a string is a valid value.
             unsafe { self.face.setAccessibilityValue(Some(&say)) };
         }
-        if let (Some(f), "battery") = (&self.front, r.id.as_str()) {
-            f.setImage(symbol_sized(super::panel::battery_symbol(&d.now), 12.0).as_deref());
-            let c = if r.warn {
-                NSColor::systemOrangeColor()
-            } else {
-                color(Hue::Battery)
-            };
-            f.setContentTintColor(Some(&c));
-        }
         if let (Some(m), Some(p)) = (&self.meter, r.bar) {
             let s = m.ivars();
             if s.part.replace(p) != p || s.warn.replace(r.warn) != r.warn {
@@ -1236,22 +1256,10 @@ impl Shown {
             }
         }
         if let (Some(g), Some(p)) = (&self.graph, &r.plot) {
-            g.show(p);
+            g.show(p, r.warn);
         }
-        if let Some(b) = &self.bars {
-            let each = r
-                .cores
-                .iter()
-                .map(|c| format!("{:.0}%", c.percent))
-                .collect::<Vec<_>>()
-                .join(", ");
-            // SAFETY: a string is a valid value.
-            unsafe { b.setAccessibilityValue(Some(&ns(&each))) };
-            b.ivars().replace(r.cores.clone());
-            b.setNeedsDisplay(true);
-        }
-        if let Some(a) = &self.apps {
-            a.show(d);
+        if let Some(c) = &self.cells {
+            c.show(&r.cells);
         }
         if let Does::List(v) = &r.does {
             for ((a, b), (name, about)) in self.list.iter().zip(v) {
