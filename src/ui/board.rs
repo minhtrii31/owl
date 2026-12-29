@@ -917,9 +917,6 @@ impl Board {
             Shape::Half | Shape::Strip => figure(15.0),
             _ => digits(13.0),
         }));
-        if matches!(r.shape, Shape::Small | Shape::Wide) {
-            value.setFont(Some(&digits(13.0)));
-        }
         if r.shape == Shape::Small {
             faint(&name);
         }
@@ -1083,9 +1080,7 @@ impl Board {
             }
         };
         let tall = match r.shape {
-            Shape::Big => 0.0,
-            Shape::Half if w.bar || w.note || w.cells > 0 => 0.0,
-            Shape::Half => 36.0,
+            Shape::Big | Shape::Half => 0.0,
             Shape::Strip => 36.0,
             Shape::Wide => 32.0,
             Shape::Small => 19.0,

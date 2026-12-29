@@ -87,7 +87,7 @@ impl Sensors {
 pub struct Temperatures {
     /// Mean over the cores that are on.
     pub cpu: Option<f64>,
-    /// The hottest core. A mean hides it among cool ones.
+    /// The hottest sensor. A mean hides it among cool ones.
     pub cpu_max: Option<f64>,
     pub gpu: Option<f64>,
     pub battery: Option<f64>,

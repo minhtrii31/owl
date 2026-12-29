@@ -153,13 +153,15 @@ def drive(mac, shots, look, steps):
     data = mac / "OwlData"
     shutil.rmtree(data, ignore_errors=True)
     data.mkdir(mode=0o700)
-    for name, text in [("settings.json", '{"exclusions":[],"welcomed":true,"language":"en","appearance":"%s"}' % look),
+    for name, text in [("settings.json", '{"exclusions":[],"welcomed":true,"language":"en","appearance":"%s","menu_items":%s}'
+                        % (look, '["owl"]' if "panel" in steps else "[]")),
                        (".settings-initialized", "1")]:
         (data / name).write_text(text)
         (data / name).chmod(0o600)
     script = shots / "script"
     script.write_text(SCRIPT.format(steps=steps.strip()))
-    env = dict(os.environ, OWL_SANDBOX=str(mac), OWL_DRIVE=str(script), OWL_SHOTS=str(shots))
+    env = dict(os.environ, OWL_SANDBOX=str(mac), OWL_DRIVE=str(script), OWL_SHOTS=str(shots),
+               OWL_PLAY="laptop", OWL_TALL="1300")
     out = subprocess.run([str(OWL)], env=env, capture_output=True, text=True, timeout=120).stdout
     bad = [l for l in out.splitlines() if l.startswith("DRIVE FAIL")]
     if bad and "another app is in use" in bad[0]:
@@ -188,8 +190,10 @@ def main():
             if not any(drive(mac, shots, look.strip(), rest) for _ in range(5)):
                 sys.exit(f"{name}: another app was in use every time")
         for p in sorted(shots.glob("*.png")):
-            subprocess.run(["sips", "-Z", "1600", str(p), "--out", str(OUT / p.name)],
-                           check=True, capture_output=True)
+            shutil.copyfile(p, OUT / p.name)
+            # A panel is small enough as it is.
+            if not p.name.startswith("panel"):
+                subprocess.run(["sips", "-Z", "1600", str(OUT / p.name)], check=True, capture_output=True)
             print(OUT / p.name)
 
 

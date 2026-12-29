@@ -1363,7 +1363,7 @@ fn cases(k: &str, l: f64, s: &Snap) -> Option<Vec<Case>> {
             let t = s.temperatures.cpu?;
             let most = s.temperatures.cpu_max.unwrap_or(t);
             let mut msg = format!(
-                "The CPU has been above {l:.0} °C for a minute. The hottest core is at {most:.0} °C."
+                "The CPU has been above {l:.0} °C for a minute. The hottest sensor shows {most:.0} °C."
             );
             if let Some(g) = first_by(s, |g| g.cpu, 10.0) {
                 msg += &format!(" Most used by {}.", g.name);
@@ -1837,7 +1837,7 @@ mod tests {
         assert_eq!(ids(&v), ["battery_hot", "temperature"]);
         assert_eq!(
             v[1].1,
-            "The CPU has been above 95 °C for a minute. The hottest core is at 103 °C. Most used by Foo."
+            "The CPU has been above 95 °C for a minute. The hottest sensor shows 103 °C. Most used by Foo."
         );
         assert!(a.check(&set, &snap(200, 97.0, 46.0)).is_empty());
     }

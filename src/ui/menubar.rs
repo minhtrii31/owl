@@ -20,7 +20,7 @@ struct Item {
     key: String,
     item: Retained<NSStatusItem>,
     link: Retained<Link>,
-    /// The readings it shows. None: the owl.
+    /// The readings it shows. Without any it is the owl.
     shows: RefCell<Vec<&'static str>>,
     /// What is drawn now, and how.
     look: RefCell<Option<(Vec<Part>, Look)>>,
@@ -114,7 +114,6 @@ impl Link {
                     a.retune();
                 }
             });
-            let _ = a;
         }
     }
 

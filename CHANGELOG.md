@@ -25,8 +25,8 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - Before a check, Owl says what each server learns.
 - Overview is shorter: every card shows what matters most, and a click anywhere on it opens the rest, down to every core and sensor.
 - The alert for free space watches every disk that you can write to, and tells you again when almost nothing is left. Backup disks are left out.
-- The alert for the temperature of the CPU waits for a minute, and names the hottest core and the app that works the most.
-- `owl status` shows the hottest core beside the temperature of the CPU.
+- The alert for the temperature of the CPU waits for a minute, and says what the hottest sensor shows and which app works the most.
+- `owl status` shows the hottest sensor beside the temperature of the CPU.
 - A click on a figure in the menu bar opens its panel, also when all stand together. Beside them, everything opens as before.
 - When you open a panel, its graphs already know the last minutes.
 - Optimize is new. It says whether memory, heat, disk and battery are normal, or names what is wrong and what helps.

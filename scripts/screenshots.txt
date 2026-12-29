@@ -38,9 +38,20 @@ shot disk
 ---
 light
 page monitor
-front
-wait 25
+wait 3
 front
 wait 1
 active
 shot overview
+---
+dark
+panel owl
+wait 2
+shot panel
+---
+dark
+panel owl
+wait 1
+press row cpu
+wait 2
+shot panel-cpu

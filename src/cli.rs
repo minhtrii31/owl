@@ -781,7 +781,7 @@ fn print_status(n: &monitor::Snap) {
     .iter()
     .filter_map(|(k, v)| {
         let highest = t.cpu_max.filter(|_| *k == "CPU");
-        let more = highest.map(|m| format!(" (hottest core {m:.0} °C)"));
+        let more = highest.map(|m| format!(" (hottest sensor {m:.0} °C)"));
         v.map(|v| format!("{k} {v:.0} °C{}", more.unwrap_or_default()))
     })
     .collect();

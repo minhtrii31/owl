@@ -41,9 +41,10 @@
 | **Dọn dẹp** | Bộ nhớ đệm, nhật ký, bộ cài cũ, tệp thừa của lập trình viên và Thùng rác. Mỗi nhóm đều giải thích điều gì xảy ra nếu bạn xóa. Có thể tự dọn hằng ngày hoặc hằng tuần, chỉ với những gì chắc chắn. |
 | **Ổ đĩa** | Bản đồ và danh sách của bất kỳ thư mục nào, tệp lớn và cũ, tệp trùng lặp, dung lượng có thể thanh lọc và ảnh chụp nhanh. |
 | **Dự án** | Kết quả build có thể tạo lại. |
-| **Tổng quan** | CPU, GPU, bộ nhớ, ổ đĩa, mạng, nhiệt độ, điện năng và pin, kèm mục trên thanh menu và cảnh báo tùy chọn. |
+| **Tổng quan** | CPU, GPU, bộ nhớ, ổ đĩa, mạng, nhiệt độ, điện năng và pin. Bấm vào một thẻ để xem chi tiết, tới từng nhân và từng cảm biến. Cảnh báo là tùy chọn. |
+| **Thanh menu** | Những con số bạn chọn, dạng nhỏ hoặc kèm biểu tượng, một màu hoặc nhiều màu. Mỗi số mở ra một bảng có biểu đồ năm phút gần nhất, từng nhân, từng cảm biến nhiệt, quạt và thứ dùng nhiều nhất. Nút **Giữ thức** nằm ở cuối mọi bảng. |
 | **Quá trình** | Mỗi ứng dụng dùng bao nhiêu lúc này, hôm nay và trong 7 ngày: trung bình, cao nhất, khi chạy nền, khi tắt màn hình hay khi dùng pin. |
-| **Tối ưu** | Tìm thứ làm máy chậm hoặc kém ổn định, đưa ra bằng chứng, rồi đo lại sau khi xử lý. |
+| **Tối ưu** | Cho biết bộ nhớ, nhiệt độ, ổ đĩa và pin có bình thường không, hoặc cái gì không ổn và nên làm gì. Liệt kê những gì đang chạy và gợi ý cài đặt tiết kiệm điện. Không tự thay đổi gì. |
 | **Touch Bar** | Dành cho MacBook Pro có Touch Bar: giữ thanh ở độ sáng bạn chọn thay vì mờ dần, và giúp xử lý khi thanh bị đen hoặc bị treo. |
 | **Khởi động, Bảo trì, Lịch sử** | Mục đăng nhập và mục chạy nền, các tác vụ bảo trì còn tác dụng, và mọi việc Owl đã làm, có thể hoàn tác. |
 
@@ -57,6 +58,13 @@
     <td align="center"><b>Ổ đĩa</b><br>Thứ gì chiếm dung lượng, dạng bản đồ và danh sách</td>
   </tr>
 </table>
+
+<div align="center">
+
+<img src="docs/images/panel.png" width="360" alt="Bảng trên thanh menu với biểu đồ CPU, GPU, bộ nhớ, nhiệt độ, mạng và điện năng">
+<img src="docs/images/panel-cpu.png" width="360" alt="Bảng CPU với từng nhân và từng cảm biến nhiệt">
+
+</div>
 
 <img src="docs/images/clean.png" alt="Trang Dọn dẹp với các nhóm tệp và lời giải thích">
 

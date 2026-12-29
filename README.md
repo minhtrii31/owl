@@ -41,7 +41,8 @@
 | **Clean** | Caches, logs, old installers, developer leftovers and the Trash. Each group explains what happens if you remove it. Can also run every day or week, for what is certain. |
 | **Disk** | A map and a list of any folder, large and old files, duplicates, purgeable space and snapshots. |
 | **Projects** | Build output that can be made again. |
-| **Overview** | CPU, GPU, memory, disk, network, temperatures, power and battery, with menu bar items and optional alerts. |
+| **Overview** | CPU, GPU, memory, disk, network, temperatures, power and battery. A click on a card opens the details, down to every core and sensor. Alerts are optional. |
+| **Menu bar** | The figures you choose, small or with symbols, in one color or several. Each opens a panel with graphs of the last five minutes, every core, every temperature sensor, the fan, and what uses the most. **Keep Awake** is at the bottom of every panel. |
 | **Processes** | What each app uses now, today and over 7 days: on average, at its peak, in the background, with the display off or on battery. |
 | **Optimize** | Says whether memory, heat, disk and battery are normal, or what is wrong and what helps. Lists what is running, and suggests settings that save energy. It changes nothing by itself. |
 | **Touch Bar** | For MacBook Pro with Touch Bar: keeps the bar at a brightness you choose instead of dimming it, and helps when it is black or stuck. |
@@ -57,6 +58,13 @@
     <td align="center"><b>Disk</b><br>What takes up space, as a map and a list</td>
   </tr>
 </table>
+
+<div align="center">
+
+<img src="docs/images/panel.png" width="360" alt="Panel in the menu bar with graphs of CPU, GPU, memory, temperature, network and power">
+<img src="docs/images/panel-cpu.png" width="360" alt="CPU panel with every core and every temperature sensor">
+
+</div>
 
 <img src="docs/images/clean.png" alt="Clean with groups of files and an explanation of each">
 

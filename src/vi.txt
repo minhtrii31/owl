@@ -1867,8 +1867,8 @@ Memory is short. Most used by {} ({s}). → Bộ nhớ đang thiếu. Dùng nhi�
 Memory is very short, and the Mac may become slow. → Bộ nhớ thiếu nặng, máy có thể chậm đi.
 Memory is very short, and the Mac may become slow. Most used by {} ({s}). → Bộ nhớ thiếu nặng, máy có thể chậm đi. Dùng nhiều nhất là {} ({}).
 Only {s} is left on {}. → Chỉ còn {} trên {}.
-The CPU has been above {s} for a minute. The hottest core is at {s}. → CPU đã nóng trên {} suốt một phút. Nhân nóng nhất {}.
-The CPU has been above {s} for a minute. The hottest core is at {s}. Most used by {}. → CPU đã nóng trên {} suốt một phút. Nhân nóng nhất {}. Dùng nhiều nhất là {}.
+The CPU has been above {s} for a minute. The hottest sensor shows {s}. → CPU đã nóng trên {} suốt một phút. Cảm biến nóng nhất báo {}.
+The CPU has been above {s} for a minute. The hottest sensor shows {s}. Most used by {}. → CPU đã nóng trên {} suốt một phút. Cảm biến nóng nhất báo {}. Dùng nhiều nhất là {}.
 The battery is at {s}. Heat makes it age faster. → Pin đang ở {}. Nóng làm pin nhanh chai.
 Skipped → Đã bỏ qua
 {}, skipped → {}, đã bỏ qua
