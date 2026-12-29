@@ -1,34 +1,98 @@
 //! Boxes for the pages of the window, and the readings of the Overview page as cards.
+use super::app;
 use super::board::Board;
 use super::kit::*;
 use super::readings;
 use crate::i18n::tr;
 use crate::monitor::Shared;
 use objc2::rc::Retained;
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
+use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::*;
 use objc2_foundation::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+#[derive(Default)]
+pub struct Face {
+    glass: Cell<bool>,
+    press: RefCell<Option<Rc<dyn Fn()>>>,
+    over: Cell<bool>,
+    down: Cell<bool>,
+}
 
 define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "OwlCard"]
-    #[ivars = Cell<bool>]
+    #[ivars = Face]
     pub struct Plate;
 
     impl Plate {
+        /// All of the box can be pressed, except for the controls inside of it.
+        #[unsafe(method_id(hitTest:))]
+        fn hit(&self, p: NSPoint) -> Option<Retained<NSView>> {
+            // SAFETY: calling the overridden method.
+            let v: Option<Retained<NSView>> = unsafe { msg_send![super(self), hitTest: p] };
+            let mine = self.ivars().press.borrow().is_some();
+            v.map(|v| match v.downcast_ref::<NSButton>() {
+                None if mine => retain(self).into_super(),
+                _ => v,
+            })
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn down(&self, e: &NSEvent) {
+            if self.ivars().press.borrow().is_none() {
+                // SAFETY: calling the overridden method.
+                return unsafe { msg_send![super(self), mouseDown: e] };
+            }
+            self.ivars().down.set(true);
+            self.setNeedsDisplay(true);
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn up(&self, e: &NSEvent) {
+            if !self.ivars().down.replace(false) {
+                return;
+            }
+            self.setNeedsDisplay(true);
+            let p = self.convertPoint_fromView(e.locationInWindow(), None);
+            let b = self.bounds().size;
+            let inside = (0.0..=b.width).contains(&p.x) && (0.0..=b.height).contains(&p.y);
+            let f = self.ivars().press.borrow().clone();
+            if let Some(f) = f.filter(|_| inside) {
+                f();
+            }
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn enter(&self, _e: &NSEvent) {
+            self.ivars().over.set(true);
+            self.setNeedsDisplay(true);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn exit(&self, _e: &NSEvent) {
+            self.ivars().over.set(false);
+            self.setNeedsDisplay(true);
+        }
+
         #[unsafe(method(drawRect:))]
         fn draw(&self, _r: NSRect) {
             let b = self.bounds().size;
             let p = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect(0.5, 0.5, b.width - 1.0, b.height - 1.0), 12.0, 12.0);
-            if self.ivars().get() {
+            let s = self.ivars();
+            if s.glass.get() {
                 NSColor::labelColor().colorWithAlphaComponent(0.055).setFill();
             } else {
                 NSColor::quaternarySystemFillColor().setFill();
             }
             p.fill();
+            if s.press.borrow().is_some() && (s.over.get() || s.down.get()) {
+                let dark = if s.down.get() { 0.07 } else { 0.03 };
+                NSColor::labelColor().colorWithAlphaComponent(dark).setFill();
+                p.fill();
+            }
             if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast() {
                 NSColor::labelColor().setStroke();
                 p.stroke();
@@ -39,9 +103,36 @@ define_class!(
 
 /// A rounded background, lighter on the glass of a panel.
 pub fn plate(glass: bool) -> Retained<Plate> {
-    let t = Plate::alloc(mtm()).set_ivars(Cell::new(glass));
+    let t = Plate::alloc(mtm()).set_ivars(Face {
+        glass: Cell::new(glass),
+        ..Default::default()
+    });
     // SAFETY: plain init of a view.
     unsafe { msg_send![super(t), initWithFrame: rect(0.0, 0.0, 280.0, 200.0)] }
+}
+
+impl Plate {
+    /// What a press anywhere on the box does. None: it is only a background.
+    fn on_press(&self, f: Option<Rc<dyn Fn()>>) {
+        *self.ivars().press.borrow_mut() = f;
+    }
+
+    /// Lights up under the pointer.
+    fn watch(&self) {
+        // SAFETY: the area belongs to the view, which is its owner and outlives it.
+        unsafe {
+            let a = NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                NSTrackingAreaOptions::MouseEnteredAndExited
+                    | NSTrackingAreaOptions::ActiveInKeyWindow
+                    | NSTrackingAreaOptions::InVisibleRect,
+                Some(self),
+                None,
+            );
+            self.addTrackingArea(&a);
+        }
+    }
 }
 
 /// How full a disk is, in percent.
@@ -97,6 +188,8 @@ pub enum Kind {
     Mac,
 }
 
+const MORE: &str = "Show Details";
+
 pub const ALL: &[Kind] = &[
     Kind::Cpu,
     Kind::Memory,
@@ -141,6 +234,9 @@ pub struct Card {
     board: Rc<Board>,
     icon: Retained<NSImageView>,
     kind: Kind,
+    /// Unfolds the details. Away when there are none.
+    all: Retained<NSButton>,
+    turn: Rc<dyn Fn()>,
 }
 
 impl Card {
@@ -148,11 +244,25 @@ impl Card {
         let view = plate(false);
         let icon = mark(kind.symbol(), 14.0);
         let title = label(kind.title(), Style::Head);
-        let top = row(&[&icon, &title, &spacer()], 6.0);
         let board = Board::new(Some(kind), false);
+        let b = Rc::downgrade(&board);
+        let turn: Rc<dyn Fn()> = Rc::new(move || {
+            let Some(b) = b.upgrade() else { return };
+            b.brief.set(!b.brief.get());
+            if let Some(a) = app() {
+                a.redraw();
+            }
+        });
+        let press = turn.clone();
+        // For the keyboard and VoiceOver. The pointer can press all of the card.
+        let all = icon_button("chevron.down", MORE, move || press());
+        all.setBordered(false);
+        all.setAccessibilityIdentifier(Some(&ns(&format!("more {}", kind.title()))));
+        let top = row(&[&icon, &title, &spacer(), &all], 6.0);
         let col = column(&[&top, &board.stage], 8.0);
         stretch(&top, &col, 0.0);
         stretch(&board.stage, &col, 0.0);
+        view.watch();
         view.addSubview(&col);
         const M: f64 = 16.0;
         activate(&[
@@ -170,6 +280,8 @@ impl Card {
             board,
             icon,
             kind,
+            all,
+            turn,
         }
     }
 
@@ -180,6 +292,24 @@ impl Card {
             self.icon.setImage(symbol_sized(s, 14.0).as_deref());
         }
         let changed = self.board.show(d);
+        let brief = self.board.brief.get();
+        let more = self.board.has_more(d);
+        self.all.setHidden(!more);
+        self.view.on_press(more.then(|| self.turn.clone()));
+        if changed {
+            let (sign, name) = if brief {
+                ("chevron.down", MORE)
+            } else {
+                ("chevron.up", "Show Less")
+            };
+            self.all.setImage(symbol_sized(sign, 11.0).as_deref());
+            hint(&self.all, name);
+            self.all.setAccessibilityLabel(Some(&ns(&format!(
+                "{}, {}",
+                tr(name),
+                tr(self.kind.title())
+            ))));
+        }
         let hide = self.board.is_empty();
         let moved = self.view.isHidden() != hide;
         self.view.setHidden(hide);
@@ -214,21 +344,31 @@ define_class!(
             let per = ((w + GAP) / (300.0 + GAP)).floor().max(1.0);
             let each = (w - GAP * (per - 1.0)) / per;
             let all: Vec<_> = self.subviews().iter().filter(|v| !v.isHidden()).collect();
-            let mut y = 12.0;
-            // Every row is as tall as its tallest card.
+            // Where the next card of each column begins.
+            let mut y = vec![12.0; per as usize];
+            // The cards of a row are equally tall, unless one of them is unfolded: then the others
+            // stay as they are, and those below them move up instead of leaving a hole.
+            const HOLE: f64 = 90.0;
             for r in all.chunks(per as usize) {
-                let tall = r
+                let own: Vec<f64> = r
                     .iter()
-                    .filter_map(|v| v.subviews().firstObject())
-                    .map(|c| c.fittingSize().height + 32.0)
-                    .fold(120.0, f64::max)
-                    .ceil();
+                    .map(|v| {
+                        let c = v.subviews().firstObject();
+                        c.map_or(0.0, |c| c.fittingSize().height + 32.0).ceil()
+                    })
+                    .collect();
+                let most = own.iter().copied().fold(120.0, f64::max);
+                let less = own.iter().filter(|h| most - **h < HOLE);
+                let even = less.copied().fold(120.0, f64::max);
+                let rest = own.iter().filter(|h| most - **h >= HOLE);
+                let low = rest.copied().fold(120.0, f64::max);
                 for (n, v) in r.iter().enumerate() {
-                    v.setFrame(rect(20.0 + n as f64 * (each + GAP), y, each, tall));
+                    let tall = if most - own[n] < HOLE { even } else { low };
+                    v.setFrame(rect(20.0 + n as f64 * (each + GAP), y[n], each, tall));
+                    y[n] += tall + GAP;
                 }
-                y += tall + GAP;
             }
-            let h = y - GAP + 20.0;
+            let h = y.iter().copied().fold(0.0, f64::max) - GAP + 20.0;
             if (self.ivars().get() - h).abs() > 0.5 {
                 self.ivars().set(h);
                 self.invalidateIntrinsicContentSize();

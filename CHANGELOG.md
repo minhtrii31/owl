@@ -23,12 +23,14 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - The panels in the menu bar are new. Every reading is a line with its name, a graph and the figure, all over the same last five minutes. Point at a moment and every figure shows what it was then. The name at the top leads to every other panel. The Overview page shows the same.
 - Updates fetches Homebrew's whole list once and compares it on your Mac, so the server no longer learns which apps you have. The list is sent again only when it has changed.
 - Before a check, Owl says what each server learns.
+- Overview is shorter: every card shows what matters most, and a click anywhere on it opens the rest, down to every core and sensor.
 - The alert for free space watches every disk that you can write to, and tells you again when almost nothing is left. Backup disks are left out.
 - The alert for the temperature of the CPU waits for a minute, and names the hottest core and the app that works the most.
 - `owl status` shows the hottest core beside the temperature of the CPU.
 - A click on a figure in the menu bar opens its panel, also when all stand together. Beside them, everything opens as before.
 - When you open a panel, its graphs already know the last minutes.
 - Optimize is new. It says whether memory, heat, disk and battery are normal, or names what is wrong and what helps.
+- What belongs to an open group of Optimize stands a step in from it, so that the two are easy to tell apart.
 - Optimize lists what is running: what you use, what works for you, what is open without being used, and what still runs after its app was closed. You can hide or quit what you do not use, right there.
 - Optimize suggests settings for the battery and the display, with what each one brings and costs, how it is set now, and a button that opens it in System Settings. Owl changes none of them.
 - Optimize no longer lists trouble that is over, or apps only because they work hard.

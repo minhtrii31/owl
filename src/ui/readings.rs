@@ -292,6 +292,8 @@ fn plot(d: &Shared, scale: Scale, lines: &[(Hue, &str)]) -> Option<Plot> {
 pub struct See {
     /// In a panel, where rows can be opened. The page has a list of apps of its own.
     pub panel: bool,
+    /// Only what matters most, for a page that shows every kind at once.
+    pub brief: bool,
     /// The disk whose activity is shown.
     pub disk: Option<PathBuf>,
 }
@@ -348,8 +350,27 @@ pub fn blocks(k: Option<Kind>, d: &Shared, see: &See) -> Vec<Block> {
             }
         }
     }
+    if see.brief {
+        shorten(&mut v);
+    }
     v.retain(|b| !b.rows.is_empty() || b.apps.is_some());
     v
+}
+
+/// Leaves out single cores and sensors, all charts but the large one, and what is seldom needed.
+fn shorten(v: &mut Vec<Block>) {
+    const DETAILS: &[&str] = &["more", "total", "links", "every", "flow", "accessories"];
+    v.retain(|b| !DETAILS.contains(&b.id));
+    for b in v {
+        b.rows.retain(|r| r.shape != Shape::Small);
+        for r in &mut b.rows {
+            r.cells.clear();
+            if r.shape == Shape::Line {
+                r.plot = None;
+                r.note.clear();
+            }
+        }
+    }
 }
 
 fn busy(p: f64) -> &'static str {
@@ -1255,6 +1276,7 @@ mod tests {
     fn panel() -> See {
         See {
             panel: true,
+            brief: false,
             disk: None,
         }
     }

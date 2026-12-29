@@ -44,30 +44,45 @@ pub struct Overview {
     unseen: View,
     /// Readings in a row at which it was not there. A new item takes a moment to appear.
     missed: Cell<u32>,
+    /// The user has read it. It comes back the next time Owl opens.
+    read: Cell<bool>,
 }
 
 impl Overview {
     pub fn new() -> Rc<Self> {
         let cards: Vec<Card> = cards::ALL.iter().map(|k| Card::new(*k)).collect();
         let grid = cards::grid(&cards);
-        let scroll = scrolling(&grid);
         let view = NSView::new(mtm());
         let plate = cards::plate(false);
         let words = super::prefs::unseen(560.0);
-        fill(&words, &plate, [12.0, 16.0, 12.0, 16.0]);
+        let me: Me<Self> = Rc::default();
+        let close = icon_button("xmark", "Hide This Notice", act(&me, |p| p.dismiss()));
+        close.setBordered(false);
+        words.addArrangedSubview(&close);
+        fill(&words, &plate, [9.0, 14.0, 9.0, 12.0]);
         let unseen = NSView::new(mtm());
-        fill(&plate, &unseen, [12.0, 20.0, 16.0, 20.0]);
+        // In line with the cards below.
+        fill(&plate, &unseen, [12.0, 20.0, 0.0, 20.0]);
         unseen.setHidden(true);
-        let all = column(&[&scroll, &unseen], 0.0);
-        stretch(&scroll, &all, 0.0);
-        fill(&all, &view, [0.0; 4]);
-        Rc::new(Self {
+        let all = column(&[&unseen, &grid], 0.0);
+        stretch(&unseen, &all, 0.0);
+        stretch(&grid, &all, 0.0);
+        fill(&scrolling(&all), &view, [0.0; 4]);
+        let p = Rc::new(Self {
             view,
             grid,
             cards,
             unseen,
             missed: Cell::new(0),
-        })
+            read: Cell::new(false),
+        });
+        *me.borrow_mut() = Rc::downgrade(&p);
+        p
+    }
+
+    fn dismiss(&self) {
+        self.read.set(true);
+        self.unseen.setHidden(true);
     }
 }
 
@@ -87,11 +102,15 @@ impl Page for Overview {
         if moved > 0 {
             self.grid.setNeedsLayout(true);
         }
-        let gone = app()
-            .is_some_and(|a| !a.settings.borrow().menu_items.is_empty() && !a.bar.borrow().seen());
+        // Without a menu bar, such as in full screen, there is nothing to find out.
+        let gone = NSMenu::menuBarVisible(mtm())
+            && app().is_some_and(|a| {
+                !a.settings.borrow().menu_items.is_empty() && !a.bar.borrow().seen()
+            });
         self.missed
             .set(if gone { self.missed.get() + 1 } else { 0 });
-        self.unseen.setHidden(self.missed.get() < 3);
+        self.unseen
+            .setHidden(self.read.get() || self.missed.get() < 5);
     }
 }
 

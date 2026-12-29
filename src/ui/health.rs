@@ -243,15 +243,24 @@ impl Health {
     /// is as the user left it after another check.
     fn fold(&self, symbol: &str, title: &'static str, about: &str, rows: &[Retained<NSStackView>]) {
         let arrow = image_view(None);
-        arrow.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
         width(&arrow, 16.0);
         let head = line_up(Some(&mark(symbol, 18.0)), title, about, None, &[]);
         head.addArrangedSubview(&arrow);
+        // The entries stand below the title, one step in, and quieter than it.
+        let titles: Vec<String> = rows.iter().filter_map(|r| subdue(r)).collect();
+        let entries = NSView::new(mtm());
+        fill(&cards::lined(rows), &entries, [0.0, ICON + GAP, 0.0, 0.0]);
         let rest = column(&[], 12.0);
-        for v in [&*line() as &NSView, &cards::lined(rows)] {
+        for v in [&*line() as &NSView, &entries] {
             rest.addArrangedSubview(v);
             stretch(v, &rest, 0.0);
         }
+        // A line that only names the entries has nothing to add once they are there.
+        let summary = part_of(&head, 1).filter(|_| {
+            tr(about)
+                .split("  ·  ")
+                .all(|t| titles.iter().any(|x| x == t))
+        });
         let all = column(&[&head, &rest], 12.0);
         stretch(&head, &all, 0.0);
         stretch(&rest, &all, 0.0);
@@ -259,6 +268,14 @@ impl Health {
             let rest = rest.clone();
             move |b: &NSButton, open: bool| {
                 rest.setHidden(!open);
+                if let Some(s) = &summary {
+                    s.setHidden(open);
+                }
+                arrow.setContentTintColor(Some(&*if open {
+                    NSColor::controlAccentColor()
+                } else {
+                    NSColor::secondaryLabelColor()
+                }));
                 let name = if open { "chevron.up" } else { "chevron.down" };
                 arrow.setImage(symbol_sized(name, 12.0).as_deref());
                 b.setAccessibilityExpanded(open);
@@ -521,6 +538,32 @@ fn line_up(
         all.addArrangedSubview(&buttons);
     }
     all
+}
+
+/// One of the lines of words in a row.
+fn part_of(r: &NSStackView, n: usize) -> Option<Retained<NSTextField>> {
+    let words = r.arrangedSubviews().iter().nth(1)?;
+    let words = words.downcast::<NSStackView>().ok()?;
+    let t = words.arrangedSubviews().iter().nth(n)?;
+    t.downcast::<NSTextField>().ok()
+}
+
+/// Makes a row an entry of the group above it, and returns its title.
+fn subdue(r: &NSStackView) -> Option<String> {
+    let icon = r.arrangedSubviews().firstObject();
+    if let Some(i) = icon.and_then(|i| i.downcast::<NSImageView>().ok())
+        && i.image().is_some_and(|i| i.isTemplate())
+    {
+        // SAFETY: an AppKit constant.
+        let small = unsafe {
+            NSImageSymbolConfiguration::configurationWithPointSize_weight(14.0, NSFontWeightRegular)
+        };
+        i.setSymbolConfiguration(Some(&small));
+        i.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+    }
+    let title = part_of(r, 0)?;
+    title.setFont(Some(&font(Style::Body)));
+    Some(title.stringValue().to_string())
 }
 
 /// A button in a list: compact, and as wide as the others of its kind.

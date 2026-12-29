@@ -1821,8 +1821,6 @@ Mono → Đơn sắc
 Colors → Có màu
 With colors, a figure turns orange when the battery is low or memory is short. → Khi có màu, số chuyển cam lúc pin yếu hoặc thiếu bộ nhớ.
 Temperature beside CPU and GPU → Nhiệt độ nằm cạnh CPU và GPU
-macOS does not show Owl in the menu bar now. Either there is no room beside the menus, or Owl is switched off in System Settings > Menu Bar. → macOS hiện không cho thấy Owl trên thanh menu. Có thể không còn chỗ cạnh các menu, hoặc Owl đang tắt trong Cài đặt hệ thống > Thanh menu.
-Open Menu Bar Settings → Mở cài đặt Thanh menu
 Battery time left → Thời gian pin còn lại
 GPU temperature → Nhiệt độ GPU
 Reading and writing → Đọc và ghi
@@ -1920,3 +1918,10 @@ Quit {} to Clean {s} More → Thoát {} để dọn thêm {}
 Quit Apps to Clean {s} More → Thoát ứng dụng để dọn thêm {}
 {} is still open → {} vẫn đang mở
 Its files stay as they are. Everything else can be cleaned. → Tệp của ứng dụng này được giữ nguyên. Những mục khác vẫn dọn được.
+Owl is not visible in the menu bar → Owl không hiện trên thanh menu
+There is no room for it, or it is switched off in System Settings. → Không còn chỗ, hoặc Owl đang tắt trong Cài đặt hệ thống.
+Menu Bar Settings… → Cài đặt thanh menu…
+Hide This Notice → Ẩn thông báo này
+How Long → Trong bao lâu
+Show Details → Hiện chi tiết
+Show Less → Thu gọn

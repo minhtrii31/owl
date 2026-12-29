@@ -310,7 +310,9 @@ fn bar() -> View {
     );
     let mut all: Vec<Retained<NSView>> = vec![];
     if on && app().is_some_and(|a| !a.bar.borrow().seen()) {
-        all.push(up(&unseen(WIDTH - 52.0)));
+        let r = unseen(WIDTH - 52.0);
+        width(&r, WIDTH - 52.0);
+        all.push(up(&r));
     }
     all.push(up(&owl));
     all.extend(how.iter().map(|b| up(b)));
@@ -330,17 +332,18 @@ fn bar() -> View {
 
 /// macOS does not show Owl's item, and where that is changed.
 pub(super) fn unseen(wide: f64) -> Retained<NSStackView> {
-    let words = para(
-        "macOS does not show Owl in the menu bar now. Either there is no room beside the menus, or Owl is switched off in System Settings > Menu Bar.",
-        Style::Body,
-        wide - 200.0,
+    let icon = mark("menubar.rectangle", 15.0);
+    let title = label("Owl is not visible in the menu bar", Style::Body);
+    let why = para(
+        "There is no room for it, or it is switched off in System Settings.",
+        Style::Small,
+        wide - 230.0,
     );
-    let go = button("Open Menu Bar Settings", || {
+    let words = column(&[&title, &why], 1.0);
+    let go = button("Menu Bar Settings…", || {
         open_url("x-apple.systempreferences:com.apple.ControlCenter-Settings.extension");
     });
-    let r = row(&[&words, &spacer(), &go], 12.0);
-    width(&r, wide);
-    r
+    row(&[&icon, &words, &spacer(), &go], 10.0)
 }
 
 /// What the button in the panels does with one press.

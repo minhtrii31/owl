@@ -240,6 +240,14 @@ fn act(line: &str) -> Result<(), String> {
         "choose" => {
             let (c, e) = two("choose")?;
             let c = control(c).ok_or(format!("no control {c}"))?;
+            if let (None, Some(m)) = (c.downcast_ref::<NSPopUpButton>(), c.menu()) {
+                let at = m.indexOfItemWithTitle(&ns(&crate::i18n::tr(e)));
+                if at < 0 {
+                    return Err(format!("no entry {e}"));
+                }
+                m.performActionForItemAtIndex(at);
+                return Ok(());
+            }
             let p = c.downcast_ref::<NSPopUpButton>().ok_or("not a pop-up")?;
             let e = &*crate::i18n::tr(e);
             if p.indexOfItemWithTitle(&ns(e)) < 0 {
@@ -406,6 +414,30 @@ fn act(line: &str) -> Result<(), String> {
             }
             m => a.keep_awake(m.parse().map_err(|_| "needs a number")?),
         },
+        // tap <control>: a click below the control, on whatever is there
+        "tap" => {
+            let c = control(rest).ok_or(format!("no control {rest}"))?;
+            let w = c.window().ok_or("no window")?;
+            let b = c.convertPoint_toView(NSPoint::new(0.0, 0.0), None);
+            let at = NSPoint::new(b.x - 60.0, b.y - 60.0);
+            let hit = w
+                .contentView()
+                // SAFETY: the view around the content has the coordinates of the window.
+                .and_then(|v| unsafe { v.superview() })
+                .and_then(|v| v.hitTest(at))
+                .ok_or("nothing there")?;
+            for t in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+                let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                    t, at, NSEventModifierFlags::empty(), 0.0, w.windowNumber(), None, 0, 1, 1.0,
+                )
+                .ok_or("no event")?;
+                if t == NSEventType::LeftMouseUp {
+                    hit.mouseUp(&e);
+                } else {
+                    hit.mouseDown(&e);
+                }
+            }
+        }
         // over|off <control>: the pointer comes and goes
         "over" | "off" => {
             let c = control(rest).ok_or(format!("no control {rest}"))?;

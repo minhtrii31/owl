@@ -167,10 +167,10 @@ define_class!(
             for (n, c) in self.ivars().cells.borrow().iter().enumerate() {
                 let r = self.place(n);
                 let ink = NSColor::labelColor()
-                    .colorWithAlphaComponent(if c.top { 1.0 } else { 0.75 });
+                    .colorWithAlphaComponent(if c.top { 0.85 } else { 0.55 });
                 // SAFETY: AppKit constants.
                 let font = unsafe {
-                    let w = if c.top { NSFontWeightBold } else { NSFontWeightRegular };
+                    let w = if c.top { NSFontWeightSemibold } else { NSFontWeightRegular };
                     NSFont::monospacedDigitSystemFontOfSize_weight(11.0, w)
                 };
                 // SAFETY: a font and a colour are the right values for these keys.
@@ -364,7 +364,7 @@ impl Ranking {
                 let icon = image_view(None);
                 width(&icon, 18.0);
                 let (name, value) = (label("", Style::Body), label("", Style::Body));
-                value.setFont(Some(&digits(12.0)));
+                value.setFont(Some(&digits(13.0)));
                 yields(&name);
                 let r = row(&[&icon, &name, &spacer(), &value], 7.0);
                 fill(&r, &tap, [0.0, inset, 0.0, PAD]);
@@ -523,6 +523,8 @@ struct Shown {
     word: Retained<NSTextField>,
     meter: Option<Retained<Meter>>,
     graph: Option<Retained<Chart>>,
+    /// What the chart keeps free to its right.
+    end: f64,
     strip: bool,
     cells: Option<Retained<Cells>>,
     /// The cells stand inside of the row, not below it.
@@ -553,6 +555,8 @@ pub struct Board {
     at: Cell<Option<i64>>,
     kind: Option<Kind>,
     panel: bool,
+    /// Only what matters most. On the page, until the user asks for the rest.
+    pub brief: Cell<bool>,
     /// The groups as they are built now.
     built: RefCell<Vec<Built>>,
     rows: RefCell<HashMap<String, Shown>>,
@@ -606,6 +610,7 @@ impl Board {
                 at: Cell::new(None),
                 kind,
                 panel,
+                brief: Cell::new(!panel),
                 built: RefCell::default(),
                 rows: RefCell::default(),
                 lists: RefCell::default(),
@@ -667,8 +672,23 @@ impl Board {
 
     /// Every group of this Mac in the user's order, those that are hidden among them.
     pub fn all(&self, d: &Shared) -> Vec<Block> {
+        self.seen(d, self.brief.get())
+    }
+
+    /// Whether there is more to say than the short form does.
+    pub fn has_more(&self, d: &Shared) -> bool {
+        let lines = |brief| -> usize {
+            let all = self.seen(d, brief);
+            let rows = all.iter().flat_map(|b| &b.rows);
+            rows.map(|r| 1 + r.cells.len()).sum()
+        };
+        lines(true) < lines(false)
+    }
+
+    fn seen(&self, d: &Shared, brief: bool) -> Vec<Block> {
         let see = See {
             panel: self.panel,
+            brief,
             disk: self.disk.borrow().clone(),
         };
         readings::ordered(readings::blocks(self.kind, d, &see), &self.layout.borrow())
@@ -840,7 +860,7 @@ impl Board {
             self.add(g, PAD);
             if self.panel {
                 let a = chart::axis();
-                let r = row(&[&a, &spacer_of(chart::SCALE)], 0.0);
+                let r = row(&[&a, &spacer_of(m.end)], 0.0);
                 self.add(&r, PAD);
                 self.axes.borrow_mut().push(a);
             }
@@ -878,7 +898,6 @@ impl Board {
     }
 
     fn make(&self, r: &Row, w: &Build) -> Shown {
-        let big = r.shape == Shape::Big;
         let name = label("", Style::Body);
         let note = label("", Style::Small);
         let value = label("", Style::Body);
@@ -888,17 +907,15 @@ impl Board {
         yields(&name);
         yields(&note);
         faint(&note);
-        value.setFont(Some(&display(match r.shape {
-            Shape::Big => 26.0,
-            Shape::Half | Shape::Strip => 15.0,
-            Shape::Line => 13.0,
-            _ => 12.0,
-        })));
+        value.setFont(Some(&*match r.shape {
+            Shape::Big => figure(26.0),
+            Shape::Half | Shape::Strip => figure(15.0),
+            _ => digits(13.0),
+        }));
         if matches!(r.shape, Shape::Small | Shape::Wide) {
-            value.setFont(Some(&digits(12.0)));
+            value.setFont(Some(&digits(13.0)));
         }
         if r.shape == Shape::Small {
-            name.setFont(Some(&digits(12.0)));
             faint(&name);
         }
         let bar = w.bar.then(meter);
@@ -952,9 +969,6 @@ impl Board {
         let graph = w.plot.then(|| Chart::new(&r.name, !strip && self.panel));
         let inner: View = match r.shape {
             Shape::Strip => {
-                // SAFETY: an AppKit constant.
-                let f = unsafe { NSFont::systemFontOfSize_weight(13.0, NSFontWeightMedium) };
-                name.setFont(Some(&f));
                 width(&words, NAMES);
                 width(&value, FIGURES);
                 let l = row(&[&words], 0.0);
@@ -1058,15 +1072,12 @@ impl Board {
             Shape::Half => 42.0,
             Shape::Strip => 42.0,
             Shape::Wide => 36.0,
-            Shape::Small => 21.0,
-            Shape::Line if w.note => 42.0,
+            Shape::Small => 22.0,
+            // The note stands right below the name.
+            Shape::Line if w.note => 0.0,
             Shape::Line => LINE,
         };
-        let above = if big || (r.shape == Shape::Half && tall == 0.0) {
-            4.0
-        } else {
-            0.0
-        };
+        let above = if tall == 0.0 { 4.0 } else { 0.0 };
         let face: View = if r.does == Does::Nothing {
             let v = NSView::new(mtm());
             fill(&inner, &v, [above, PAD, above, PAD]);
@@ -1104,8 +1115,8 @@ impl Board {
                 .iter()
                 .map(|_| {
                     let (a, b) = (label("", Style::Body), label("", Style::Body));
-                    a.setFont(Some(&digits(12.0)));
-                    b.setFont(Some(&digits(12.0)));
+                    a.setFont(Some(&digits(13.0)));
+                    b.setFont(Some(&digits(13.0)));
                     yields(&a);
                     faint(&b);
                     (a, b)
@@ -1121,6 +1132,7 @@ impl Board {
             word,
             meter: bar,
             graph,
+            end: r.plot.as_ref().map_or(0.0, chart::beside),
             strip,
             cells,
             inside: half,

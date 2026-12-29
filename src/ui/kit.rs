@@ -293,6 +293,12 @@ pub fn display(points: f64) -> Retained<NSFont> {
     unsafe { NSFont::monospacedDigitSystemFontOfSize_weight(points, NSFontWeightSemibold) }
 }
 
+/// A reading that stands out: a little stronger than the words, without shouting.
+pub fn figure(points: f64) -> Retained<NSFont> {
+    // SAFETY: an AppKit constant.
+    unsafe { NSFont::monospacedDigitSystemFontOfSize_weight(points, NSFontWeightMedium) }
+}
+
 pub fn digits(size: f64) -> Retained<NSFont> {
     // SAFETY: an AppKit constant.
     unsafe { NSFont::monospacedDigitSystemFontOfSize_weight(size, NSFontWeightRegular) }
@@ -398,6 +404,22 @@ pub fn icon_button(sym: &str, name: &str, f: impl Fn() + 'static) -> Retained<NS
     b.setAccessibilityLabel(Some(&ns(&tr(name))));
     b.setAccessibilityIdentifier(Some(&ns(name)));
     b
+}
+
+/// A sign or a word that opens a menu below it.
+pub fn menu_button(b: &NSButton, m: &NSMenu) {
+    // SAFETY: a menu of this thread, and an AppKit constant.
+    unsafe { b.setMenu(Some(m)) };
+    // SAFETY: an AppKit constant.
+    b.setAccessibilityRole(Some(unsafe { NSAccessibilityPopUpButtonRole }));
+    let me = objc2::rc::Weak::from_retained(&retain(b));
+    on(b, move || {
+        let Some(b) = me.load() else { return };
+        if let Some(m) = b.menu() {
+            let at = NSPoint::new(0.0, b.bounds().size.height + 5.0);
+            m.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&b));
+        }
+    });
 }
 
 pub fn hint(v: &NSView, text: &str) {

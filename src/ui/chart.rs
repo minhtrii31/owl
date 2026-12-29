@@ -2,7 +2,7 @@
 //! the same moment stands in one line, and pointing at a moment shows every reading as it was then.
 use super::board::warning;
 use super::kit::*;
-use super::readings::Plot;
+use super::readings::{Plot, Scale};
 use crate::fsutil::now;
 use crate::i18n::tr;
 use objc2::rc::Retained;
@@ -16,7 +16,17 @@ pub const SPAN: i64 = 300;
 /// Room for the mark of the newest reading.
 const DOT: f64 = 3.0;
 /// The figures of the scale, to the right of a large chart.
-pub const SCALE: f64 = 34.0;
+const SCALE: f64 = 34.0;
+
+/// Everyone knows where a percentage ends.
+fn says_scale(p: &Plot) -> bool {
+    p.scale != Scale::Percent
+}
+
+/// What a large chart keeps free to its right.
+pub fn beside(p: &Plot) -> f64 {
+    if says_scale(p) { SCALE } else { DOT }
+}
 
 /// The reading at a moment, between the two beside it. None in a gap and outside of what is known.
 pub fn reading_at(l: &[(i64, f32)], t: i64) -> Option<f64> {
@@ -136,7 +146,7 @@ pub fn caption() -> Look {
     unsafe {
         NSDictionary::from_slices(
             &[NSFontAttributeName, NSForegroundColorAttributeName],
-            &[&*digits(9.0), &*NSColor::secondaryLabelColor()],
+            &[&*digits(10.0), &*NSColor::secondaryLabelColor()],
         )
     }
 }
@@ -172,7 +182,9 @@ impl Chart {
     /// Where the lines are drawn.
     fn area(&self) -> NSRect {
         let b = self.bounds().size;
-        let right = if self.ivars().large.get() { SCALE } else { DOT };
+        let s = self.ivars();
+        let plot = s.plot.borrow();
+        let right = plot.as_ref().filter(|_| s.large.get()).map_or(DOT, beside);
         rect(0.0, DOT, b.width - right, b.height - 2.0 * DOT)
     }
 
@@ -292,7 +304,7 @@ impl Chart {
             l.stroke();
         };
         let low = area.origin.y;
-        if s.large.get() {
+        if s.large.get() && says_scale(p) {
             // Only how high the scale goes. More lines would compete with the one that matters.
             let look = caption();
             let t = ns(&tr(&text));

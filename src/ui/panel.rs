@@ -429,6 +429,7 @@ impl Head {
         let icon = image_view(None);
         icon.setHidden(true);
         let title = label("Checking…", Style::Title);
+        title.setFont(Some(&title_font()));
         let text = para(" ", Style::Small, WIDTH - 2.0 * EDGE - 2.0 * SIDE);
         faint(&text);
         let now = Rc::new(RefCell::new(Glance::default()));
@@ -611,68 +612,65 @@ fn name(k: Option<Kind>) -> &'static str {
     k.map_or("System", Kind::title)
 }
 
-/// A menu that opens from a word or a sign. Its first entry is what the button shows.
-fn pull(name: &str, shows: &NSMenuItem, items: &[Retained<NSMenuItem>]) -> Retained<NSPopUpButton> {
-    let b = NSPopUpButton::new(mtm());
-    b.setPullsDown(true);
-    b.setBordered(false);
-    let m = menu(&[retain(shows)]);
-    items.iter().for_each(|i| m.addItem(i));
-    b.setMenu(Some(&m));
-    b.setAccessibilityLabel(Some(&ns(&tr(name))));
-    b.setAccessibilityIdentifier(Some(&ns(name)));
-    b
+/// Titles of panels.
+fn title_font() -> Retained<NSFont> {
+    // SAFETY: an AppKit constant.
+    unsafe { NSFont::systemFontOfSize_weight(15.0, NSFontWeightSemibold) }
 }
 
 /// The name of the panel, from which every other one can be reached.
-fn heading(now: Kind) -> Retained<NSPopUpButton> {
-    let shows = menu_item(name(Some(now)), "", || {});
+fn heading(now: Kind) -> Retained<Tap> {
     let items: Vec<_> = PANELS
         .iter()
         .map(|k| {
-            let i = menu_item(name(*k), "", || super::menubar::turn(*k));
+            // The button goes away with this panel, so the menu ends first.
+            let i = menu_item(name(*k), "", || {
+                later(0.0, || super::menubar::turn(*k));
+            });
             i.setState(isize::from(*k == Some(now)));
             i
         })
         .collect();
-    let b = pull("Panel", &shows, &items);
-    b.setFont(Some(&font(Style::Title)));
+    let title = label(name(Some(now)), Style::Title);
+    title.setFont(Some(&title_font()));
+    // SAFETY: an AppKit constant.
+    let look = unsafe {
+        NSImageSymbolConfiguration::configurationWithPointSize_weight(10.0, NSFontWeightSemibold)
+    };
+    let arrow = image_view(
+        symbol("chevron.down")
+            .and_then(|i| i.imageWithSymbolConfiguration(&look))
+            .as_deref(),
+    );
+    arrow.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+    let b = Tap::new("Panel", false, || {});
+    fill(&row(&[&title, &arrow], 5.0), &b, [3.0, 6.0, 3.0, 7.0]);
+    menu_button(&b, &menu(&items));
+    b.setAccessibilityLabel(Some(&ns(&tr(name(Some(now))))));
     b
 }
 
 /// What is needed now and then.
-fn more(kind: Option<Kind>) -> Retained<NSPopUpButton> {
-    let shows = NSMenuItem::new(mtm());
-    shows.setTitle(&ns(""));
-    shows.setImage(symbol_sized("ellipsis.circle", 15.0).as_deref());
-    // SAFETY: a call of macOS 27 that takes a number: the sign is all this button shows.
-    let () = unsafe { msg_send![&*shows, setPreferredImageVisibility: 1_isize] };
-    let b = pull(
-        "More",
-        &shows,
-        &[
-            menu_item("Choose and Order", "", || {
-                later(0.0, super::menubar::arrange);
-            }),
-            menu_item("Open Owl", "", move || {
-                then(move || match (kind, app()) {
-                    // Where the same reading goes on.
-                    (Some(k), Some(a)) => a.go(place_for(k)),
-                    (None, Some(a)) => {
-                        a.show();
-                    }
-                    _ => {}
-                });
-            }),
-        ],
-    );
-    if let Some(c) = b
-        .cell()
-        .and_then(|c| c.downcast::<NSPopUpButtonCell>().ok())
-    {
-        c.setArrowPosition(NSPopUpArrowPosition::NoArrow);
-    }
-    hint(&b, "More");
+fn more(kind: Option<Kind>) -> Retained<NSButton> {
+    let items = [
+        menu_item("Choose and Order", "", || {
+            later(0.0, super::menubar::arrange);
+        }),
+        menu_item("Open Owl", "", move || {
+            then(move || match (kind, app()) {
+                // Where the same reading goes on.
+                (Some(k), Some(a)) => a.go(place_for(k)),
+                (None, Some(a)) => {
+                    a.show();
+                }
+                _ => {}
+            });
+        }),
+    ];
+    let b = icon_button("ellipsis.circle", "More", || {});
+    b.setBordered(false);
+    b.setImage(symbol_sized("ellipsis.circle", 15.0).as_deref());
+    menu_button(&b, &menu(&items));
     b
 }
 
@@ -681,34 +679,42 @@ fn more(kind: Option<Kind>) -> Retained<NSPopUpButton> {
 /// Keep Awake, Settings and Quit, in the same place in every panel.
 struct Foot {
     view: Retained<NSStackView>,
-    main: Retained<NSComboButton>,
+    main: Retained<NSButton>,
+    /// How long it keeps the Mac awake.
+    how: Retained<NSButton>,
     note: Retained<NSTextField>,
     /// What its menu shows as chosen.
     chosen: Cell<Option<(u32, bool)>>,
 }
 
+/// Keeps the end of a title free.
+const REST: &str = "\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}";
+
 impl Foot {
     fn new() -> Self {
-        // SAFETY: the menu is of this thread; the action is set below.
-        let main = unsafe {
-            NSComboButton::comboButtonWithTitle_menu_target_action(
-                &ns(&tr("Keep Awake")),
-                Some(&menu(&[])),
-                None,
-                None,
-                mtm(),
-            )
-        };
-        on(&main, || {
+        let main = act("Keep Awake", "cup.and.saucer", || {
             later(0.0, || {
                 if let Some(a) = app() {
                     a.toggle_awake();
                 }
             });
         });
-        main.setControlSize(NSControlSize::Large);
-        main.setImage(symbol("cup.and.saucer").as_deref());
-        main.setAccessibilityIdentifier(Some(&ns("Keep Awake")));
+        main.setAlignment(NSTextAlignment::Left);
+        // One shape for both: the arrow stands in the room the title leaves at its end.
+        let how = icon_button("chevron.down", "How Long", || {});
+        how.setBordered(false);
+        how.setImage(symbol_sized("chevron.down", 10.0).as_deref());
+        menu_button(&how, &menu(&[]));
+        main.addSubview(&how);
+        how.setTranslatesAutoresizingMaskIntoConstraints(false);
+        activate(&[
+            how.trailingAnchor()
+                .constraintEqualToAnchor_constant(&main.trailingAnchor(), -4.0),
+            how.topAnchor().constraintEqualToAnchor(&main.topAnchor()),
+            how.bottomAnchor()
+                .constraintEqualToAnchor(&main.bottomAnchor()),
+            how.widthAnchor().constraintEqualToConstant(24.0),
+        ]);
         let (set, quit) = (
             act("Settings", "gearshape", || then(settings)),
             act("Quit", "power", || then(quit_owl)),
@@ -730,6 +736,7 @@ impl Foot {
         Self {
             view: column(&[&buttons, &note], 6.0),
             main,
+            how,
             note,
             chosen: Cell::new(None),
         }
@@ -743,7 +750,7 @@ impl Foot {
             Some(None) => "Awake".into(),
             Some(Some(t)) => format!("Awake {}", awake::left(t, crate::fsutil::now())),
         };
-        let title = ns(&tr(&words));
+        let title = ns(&format!("{}{REST}", tr(&words)));
         if self.main.title() != title {
             self.main.setTitle(&title);
             let on = until.is_some();
@@ -760,7 +767,7 @@ impl Foot {
         };
         if self.chosen.replace(Some(now)) != Some(now) {
             // SAFETY: a menu of this thread.
-            unsafe { self.main.setMenu(&options()) };
+            unsafe { self.how.setMenu(Some(&options())) };
         }
         let state = match until {
             None => tr("Off"),
