@@ -45,17 +45,26 @@ pub struct Identity {
     pub updater_cache: Option<String>,
 }
 
-/// `updaterCacheDirName` from the settings file electron-builder puts into the bundle.
-pub fn updater_cache(p: &Path) -> Option<String> {
+/// A value from the settings file electron-builder puts into the bundle.
+pub fn updater_setting<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    let v = text
+        .lines()
+        .find_map(|l| l.strip_prefix(key)?.strip_prefix(':'))?;
+    Some(v.trim().trim_matches(['"', '\''])).filter(|v| !v.is_empty())
+}
+
+/// What the updater of an Electron app goes by.
+pub fn updater_settings(p: &Path) -> Option<String> {
     let f = p.join("Contents/Resources/app-update.yml");
     if !std::fs::symlink_metadata(&f).is_ok_and(|m| m.is_file() && m.len() < 64 << 10) {
         return None;
     }
-    let text = std::fs::read_to_string(f).ok()?;
-    let v = text
-        .lines()
-        .find_map(|l| l.strip_prefix("updaterCacheDirName:"))?;
-    let v = v.trim().trim_matches(['"', '\'']);
+    std::fs::read_to_string(f).ok()
+}
+
+pub fn updater_cache(p: &Path) -> Option<String> {
+    let text = updater_settings(p)?;
+    let v = updater_setting(&text, "updaterCacheDirName")?;
     (v.len() >= 3 && !v.starts_with('.') && !v.contains('/')).then(|| v.to_owned())
 }
 

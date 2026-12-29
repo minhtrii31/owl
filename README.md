@@ -37,7 +37,7 @@
 | **Uninstaller** | Finds and removes everything that belongs to an app. Resets apps, handles several at once, accepts an app dropped on the window. |
 | **Leftovers** | Data of apps that are no longer installed. |
 | **Install Trace** | Records what an installation creates, so removing it later needs no guessing. |
-| **Updates** | Checks Homebrew casks and Sparkle feeds when you ask, and shows which servers that contacts. |
+| **Updates** | Looks for newer versions when you ask: of apps from Homebrew, the App Store and GitHub, of apps with their own feed, and of apps you installed by hand. Says which servers that contacts and what they learn. Versions and apps can be skipped. |
 | **Clean** | Caches, logs, old installers, developer leftovers and the Trash. Each group explains what happens if you remove it. |
 | **Disk** | A map and a list of any folder, large and old files, duplicates, purgeable space and snapshots. |
 | **Projects** | Build output that can be made again. |

@@ -23,7 +23,7 @@ owl help
 | `owl status`, `owl processes` | Readings of this Mac |
 | `owl usage` | What each app uses, and in which state |
 | `owl startup`, `owl maintenance` | Login items, and maintenance that still has an effect |
-| `owl updates` | Which apps could be checked, and where. `check` contacts those servers |
+| `owl updates` | Which apps could be checked, and where. `check` contacts those servers, `skip` leaves out an app or one version, `unskip` brings it back |
 | `owl history`, `owl undo` | What Owl did, and putting it back |
 | `owl settings`, `owl exclude` | Settings, and what Owl must never touch |
 | `owl self-update` | Looks for a newer Owl. `--yes` installs it |

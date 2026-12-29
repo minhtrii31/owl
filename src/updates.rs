@@ -1,9 +1,12 @@
-//! App updates, looked up only when asked. The network is used here and in `selfupdate`, nowhere else.
+//! App updates, looked up only when asked. The network is used here, in `catalog` and in
+//! `selfupdate`, nowhere else.
 use crate::brew;
+use crate::catalog::{self, Catalog, Entry, Match};
 use crate::env::Env;
 use crate::fsutil::Ctl;
 use crate::identity::{self, App};
 use crate::run::tool_in;
+use crate::settings::Settings;
 use rayon::prelude::*;
 use serde::Serialize;
 use std::cmp::Ordering;
@@ -17,6 +20,41 @@ pub enum Source {
     Homebrew(String),
     /// Address of the app's own Sparkle feed.
     Sparkle(String),
+    /// Where the updater of an Electron app looks.
+    Electron(String),
+    AppStore,
+    /// Installed by hand. The cask that installs the same app, once it is found.
+    Catalog(Option<String>),
+    /// Cannot be checked, and why.
+    Unknown(String),
+}
+
+impl Source {
+    /// The address that is asked. None: no server is.
+    fn address(&self) -> Option<&str> {
+        match self {
+            Self::Homebrew(_) | Self::Catalog(_) => Some(catalog::ADDRESS),
+            Self::Sparkle(u) | Self::Electron(u) => Some(u),
+            Self::AppStore => Some(STORE),
+            Self::Unknown(_) => None,
+        }
+    }
+
+    pub fn host(&self) -> Option<String> {
+        self.address().map(host)
+    }
+
+    /// In a few words, for a list.
+    pub fn about(&self) -> String {
+        match self {
+            Self::Homebrew(t) => format!("Homebrew cask {t}"),
+            Self::Sparkle(u) | Self::Electron(u) => format!("Feed at {}", host(u)),
+            Self::AppStore => "App Store".into(),
+            Self::Catalog(Some(t)) => format!("Installed by hand, compared with Homebrew cask {t}"),
+            Self::Catalog(None) => "Installed by hand, compared with Homebrew's list".into(),
+            Self::Unknown(why) => why.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -36,37 +74,62 @@ pub struct Update {
     /// The newer version, or None when the app is up to date.
     pub newer: Option<String>,
     pub error: Option<String>,
+    /// Where the newer version is, when Owl does not install it.
+    pub page: Option<String>,
+}
+
+/// In `Settings::skipped_updates`: every version of the app.
+pub const ALWAYS: &str = "*";
+
+/// The user does not want to hear about this version, or None: about this app at all.
+pub fn skipped(set: &Settings, app: &App, version: Option<&str>) -> bool {
+    set.skipped_updates
+        .get(&app.id)
+        .is_some_and(|v| v == ALWAYS || Some(v.as_str()) == version)
 }
 
 /// Shown instead of a guess.
 const UNLIKE: &str =
     "its version numbers cannot be compared, so Owl cannot tell whether there is a newer one";
-const BREW_API: &str = "https://formulae.brew.sh/api/cask/";
+const STORE: &str = "https://itunes.apple.com/lookup";
+const NO_SOURCE: &str = "It names no source of updates that Owl knows";
 
-/// Apps with a known source of updates. Reads only local files.
+/// Every app and where its versions can be asked. Reads only local files.
 pub fn candidates(env: &Env) -> Vec<Candidate> {
     let casks = brew::casks(env);
     identity::installed(env)
         .into_iter()
-        // The App Store looks after its own apps.
-        .filter(|a| !a.path.join("Contents/_MASReceipt").exists())
         .filter_map(|app| {
             let d = identity::info_plist(&app.path)?;
             let text = |k: &str| Some(d.get(k)?.as_string()?.trim().to_owned());
+            let build = text("CFBundleVersion").unwrap_or_default();
+            let receipt = app.path.join("Contents/_MASReceipt");
+            let cask = brew::cask_of(&casks, &app.path, &app);
+            let mut record = None;
+            let source = if receipt.join("sandboxReceipt").exists() {
+                Source::Unknown("TestFlight looks after its apps".into())
+            } else if receipt.exists() {
+                Source::AppStore
+            } else if app.path.join("WrappedBundle").exists() {
+                Source::Unknown("The App Store looks after apps for iPhone and iPad".into())
             // The names of casks from other taps mean nothing to Homebrew's own server.
-            let cask = brew::cask_of(&casks, &app.path, &app)
-                .filter(|c| c.tap.as_deref().is_none_or(|t| t == "homebrew/cask"));
-            let (source, record) = match cask {
-                Some(c) => (Source::Homebrew(c.token), Some(c.version)),
-                // An unencrypted feed could be changed on the way.
-                None => (
-                    Source::Sparkle(text("SUFeedURL").filter(|u| u.starts_with("https://"))?),
-                    None,
-                ),
+            } else if let Some(c) =
+                cask.filter(|c| c.tap.as_deref().is_none_or(|t| t == "homebrew/cask"))
+            {
+                record = Some(c.version);
+                Source::Homebrew(c.token)
+            // An unencrypted feed could be changed on the way.
+            } else if let Some(u) = text("SUFeedURL").filter(|u| u.starts_with("https://")) {
+                Source::Sparkle(u)
+            } else if let Some(u) = identity::updater_settings(&app.path).and_then(|t| electron(&t))
+            {
+                Source::Electron(u)
+            } else {
+                Source::Catalog(None)
             };
             Some(Candidate {
-                build: text("CFBundleVersion").unwrap_or_default(),
                 app,
+                build,
                 record,
                 source,
             })
@@ -74,11 +137,51 @@ pub fn candidates(env: &Env) -> Vec<Candidate> {
         .collect()
 }
 
-fn url(s: &Source) -> String {
-    match s {
-        Source::Homebrew(t) => format!("{BREW_API}{t}.json"),
-        Source::Sparkle(u) => u.clone(),
-    }
+/// Where electron-updater looks for the newest version, from the settings inside the app.
+fn electron(settings: &str) -> Option<String> {
+    let get = |k: &str| identity::updater_setting(settings, k);
+    let word = |k: &str| {
+        get(k).filter(|v| {
+            v.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+    };
+    let below = |base: String| {
+        let path = get("path").unwrap_or_default().trim_matches('/');
+        let path = if path.is_empty() {
+            String::new()
+        } else {
+            format!("/{path}")
+        };
+        let channel = get("channel").unwrap_or("latest");
+        format!("{base}{path}/{channel}-mac.yml")
+    };
+    let url = match get("provider")? {
+        // A repository that is not public answers nobody.
+        "github" if get("private") != Some("true") && get("host").is_none() => {
+            format!(
+                "https://github.com/{}/{}/releases/latest",
+                word("owner")?,
+                word("repo")?
+            )
+        }
+        "generic" => {
+            let channel = get("channel").unwrap_or("latest");
+            format!("{}/{channel}-mac.yml", get("url")?.trim_end_matches('/'))
+        }
+        "s3" if get("endpoint").is_none() => below(format!(
+            "https://{}.s3.amazonaws.com",
+            word("bucket").filter(|b| !b.contains('.'))?
+        )),
+        "spaces" => below(format!(
+            "https://{}.{}.digitaloceanspaces.com",
+            word("name")?,
+            word("region")?
+        )),
+        _ => return None,
+    };
+    let plain = |c: char| !c.is_control() && !matches!(c, ' ' | '$' | '{');
+    (url.starts_with("https://") && url.chars().all(plain)).then_some(url)
 }
 
 pub fn host(url: &str) -> String {
@@ -97,7 +200,7 @@ pub fn host(url: &str) -> String {
 /// The servers a check would contact, shown before it starts.
 pub fn hosts(c: &[Candidate]) -> Vec<String> {
     c.iter()
-        .map(|c| host(&url(&c.source)))
+        .filter_map(|c| c.source.host())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
@@ -151,47 +254,50 @@ fn parse_curl_response(raw: &str) -> Result<(String, u16, String), String> {
     Ok((body.to_owned(), code, redirect.trim().to_owned()))
 }
 
+/// One question. Returns the answer, its status, and what `third` asks curl for.
+fn ask(u: &str, more: &[&str], third: &str, limit: u64) -> Result<(String, u16, String), String> {
+    if !u.starts_with("https://") || u.chars().any(|c| c.is_control() || c == ' ') {
+        return Err("the address is not a secure web address".into());
+    }
+    let (time, out) = (limit.to_string(), format!("\n%{{http_code}}\n{third}"));
+    let mut args = vec![
+        "-q",
+        "--globoff",
+        "--silent",
+        "--show-error",
+        "--proto",
+        "=https",
+        "--max-time",
+        &time,
+        "--user-agent",
+        "Owl",
+        "-w",
+        &out,
+    ];
+    args.extend(more);
+    args.extend(["--", u]);
+    let o = tool_in("/usr/bin/curl", &args, None, Duration::from_secs(limit + 5));
+    if !o.ok() {
+        let r = o.reason();
+        return Err(r
+            .strip_prefix("curl: (")
+            .and_then(|r| r.split_once(") "))
+            .map_or(r.clone(), |(_, r)| r.to_owned()));
+    }
+    parse_curl_response(&o.out)
+}
+
+const REDIRECT: &str = "%{redirect_url}";
+
 pub(crate) fn fetch(u: &str) -> Result<String, String> {
     let mut current = u.to_owned();
     let mut seen = BTreeSet::new();
     for _ in 0..=5 {
-        if !current.starts_with("https://") || current.chars().any(|c| c.is_control() || c == ' ') {
-            return Err("the address is not a secure web address".into());
-        }
         if !seen.insert(current.clone()) {
             return Err("the server redirected in a loop".into());
         }
-        let o = tool_in(
-            "/usr/bin/curl",
-            &[
-                "-q",
-                "--globoff",
-                "--silent",
-                "--show-error",
-                "--proto",
-                "=https",
-                "--max-time",
-                "25",
-                "--max-filesize",
-                "20000000",
-                "--user-agent",
-                "Owl",
-                "-w",
-                "\n%{http_code}\n%{redirect_url}",
-                "--",
-                &current,
-            ],
-            None,
-            Duration::from_secs(30),
-        );
-        if !o.ok() {
-            let r = o.reason();
-            return Err(r
-                .strip_prefix("curl: (")
-                .and_then(|r| r.split_once(") "))
-                .map_or(r.clone(), |(_, r)| r.to_owned()));
-        }
-        let (body, status, location) = parse_curl_response(&o.out)?;
+        let (body, status, location) =
+            ask(&current, &["--max-filesize", "20000000"], REDIRECT, 25)?;
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             if location.is_empty() {
                 return Err("the server redirected without a destination".into());
@@ -207,40 +313,255 @@ pub(crate) fn fetch(u: &str) -> Result<String, String> {
     Err("the server redirected too many times".into())
 }
 
+/// The answer and what the server calls its state. None: it is still the state `etag`.
+pub(crate) fn fetch_changed(u: &str, etag: &str) -> Result<Option<(String, String)>, String> {
+    let known = format!("If-None-Match: {etag}");
+    let mut more = vec!["--compressed", "--max-filesize", "33000000"];
+    if !etag.is_empty() {
+        more.extend(["--header", &known]);
+    }
+    let (body, status, etag) = ask(u, &more, "%header{etag}", 60)?;
+    match status {
+        304 => Ok(None),
+        200 => Ok(Some((body, etag))),
+        s => Err(format!("the server returned HTTP {s}")),
+    }
+}
+
+/// The name of the newest release on GitHub: its address leads there, so nothing else is asked.
+fn github_newest(u: &str) -> Result<String, String> {
+    let (_, status, to) = ask(u, &["--head"], REDIRECT, 25)?;
+    if status == 404 {
+        return Err("its page on GitHub has no releases".into());
+    }
+    to.strip_prefix(u.trim_end_matches("latest"))
+        .and_then(|r| r.strip_prefix("tag/"))
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "its page on GitHub names no newest release".into())
+}
+
+/// The newer version and where it is, or why neither is known.
+struct Answer {
+    source: Source,
+    newer: Result<Option<String>, String>,
+    page: Option<String>,
+}
+
 /// Asks for the latest versions. Apps not asked about before `ctl` stopped are left out.
 pub fn check(env: &Env, c: &[Candidate], ctl: &Ctl) -> Vec<Update> {
+    let wants = |f: fn(&Source) -> bool| c.iter().any(|c| f(&c.source));
+    let brew = wants(|s| matches!(s, Source::Homebrew(_) | Source::Catalog(_)));
+    let shop = wants(|s| matches!(s, Source::AppStore));
+    // One answer serves all apps of these two.
+    let (list, shop) = rayon::join(
+        || {
+            brew.then(|| {
+                ctl.say("Homebrew");
+                Catalog::get(env)
+            })
+        },
+        || {
+            shop.then(|| {
+                ctl.say("App Store");
+                crate::sys::host_call(env, || ask_store(c))
+            })
+        },
+    );
+    // Only read for apps that made it ask.
+    let none = "nothing was asked";
+    let list = list.unwrap_or_else(|| Err(none.into()));
+    let shop = shop.unwrap_or_else(|| Err(none.into()));
     let mut v: Vec<Update> = c
         .par_iter()
         .filter(|_| !ctl.stopped())
         .map(|c| {
             ctl.say(&c.app.name);
-            let r = crate::sys::host_call(env, || fetch(&url(&c.source))).and_then(|t| {
-                match &c.source {
-                    Source::Homebrew(_) => cask_newer(&t, c),
-                    Source::Sparkle(_) => feed_newer(&t, c),
-                }
-            });
-            let (newer, error) = match r {
+            let a = answer(env, c, &list, &shop);
+            let (newer, error) = match a.newer {
                 Ok(n) => (n, None),
                 Err(e) => (None, Some(e)),
             };
             Update {
                 app: c.app.clone(),
-                source: c.source.clone(),
+                source: a.source,
+                page: a.page.filter(|_| newer.is_some()),
                 newer,
                 error,
             }
         })
         .collect();
-    v.sort_by_key(|u| (u.newer.is_none(), u.app.name.to_lowercase()));
+    v.sort_by_key(|u| {
+        (
+            u.newer.is_none(),
+            matches!(u.source, Source::Unknown(_)),
+            u.app.name.to_lowercase(),
+        )
+    });
     v
 }
 
+fn answer(
+    env: &Env,
+    c: &Candidate,
+    list: &Result<Catalog, String>,
+    shop: &Result<Vec<Sold>, String>,
+) -> Answer {
+    let plain = |newer| Answer {
+        source: c.source.clone(),
+        newer,
+        page: None,
+    };
+    let unknown = |why: &str| Answer {
+        source: Source::Unknown(why.into()),
+        newer: Ok(None),
+        page: None,
+    };
+    match &c.source {
+        Source::Homebrew(t) => plain(list.as_ref().map_err(Clone::clone).and_then(|l| {
+            let e = l.cask(t).ok_or("Homebrew no longer offers this app")?;
+            cask_newer(e, c)
+        })),
+        Source::Sparkle(u) => {
+            plain(crate::sys::host_call(env, || fetch(u)).and_then(|t| feed_newer(&t, c)))
+        }
+        Source::Electron(u) => plain(
+            crate::sys::host_call(env, || {
+                if host(u) == "github.com" {
+                    github_newest(u)
+                } else {
+                    fetch(u).and_then(|t| yml_version(&t))
+                }
+            })
+            .and_then(|v| if_newer(&v, &c.app)),
+        ),
+        Source::AppStore => match shop {
+            Err(e) => plain(Err(e.clone())),
+            Ok(l) => match l.iter().find(|s| s.id.eq_ignore_ascii_case(&c.app.id)) {
+                None => unknown("The App Store of your region does not list it"),
+                // The number then is the one of the app for iPhone.
+                Some(s) if s.kind != "mac-software" => {
+                    unknown("The App Store does not say which version is for the Mac")
+                }
+                Some(s) => Answer {
+                    page: s.page(),
+                    ..plain(s.newer(&c.app))
+                },
+            },
+        },
+        Source::Catalog(_) => match list {
+            Err(e) => plain(Err(e.clone())),
+            Ok(l) => match l.find(&c.app) {
+                Match::Nothing => unknown(NO_SOURCE),
+                Match::Several => unknown("Homebrew lists several apps that look like it"),
+                Match::One(e) => Answer {
+                    source: Source::Catalog(Some(e.token.clone())),
+                    newer: cask_newer(e, c),
+                    page: (!e.page.is_empty()).then(|| e.page.clone()),
+                },
+            },
+        },
+        Source::Unknown(_) => plain(Ok(None)),
+    }
+}
+
+fn if_newer(v: &str, app: &App) -> Result<Option<String>, String> {
+    match comparable(v, &app.version) {
+        None => Err(UNLIKE.into()),
+        Some(Ordering::Greater) => Ok(Some(v.trim_start_matches('v').to_owned())),
+        Some(_) => Ok(None),
+    }
+}
+
+/// The version in the file electron-updater reads.
+fn yml_version(t: &str) -> Result<String, String> {
+    identity::updater_setting(t, "version")
+        .filter(|v| v.len() < 64)
+        .map(str::to_owned)
+        .ok_or_else(|| "the feed lists no version".into())
+}
+
+/// An app as the App Store describes it.
+#[derive(Debug, serde::Deserialize)]
+struct Sold {
+    #[serde(rename = "bundleId")]
+    id: String,
+    version: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(rename = "minimumOsVersion", default)]
+    min_os: String,
+    #[serde(rename = "trackViewUrl", default)]
+    page: String,
+}
+
+impl Sold {
+    /// Opens in the App Store, not in a browser.
+    fn page(&self) -> Option<String> {
+        self.page
+            .strip_prefix("https://apps.apple.com/")
+            .map(|r| format!("macappstore://apps.apple.com/{r}"))
+    }
+
+    fn newer(&self, app: &App) -> Result<Option<String>, String> {
+        let os = crate::sys::host::text("kern.osproductversion").unwrap_or_default();
+        if !self.min_os.is_empty() && compare(&self.min_os, &os).is_gt() {
+            return Ok(None);
+        }
+        if_newer(&self.version, app)
+    }
+}
+
+/// Asks the App Store about all of its apps at once.
+fn ask_store(c: &[Candidate]) -> Result<Vec<Sold>, String> {
+    let ids: Vec<&str> = c
+        .iter()
+        .filter(|c| c.source == Source::AppStore)
+        .map(|c| c.app.id.as_str())
+        .filter(|id| {
+            id.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        })
+        .collect();
+    let mut v = vec![];
+    for part in ids.chunks(50) {
+        let u = format!(
+            "{STORE}?bundleId={}&country={}&entity=macSoftware",
+            part.join(","),
+            region()
+        );
+        v.extend(sold(&fetch(&u)?)?);
+    }
+    Ok(v)
+}
+
+fn sold(t: &str) -> Result<Vec<Sold>, String> {
+    #[derive(serde::Deserialize)]
+    struct All {
+        results: Vec<serde_json::Value>,
+    }
+    let all: All =
+        serde_json::from_str(t).map_err(|_| "the App Store's answer was not understood")?;
+    // One entry that is different must not hide the others.
+    Ok(all
+        .results
+        .into_iter()
+        .filter_map(|r| serde_json::from_value(r).ok())
+        .collect())
+}
+
+/// The region of this Mac, because each has an App Store of its own.
+fn region() -> String {
+    objc2_foundation::NSLocale::currentLocale()
+        .regionCode()
+        .map(|c| c.to_string().to_lowercase())
+        .filter(|c| c.len() == 2 && c.chars().all(|c| c.is_ascii_lowercase()))
+        .unwrap_or_else(|| "us".into())
+}
+
 /// The version Homebrew would install, when that is newer than the app.
-fn cask_newer(t: &str, c: &Candidate) -> Result<Option<String>, String> {
-    let bad = || "Homebrew's answer was not understood".to_owned();
-    let v: serde_json::Value = serde_json::from_str(t).map_err(|_| bad())?;
-    let full = v["version"].as_str().ok_or_else(bad)?;
+fn cask_newer(e: &Entry, c: &Candidate) -> Result<Option<String>, String> {
+    let full = e.version.as_str();
     if full == "latest" {
         return Err("Homebrew does not keep track of its versions".into());
     }
@@ -295,7 +616,7 @@ fn cask_newer(t: &str, c: &Candidate) -> Result<Option<String>, String> {
     if order != Ordering::Greater {
         return Ok(None);
     }
-    if v["disabled"].as_bool() == Some(true) {
+    if e.disabled {
         return Err("Homebrew no longer offers this app".into());
     }
     Ok(Some(display))
@@ -691,7 +1012,8 @@ fn versions(app: &Path) -> Option<(App, String)> {
     Some((identity::app_at(app)?, build))
 }
 
-/// Homebrew replaces the app itself. Sparkle apps update themselves, so the app is opened.
+/// Homebrew replaces the app itself. Others update themselves, so the app is opened, or the place
+/// where the new version is.
 /// Afterwards `u` says what is installed now.
 pub fn install(env: &Env, u: &mut Update) -> Result<String, String> {
     crate::sys::host_call(env, || install_update(env, u))
@@ -718,18 +1040,35 @@ fn install_update(env: &Env, u: &mut Update) -> Result<String, String> {
                 None => Err("Homebrew finished, but the app is not where it was".into()),
             }
         }
-        Source::Sparkle(_) => {
-            let o = crate::run::tool("/usr/bin/open", &[&app.to_string_lossy()]);
-            if o.ok() {
-                Ok(format!(
+        Source::Sparkle(_) | Source::Electron(_) => {
+            open(&app.to_string_lossy())?;
+            Ok(if matches!(u.source, Source::Sparkle(_)) {
+                format!(
                     "{} is open. Choose Check for Updates in its menu.",
                     u.app.name
-                ))
+                )
             } else {
-                Err(o.reason())
-            }
+                format!("{} is open. It looks for updates by itself.", u.app.name)
+            })
         }
+        Source::AppStore | Source::Catalog(_) => {
+            open(u.page.as_deref().ok_or("There is no page for this app")?)?;
+            Ok(if u.source == Source::AppStore {
+                format!("The App Store is open. Update {} there.", u.app.name)
+            } else {
+                format!(
+                    "The website of {} is open. Owl does not replace apps that were installed by hand.",
+                    u.app.name
+                )
+            })
+        }
+        Source::Unknown(why) => Err(why.clone()),
     }
+}
+
+fn open(what: &str) -> Result<(), String> {
+    let o = crate::run::tool("/usr/bin/open", &[what]);
+    if o.ok() { Ok(()) } else { Err(o.reason()) }
 }
 
 #[cfg(test)]
@@ -793,7 +1132,11 @@ mod tests {
 
     #[test]
     fn casks() {
-        let new = |v: &str, c: &Candidate| cask_newer(&format!(r#"{{"version":"{v}"}}"#), c);
+        let entry = |v: &str| Entry {
+            version: v.into(),
+            ..Default::default()
+        };
+        let new = |v: &str, c: &Candidate| cask_newer(&entry(v), c);
         for (v, version, build, record, want) in [
             ("4.5.6,99", "4.5.5", "1", "4.5.5,98", Some("4.5.6")),
             ("4.5.6,99", "4.5.6", "99", "4.5.5,98", None), // it updated itself
@@ -824,8 +1167,110 @@ mod tests {
         assert_eq!(new("2026.10.0-297", &c).unwrap_err(), UNLIKE);
         let c = have("1", "1", Some("1"));
         assert!(new("latest", &c).is_err());
-        assert!(cask_newer("<html>", &c).is_err());
-        assert!(cask_newer(r#"{"version":"2","disabled":true}"#, &c).is_err());
+        let gone = Entry {
+            disabled: true,
+            ..entry("2")
+        };
+        assert!(cask_newer(&gone, &c).is_err());
+        // Installed by hand: Homebrew has no record of it.
+        assert_eq!(new("2.1", &have("2.0", "7", None)).unwrap().unwrap(), "2.1");
+        assert_eq!(new("2.0,7", &have("2.0", "7", None)).unwrap(), None);
+    }
+
+    #[test]
+    fn electron_apps_say_where_they_look() {
+        for (settings, url) in [
+            (
+                "owner: foo\nrepo: bar.app\nprovider: github\nupdaterCacheDirName: bar-updater\n",
+                Some("https://github.com/foo/bar.app/releases/latest"),
+            ),
+            (
+                "provider: generic\nurl: 'https://dl.example.com/mac/'\nchannel: beta",
+                Some("https://dl.example.com/mac/beta-mac.yml"),
+            ),
+            (
+                "provider: s3\nbucket: foo\npath: /a/b/",
+                Some("https://foo.s3.amazonaws.com/a/b/latest-mac.yml"),
+            ),
+            (
+                "provider: spaces\nname: foo\nregion: nyc3",
+                Some("https://foo.nyc3.digitaloceanspaces.com/latest-mac.yml"),
+            ),
+            (
+                "provider: github\nowner: foo\nrepo: bar\nprivate: true",
+                None,
+            ),
+            ("provider: github\nowner: foo/../x\nrepo: bar", None),
+            ("provider: generic\nurl: http://dl.example.com", None),
+            (
+                "provider: generic\nurl: https://dl.example.com/${arch}",
+                None,
+            ),
+            ("provider: custom", None),
+            ("", None),
+        ] {
+            assert_eq!(electron(settings).as_deref(), url, "{settings}");
+        }
+        assert_eq!(
+            yml_version("version: 1.4.2\nfiles:\n  - url: a.zip\n").unwrap(),
+            "1.4.2"
+        );
+        assert!(yml_version("<html>").is_err());
+        let app = have("1.4.1", "", None).app;
+        assert_eq!(if_newer("v1.4.2", &app).unwrap().unwrap(), "1.4.2");
+        assert_eq!(if_newer("1.4.1", &app).unwrap(), None);
+        assert_eq!(
+            if_newer("1.4.2-beta.1", &have("1.4.2", "", None).app),
+            Ok(None)
+        );
+        assert!(if_newer("nightly", &app).is_err());
+    }
+
+    #[test]
+    fn the_app_store_answers_for_the_mac_only() {
+        let t = r#"{"resultCount":3,"results":[
+          {"bundleId":"com.example.Mac","version":"2.0","kind":"mac-software","minimumOsVersion":"13.0","trackViewUrl":"https://apps.apple.com/us/app/x/id1?mt=12"},
+          {"bundleId":"com.example.phone","version":"9.0","kind":"software"},
+          {"bundleId":"com.example.late","version":"9.0","kind":"mac-software","minimumOsVersion":"99.0"},
+          {"wrapperType":"artist"}]}"#;
+        let env = crate::tests::fx::Fx::new().env.clone();
+        let shop = sold(t);
+        let ask = |id: &str| {
+            let mut c = have("1.0", "", None);
+            c.source = Source::AppStore;
+            c.app.id = id.into();
+            answer(&env, &c, &Err(String::new()), &shop)
+        };
+        let a = ask("com.example.mac");
+        assert_eq!(a.newer.unwrap().as_deref(), Some("2.0"));
+        assert_eq!(
+            a.page.as_deref(),
+            Some("macappstore://apps.apple.com/us/app/x/id1?mt=12")
+        );
+        assert!(matches!(
+            ask("com.example.phone").source,
+            Source::Unknown(_)
+        ));
+        assert!(matches!(ask("com.example.none").source, Source::Unknown(_)));
+        assert_eq!(ask("com.example.late").newer, Ok(None));
+        assert!(sold("<html>").is_err());
+    }
+
+    #[test]
+    fn a_version_or_an_app_can_be_skipped() {
+        let mut set = Settings::default();
+        let mut app = |id: &str, v: &str| {
+            set.skipped_updates.insert(id.into(), v.into());
+            App {
+                id: id.into(),
+                ..Default::default()
+            }
+        };
+        let (one, all) = (app("one", "2.0"), app("all", ALWAYS));
+        assert!(skipped(&set, &one, Some("2.0")) && !skipped(&set, &one, Some("2.1")));
+        assert!(!skipped(&set, &one, None));
+        assert!(skipped(&set, &all, Some("9")) && skipped(&set, &all, None));
+        assert!(!skipped(&set, &App::default(), Some("2.0")));
     }
 
     #[test]

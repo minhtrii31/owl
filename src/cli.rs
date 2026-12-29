@@ -61,6 +61,8 @@ SYSTEM
   updates                      show which apps could be checked, and where
   updates check                contact those servers
   updates install <app>
+  updates skip <app> [version] never check this app, or leave out one version
+  updates unskip <app>
 
 HISTORY AND SETTINGS
   history [id]                 what Owl did, or one operation in detail
@@ -1967,35 +1969,95 @@ fn startup_cmd(env: &Env, a: &Args) -> u8 {
 
 fn updates_cmd(env: &Env, a: &Args, ctl: &Ctl) -> u8 {
     let c = updates::candidates(env);
+    let set = Settings::load(env);
+    let wanted = |c: Vec<updates::Candidate>| -> Vec<updates::Candidate> {
+        c.into_iter()
+            .filter(|x| !updates::skipped(&set, &x.app, None))
+            .collect()
+    };
     match a.pos.first().map(String::as_str) {
         None => {
             if a.json {
-                print_json(&json!({"hosts": updates::hosts(&c), "apps": c}));
+                let hosts = updates::hosts(&wanted(c.clone()));
+                print_json(&json!({"hosts": hosts, "apps": c, "skipped": set.skipped_updates}));
                 return 0;
             }
             if c.is_empty() {
-                out!("No app has a source of updates that Owl can ask.");
+                out!("There are no apps to check.");
                 return 0;
             }
             for x in &c {
+                let out = updates::skipped(&set, &x.app, None);
                 out!(
                     "  {} {}  {}",
                     x.app.name,
                     x.app.version,
-                    match &x.source {
-                        updates::Source::Homebrew(t) => format!("Homebrew cask {t}"),
-                        updates::Source::Sparkle(u) => format!("feed at {}", updates::host(u)),
+                    if out {
+                        "skipped".into()
+                    } else {
+                        x.source.about()
                     }
                 );
             }
+            let c: Vec<_> = wanted(c);
             out!(
                 "\n\"owl updates check\" would contact: {}",
                 updates::hosts(&c).join(", ")
             );
             0
         }
+        Some(act @ ("skip" | "unskip")) => {
+            let Some(w) = a.pos.get(1).map(|s| s.to_lowercase()) else {
+                return usage("Which app?");
+            };
+            let mut m = c
+                .iter()
+                .map(|x| &x.app)
+                .filter(|x| x.name.to_lowercase() == w || x.id.to_lowercase() == w);
+            // An app that is gone can still be on the list, by its id.
+            let id = match (m.next(), m.next()) {
+                (Some(x), None) => x.id.clone(),
+                (None, _) if act == "unskip" => {
+                    let mut kept = set.skipped_updates.keys();
+                    kept.find(|k| k.to_lowercase() == w)
+                        .cloned()
+                        .unwrap_or_default()
+                }
+                _ => String::new(),
+            };
+            let version = a.pos.get(2).map_or(updates::ALWAYS, String::as_str);
+            let r = if id.is_empty() {
+                Err("Not exactly one app matches. Use the bundle id".to_owned())
+            } else {
+                Settings::update(env, |s| {
+                    if act == "skip" {
+                        s.skipped_updates.insert(id.clone(), version.to_owned());
+                    } else {
+                        s.skipped_updates.remove(&id);
+                    }
+                })
+                .map(|_| ())
+            };
+            match r {
+                Ok(()) if a.json => print_json(&json!({act: id})),
+                Ok(()) if act == "unskip" => out!("{id} is checked again."),
+                Ok(()) if version == updates::ALWAYS => out!("{id} is no longer checked."),
+                Ok(()) => out!("Version {version} of {id} is skipped."),
+                Err(e) => {
+                    if a.json {
+                        print_json(&json!({"error": e}));
+                    } else {
+                        eprintln!("{e}");
+                    }
+                    return FAILED;
+                }
+            }
+            0
+        }
         Some("check" | "install") => {
             let want = a.pos.get(1).map(|s| s.to_lowercase());
+            // Naming an app is asking for it.
+            let c = if want.is_none() { wanted(c) } else { c };
             if a.pos[0] == "install" && want.is_none() {
                 return usage("Which app?");
             }
@@ -2041,6 +2103,14 @@ fn updates_cmd(env: &Env, a: &Args, ctl: &Ctl) -> u8 {
                         print_json(&json!({"app": x.app.name, "error": e}));
                     } else {
                         eprintln!("{} could not be checked: {e}", x.app.name);
+                    }
+                    return FAILED;
+                }
+                if let updates::Source::Unknown(why) = &x.source {
+                    if a.json {
+                        print_json(&json!({"app": x.app.name, "error": why}));
+                    } else {
+                        eprintln!("{} could not be checked: {why}", x.app.name);
                     }
                     return FAILED;
                 }
@@ -2100,7 +2170,14 @@ fn updates_cmd(env: &Env, a: &Args, ctl: &Ctl) -> u8 {
                 return code;
             }
             for x in &u {
+                if let updates::Source::Unknown(why) = &x.source {
+                    out!("  {}  unknown: {why}", x.app.name);
+                    continue;
+                }
                 match (&x.newer, &x.error) {
+                    (Some(v), _) if updates::skipped(&set, &x.app, Some(v)) => {
+                        out!("  {}  {} -> {v}, skipped", x.app.name, x.app.version)
+                    }
                     (Some(v), _) => out!("  {}  {} -> {v}", x.app.name, x.app.version),
                     (_, Some(e)) => out!("  {}  could not be checked: {e}", x.app.name),
                     _ => out!("  {}  up to date ({})", x.app.name, x.app.version),

@@ -83,6 +83,8 @@ pub struct Settings {
     pub update_hour: Option<u32>,
     /// Install a new version without asking.
     pub update_install: bool,
+    /// Updates of other apps that are not wanted, by bundle id: one version, or `ALWAYS`.
+    pub skipped_updates: BTreeMap<String, String>,
     /// Record per-app resource usage locally on this Mac.
     #[serde(default = "default_true")]
     pub usage_tracking: bool,
@@ -146,6 +148,7 @@ impl Default for Settings {
             update_check: String::new(),
             update_hour: None,
             update_install: false,
+            skipped_updates: BTreeMap::new(),
             usage_tracking: true,
             usage_days: default_usage_days(),
             touch_bar: false,

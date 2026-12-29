@@ -7,8 +7,10 @@ use super::screen::{self, Note, Screen};
 use super::{Page, app, env};
 use crate::fsutil::{self, Ctl, human, human_mem};
 use crate::i18n::tr;
+use crate::identity::App;
 use crate::journal::{self, Mode, Operation, State, Step};
 use crate::monitor::{self, Group, Snap};
+use crate::settings::Settings;
 use crate::startup::{self, Entry, Kind};
 use crate::updates::{self, Candidate, Source, Update};
 use crate::{maintenance, ops};
@@ -957,6 +959,15 @@ impl Page for Maintenance {
 
 // ---- Updates ----
 
+fn settings() -> Settings {
+    app()
+        .map(|a| a.settings.borrow().clone())
+        .unwrap_or_default()
+}
+
+const UNKNOWN: &str = "Unknown";
+const SKIPPED: &str = "Skipped";
+
 pub struct Updates {
     screen: Rc<Screen>,
     list: List,
@@ -964,6 +975,8 @@ pub struct Updates {
     install: Retained<NSButton>,
     /// Asks for the versions, once it says which servers that contacts.
     ask: Retained<NSButton>,
+    /// Hides a version or an app, or brings it back.
+    skip: Retained<NSButton>,
     can: RefCell<Vec<Candidate>>,
     found: RefCell<Vec<Update>>,
     asked: Cell<bool>,
@@ -985,12 +998,13 @@ impl Updates {
         let install = button("Update", act(&me, |p| p.go()));
         let text = label("", Style::Body);
         let ask = button("Check Now", act(&me, |p| p.check()));
+        let skip = button("Skip", act(&me, |p| p.skip()));
         let about = icon_button(
             "info.circle",
             "What is contacted",
             act(&me, |p| p.explain()),
         );
-        let bar = screen::bar(&text, &[&about, &ask, &install]);
+        let bar = screen::bar(&text, &[&about, &ask, &skip, &install]);
         let screen = Screen::new(None, &list.scroll, Some(&bar));
         let p = Rc::new(Self {
             screen,
@@ -998,6 +1012,7 @@ impl Updates {
             text,
             install,
             ask,
+            skip,
             can: RefCell::default(),
             found: RefCell::default(),
             asked: Cell::new(false),
@@ -1020,7 +1035,13 @@ impl Updates {
 
     fn offer(&self, c: Vec<Candidate>) {
         if c.is_empty() {
-            self.screen.note(Note { symbol: "arrow.down.app", title: "No apps to check", text: "Owl can check apps installed with Homebrew and apps that publish their own update feed. App Store apps update in the App Store.", buttons: vec![], ..Default::default() });
+            self.screen.note(Note {
+                symbol: "arrow.down.app",
+                title: "No apps to check",
+                text: "The apps of macOS are updated together with macOS.",
+                buttons: vec![],
+                ..Default::default()
+            });
             return;
         }
         *self.can.borrow_mut() = c;
@@ -1029,34 +1050,37 @@ impl Updates {
         self.draw();
     }
 
-    /// Names every server and what it is asked about.
+    /// Every app that is not skipped.
+    fn wanted(&self) -> Vec<Candidate> {
+        let set = settings();
+        let can = self.can.borrow();
+        can.iter()
+            .filter(|c| !updates::skipped(&set, &c.app, None))
+            .cloned()
+            .collect()
+    }
+
+    /// Names every server and what it learns.
     fn explain(&self) {
-        let c = self.can.borrow();
+        let c = self.wanted();
         let hosts = updates::hosts(&c);
-        let mut text = format!(
-            "Owl looks for app updates only when you ask. If you check now, it contacts {} to ask for the latest version of {}. Nothing about you or your Mac is sent.{}",
-            if hosts.len() == 1 {
-                "this server"
-            } else {
-                "these servers"
-            },
-            fsutil::count(c.len(), "app"),
-            if c.iter().any(|c| matches!(c.source, Source::Sparkle(_))) {
-                " An app's own feed may pass the question on to another address."
-            } else {
-                ""
-            }
-        );
+        let mut text = "Owl looks for updates of apps only when you ask. Nothing about you or your Mac is sent. If you check now, Owl contacts:".to_owned();
         for h in &hosts {
-            let of: Vec<&str> = c
+            let of: Vec<&Candidate> = c
                 .iter()
-                .filter(|c| match &c.source {
-                    Source::Homebrew(_) => h == "formulae.brew.sh",
-                    Source::Sparkle(u) => updates::host(u) == *h,
-                })
-                .map(|c| c.app.name.as_str())
+                .filter(|c| c.source.host().as_deref() == Some(h))
                 .collect();
-            text += &format!("\n\n{h}\n{}", of.join(", "));
+            let names = of.iter().map(|c| c.app.name.as_str()).collect::<Vec<_>>();
+            let learns = match of.first().map(|c| &c.source) {
+                Some(Source::Homebrew(_) | Source::Catalog(_)) => {
+                    "Sends Homebrew's whole list, which Owl compares on this Mac. It does not learn which apps you have.".to_owned()
+                }
+                Some(Source::AppStore) => {
+                    format!("Learns the region of this Mac and that these apps are asked about: {}", names.join(", "))
+                }
+                _ => format!("Learns that someone asks about: {}", names.join(", ")),
+            };
+            text += &format!("\n\n{h}\n{}", tr(&learns));
         }
         tell("What is contacted", &text);
     }
@@ -1065,7 +1089,10 @@ impl Updates {
         let Some(me) = self.me.borrow().upgrade() else {
             return;
         };
-        let c = self.can.borrow().clone();
+        let c = self.wanted();
+        if c.is_empty() {
+            return;
+        }
         let ctl = Ctl::default();
         let e = env();
         self.screen.work("Asking for the latest versions", &ctl);
@@ -1084,34 +1111,58 @@ impl Updates {
         );
     }
 
+    fn row(c: &App, sub: String, available: &str) -> Row {
+        Row {
+            icon: Icon::File(c.path.clone()),
+            sub,
+            cols: vec![c.version.clone(), tr(available)],
+            raw: true,
+            order: vec![],
+            path: Some(c.path.clone()),
+            ..Row::new(c.path.to_string_lossy(), c.name.clone())
+        }
+    }
+
     /// The apps that can be checked, before anything was asked.
     fn waiting(&self) {
-        let c = self.can.borrow();
-        self.list.set(
-            c.iter()
-                .map(|c| Row {
-                    icon: Icon::File(c.app.path.clone()),
-                    sub: origin(&c.source),
-                    cols: vec![c.app.version.clone(), tr("Not checked")],
-                    raw: true,
-                    path: Some(c.app.path.clone()),
-                    ..Row::new(c.app.path.to_string_lossy(), c.app.name.clone())
-                })
-                .collect(),
-        );
+        let c = self.wanted();
+        let can = |c: &&Candidate| c.source.host().is_some();
+        let mut rows: Vec<Row> = c
+            .iter()
+            .filter(can)
+            .chain(c.iter().filter(|c| !can(c)))
+            .map(|c| {
+                let v = if can(&c) { "Not checked" } else { UNKNOWN };
+                Self::row(&c.app, c.source.about(), v)
+            })
+            .collect();
+        rows.extend(self.left_out());
+        self.list.set(rows);
         let hosts = updates::hosts(&c);
         set(
             &self.text,
             &match &hosts[..] {
+                [] => "No server to ask".into(),
                 [one] => format!("Checking contacts {one}"),
                 all => format!("Checking contacts {}", fsutil::count(all.len(), "server")),
             },
         );
         retitle(&self.ask, "Check Now");
+        self.ask.setEnabled(!hosts.is_empty());
         self.ask.setKeyEquivalent(&ns("\r"));
         prime(&self.ask);
-        drop(c);
         self.enable();
+    }
+
+    /// The apps the user does not want to hear about, at the end of the list.
+    fn left_out(&self) -> Vec<Row> {
+        let set = settings();
+        self.can
+            .borrow()
+            .iter()
+            .filter(|c| updates::skipped(&set, &c.app, None))
+            .map(|c| Self::row(&c.app, "You chose not to check this app".into(), SKIPPED))
+            .collect()
     }
 
     fn draw(&self) {
@@ -1121,49 +1172,48 @@ impl Updates {
         retitle(&self.ask, "Check Again");
         self.ask.setKeyEquivalent(&ns(""));
         self.ask.setBezelColor(None);
+        let set_now = settings();
         let f = self.found.borrow();
-        let mut rows: Vec<Row> = f
-            .iter()
-            .map(|u| Row {
-                icon: Icon::File(u.app.path.clone()),
-                sub: origin(&u.source),
-                cols: vec![
-                    u.app.version.clone(),
-                    match (&u.newer, &u.error) {
-                        (Some(v), _) => v.clone(),
-                        (_, Some(_)) => tr("Not checked"),
-                        _ => tr("Up to date"),
-                    },
-                ],
-                raw: true,
-                order: vec![],
-                path: Some(u.app.path.clone()),
-                ..Row::new(u.app.path.to_string_lossy(), u.app.name.clone())
+        let gone = |u: &&Update| updates::skipped(&set_now, &u.app, None);
+        let later = |u: &&Update| {
+            u.newer.is_some() && updates::skipped(&set_now, &u.app, u.newer.as_deref())
+        };
+        let shown = || f.iter().filter(|u| !gone(u));
+        let new = || shown().filter(|u| u.newer.is_some() && !later(u));
+        let mut rows: Vec<Row> = new()
+            .chain(shown().filter(|u| u.newer.is_none() || later(u)))
+            .map(|u| {
+                let sub = match &u.error {
+                    Some(e) => format!("Could not be checked: {e}"),
+                    None => u.source.about(),
+                };
+                let v = match (&u.newer, &u.error, &u.source) {
+                    (Some(v), ..) if later(&u) => format!("{v}, skipped"),
+                    (Some(v), ..) => v.clone(),
+                    (_, Some(_), _) => "Not checked".into(),
+                    (.., Source::Unknown(_)) => UNKNOWN.into(),
+                    _ => "Up to date".into(),
+                };
+                Self::row(&u.app, sub, &v)
             })
             .collect();
-        rows.sort_by_key(|r| {
-            !f.iter()
-                .any(|u| u.newer.is_some() && u.app.path.to_string_lossy() == r.key)
-        });
-        for (r, u) in rows.iter_mut().filter_map(|r| {
-            f.iter()
-                .find(|u| u.app.path.to_string_lossy() == r.key)
-                .map(|u| (r, u))
-        }) {
-            if let Some(e) = &u.error {
-                r.sub = format!("Could not be checked: {e}");
-            }
-        }
+        rows.extend(self.left_out());
         self.list.set(rows);
-        let n = f.iter().filter(|u| u.newer.is_some()).count();
-        let bad = f.iter().filter(|u| u.error.is_some()).count();
+        let n = new().count();
+        let bad = shown().filter(|u| u.error.is_some()).count();
+        let dark = shown()
+            .filter(|u| matches!(u.source, Source::Unknown(_)))
+            .count();
         let mut t = match n {
-            0 if bad == 0 => "Everything is up to date".into(),
+            0 if bad + dark == 0 => "Everything is up to date".into(),
             0 => "No updates found".into(),
             n => format!("{} available", fsutil::count(n, "update")),
         };
         if bad > 0 {
             t += &format!("  ·  {} could not be checked", fsutil::count(bad, "app"));
+        }
+        if dark > 0 {
+            t += &format!("  ·  {} without a source", fsutil::count(dark, "app"));
         }
         set(&self.text, &t);
         drop(f);
@@ -1179,15 +1229,77 @@ impl Updates {
             .cloned()
     }
 
+    /// The app that is selected, also when nothing is known about it.
+    fn app(&self) -> Option<App> {
+        let k = self.list.selected().into_iter().next()?.key;
+        let can = self.can.borrow();
+        can.iter()
+            .find(|c| c.app.path.to_string_lossy() == k)
+            .map(|c| c.app.clone())
+    }
+
     fn enable(&self) {
-        let c = self.chosen();
-        self.install.setEnabled(c.is_some());
-        self.install.setHidden(c.is_none());
+        let set = settings();
+        let (c, a) = (self.chosen(), self.app());
+        let out = a
+            .as_ref()
+            .is_some_and(|a| set.skipped_updates.contains_key(&a.id));
+        let new = c.as_ref().filter(|_| !out);
+        self.install.setEnabled(new.is_some());
+        self.install.setHidden(new.is_none());
         retitle(
             &self.install,
-            match c.as_ref().map(|c| &c.source) {
-                Some(Source::Sparkle(_)) => "Open App to Update",
+            match new.map(|c| &c.source) {
+                Some(Source::Sparkle(_) | Source::Electron(_)) => "Open App to Update",
+                Some(Source::AppStore) => "Open App Store",
+                Some(Source::Catalog(_)) => "Open Website",
                 _ => "Update",
+            },
+        );
+        if new.is_some_and(|c| {
+            c.page.is_none() && matches!(c.source, Source::AppStore | Source::Catalog(_))
+        }) {
+            self.install.setHidden(true);
+        }
+        self.skip.setHidden(a.is_none());
+        retitle(&self.skip, if out { "Show Again" } else { "Skip…" });
+    }
+
+    fn skip(&self) {
+        let (Some(a), Some(me)) = (self.app(), self.me.borrow().upgrade()) else {
+            return;
+        };
+        let save = move |v: Option<String>| {
+            let id = a.id.clone();
+            if let Some(a) = app() {
+                a.change(|s| {
+                    match v {
+                        Some(v) => s.skipped_updates.insert(id, v),
+                        None => s.skipped_updates.remove(&id),
+                    };
+                });
+            }
+            me.draw();
+        };
+        let name = self.app().map(|a| (a.name, a.id)).unwrap_or_default();
+        if settings().skipped_updates.contains_key(&name.1) {
+            return save(None);
+        }
+        let version = self.chosen().and_then(|u| u.newer);
+        let mut buttons = vec!["Never Check This App", "Cancel"];
+        if version.is_some() {
+            buttons.insert(0, "Skip This Version");
+        }
+        let n = buttons.len();
+        ask(
+            &format!("Skip updates of {}?", name.0),
+            "It stays in this list, where you can choose Show Again.",
+            &buttons,
+            false,
+            move |i| match (version.clone(), n - i.min(n)) {
+                (Some(v), 3) => save(Some(v)),
+                (_, 2) => save(Some(updates::ALWAYS.into())),
+                _ => {}
             },
         );
     }
@@ -1202,10 +1314,24 @@ impl Updates {
                 "Homebrew downloads version {v} and replaces the app. Quit {} first.",
                 u.app.name
             ),
-            Source::Sparkle(_) => format!(
+            Source::Sparkle(_) | Source::Electron(_) => format!(
                 "Owl opens {}, which installs version {v} with its own updater.",
                 u.app.name
             ),
+            // Only a page opens, which needs no question.
+            _ => {
+                let e = env();
+                let mut u = u.clone();
+                spawn(
+                    move || updates::install(&e, &mut u),
+                    |r| {
+                        if let Err(w) = r {
+                            tell("The page did not open", &w);
+                        }
+                    },
+                );
+                return;
+            }
         };
         ask(
             &format!("Update {}?", u.app.name),
@@ -1237,14 +1363,6 @@ impl Updates {
                 );
             },
         );
-    }
-}
-
-/// Where the versions of an app come from.
-fn origin(s: &Source) -> String {
-    match s {
-        Source::Homebrew(t) => format!("Homebrew cask {t}"),
-        Source::Sparkle(s) => format!("Feed at {}", updates::host(s)),
     }
 }
 

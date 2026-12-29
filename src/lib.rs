@@ -6,6 +6,7 @@
 
 pub mod awake;
 pub mod brew;
+pub mod catalog;
 pub mod clean;
 pub mod cli;
 pub mod disk;

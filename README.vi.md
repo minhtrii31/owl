@@ -37,7 +37,7 @@
 | **Gỡ cài đặt** | Tìm và xóa mọi thứ thuộc về một ứng dụng. Đặt lại ứng dụng, gỡ nhiều ứng dụng cùng lúc, nhận ứng dụng kéo thả vào cửa sổ. |
 | **Tệp còn sót** | Dữ liệu của những ứng dụng không còn được cài. |
 | **Theo dõi cài đặt** | Ghi lại những gì một bản cài tạo ra để sau này gỡ mà không phải đoán. |
-| **Cập nhật** | Kiểm tra Homebrew cask và nguồn Sparkle khi bạn yêu cầu, và cho biết sẽ liên hệ máy chủ nào. |
+| **Cập nhật** | Tìm bản mới khi bạn yêu cầu: cho ứng dụng từ Homebrew, App Store, GitHub, ứng dụng có nguồn riêng và ứng dụng bạn cài tay. Cho biết sẽ liên hệ máy chủ nào và họ biết được gì. Có thể bỏ qua một phiên bản hoặc một ứng dụng. |
 | **Dọn dẹp** | Bộ nhớ đệm, nhật ký, bộ cài cũ, tệp thừa của lập trình viên và Thùng rác. Mỗi nhóm đều giải thích điều gì xảy ra nếu bạn xóa. |
 | **Ổ đĩa** | Bản đồ và danh sách của bất kỳ thư mục nào, tệp lớn và cũ, tệp trùng lặp, dung lượng có thể thanh lọc và ảnh chụp nhanh. |
 | **Dự án** | Kết quả build có thể tạo lại. |

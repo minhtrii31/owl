@@ -927,14 +927,7 @@ Checking contacts {c} → Khi kiểm tra, Owl sẽ liên hệ {}
 Checking contacts {} → Khi kiểm tra, Owl sẽ liên hệ {}
 Reading which apps can be checked → Đang xem ứng dụng nào kiểm tra được
 No apps to check → Không có ứng dụng để kiểm tra
-Owl can check apps installed with Homebrew and apps that publish their own update feed. App Store apps update in the App Store. → Owl kiểm tra được ứng dụng cài bằng Homebrew và ứng dụng có nguồn cập nhật riêng. Ứng dụng từ App Store được cập nhật trong App Store.
 What is contacted → Những nơi sẽ liên hệ
-Owl looks for app updates only when you ask. If you check now, it contacts {} to ask for the latest version of {c}. Nothing about you or your Mac is sent. → Owl chỉ tìm bản cập nhật ứng dụng khi bạn yêu cầu. Nếu bạn kiểm tra bây giờ, Owl sẽ liên hệ {} để hỏi phiên bản mới nhất của {}. Không thông tin nào về bạn hay máy Mac được gửi đi.
-Owl looks for app updates only when you ask. If you check now, it contacts this server to ask for the latest version of {c}. Nothing about you or your Mac is sent. → Owl chỉ tìm bản cập nhật ứng dụng khi bạn yêu cầu. Nếu bạn kiểm tra bây giờ, Owl sẽ liên hệ máy chủ này để hỏi phiên bản mới nhất của {}. Không thông tin nào về bạn hay máy Mac được gửi đi.
-Owl looks for app updates only when you ask. If you check now, it contacts these servers to ask for the latest version of {c}. Nothing about you or your Mac is sent. → Owl chỉ tìm bản cập nhật ứng dụng khi bạn yêu cầu. Nếu bạn kiểm tra bây giờ, Owl sẽ liên hệ các máy chủ này để hỏi phiên bản mới nhất của {}. Không thông tin nào về bạn hay máy Mac được gửi đi.
-Owl looks for app updates only when you ask. If you check now, it contacts this server to ask for the latest version of {c}. Nothing about you or your Mac is sent. An app's own feed may pass the question on to another address. → Owl chỉ tìm bản cập nhật ứng dụng khi bạn yêu cầu. Nếu bạn kiểm tra bây giờ, Owl sẽ liên hệ máy chủ này để hỏi phiên bản mới nhất của {}. Không thông tin nào về bạn hay máy Mac được gửi đi. Nguồn cập nhật riêng của ứng dụng có thể chuyển câu hỏi sang địa chỉ khác.
-Owl looks for app updates only when you ask. If you check now, it contacts these servers to ask for the latest version of {c}. Nothing about you or your Mac is sent. An app's own feed may pass the question on to another address. → Owl chỉ tìm bản cập nhật ứng dụng khi bạn yêu cầu. Nếu bạn kiểm tra bây giờ, Owl sẽ liên hệ các máy chủ này để hỏi phiên bản mới nhất của {}. Không thông tin nào về bạn hay máy Mac được gửi đi. Nguồn cập nhật riêng của ứng dụng có thể chuyển câu hỏi sang địa chỉ khác.
-An app's own feed may pass the question on to another address. → Nguồn cập nhật riêng của ứng dụng có thể chuyển câu hỏi sang địa chỉ khác.
 Check Now → Kiểm tra ngay
 Check for app updates → Kiểm tra bản cập nhật ứng dụng
 Asking for the latest versions → Đang hỏi phiên bản mới nhất
@@ -1879,3 +1872,35 @@ Only {s} is left on {}. → Chỉ còn {} trên {}.
 The CPU has been above {s} for a minute. The hottest core is at {s}. → CPU đã nóng trên {} suốt một phút. Nhân nóng nhất {}.
 The CPU has been above {s} for a minute. The hottest core is at {s}. Most used by {}. → CPU đã nóng trên {} suốt một phút. Nhân nóng nhất {}. Dùng nhiều nhất là {}.
 The battery is at {s}. Heat makes it age faster. → Pin đang ở {}. Nóng làm pin nhanh chai.
+Skipped → Đã bỏ qua
+{}, skipped → {}, đã bỏ qua
+Skip → Bỏ qua
+Skip… → Bỏ qua…
+Show Again → Hiện lại
+Never Check This App → Không bao giờ kiểm tra ứng dụng này
+Skip updates of {}? → Bỏ qua cập nhật của {}?
+It stays in this list, where you can choose Show Again. → Ứng dụng vẫn nằm trong danh sách này, bạn có thể chọn Hiện lại bất cứ lúc nào.
+You chose not to check this app → Bạn đã chọn không kiểm tra ứng dụng này
+The apps of macOS are updated together with macOS. → Ứng dụng có sẵn của macOS được cập nhật cùng macOS.
+No server to ask → Không có máy chủ nào để hỏi
+Open App Store → Mở App Store
+Open Website → Mở trang web
+The page did not open → Không mở được trang
+Owl looks for updates of apps only when you ask. Nothing about you or your Mac is sent. If you check now, Owl contacts: → Owl chỉ tìm bản cập nhật khi bạn yêu cầu. Không có thông tin nào về bạn hay máy của bạn được gửi đi. Nếu kiểm tra bây giờ, Owl sẽ liên hệ:
+Sends Homebrew's whole list, which Owl compares on this Mac. It does not learn which apps you have. → Gửi về toàn bộ danh mục Homebrew để Owl so ngay trên máy này. Máy chủ không biết bạn có ứng dụng nào.
+Learns the region of this Mac and that these apps are asked about: {} → Biết khu vực của máy này và biết các ứng dụng sau được hỏi: {}
+Learns that someone asks about: {} → Biết có người hỏi về: {}
+{c} without a source → {} không có nguồn cập nhật
+Installed by hand, compared with Homebrew's list → Cài tay, so với danh mục Homebrew
+Installed by hand, compared with Homebrew cask {} → Cài tay, so với Homebrew cask {}
+It names no source of updates that Owl knows → Ứng dụng không cho biết nguồn cập nhật nào mà Owl đọc được
+TestFlight looks after its apps → TestFlight tự lo cập nhật cho ứng dụng này
+The App Store looks after apps for iPhone and iPad → App Store tự lo cập nhật cho ứng dụng iPhone và iPad
+The App Store of your region does not list it → App Store ở khu vực của bạn không có ứng dụng này
+The App Store does not say which version is for the Mac → App Store không cho biết phiên bản nào dành cho máy Mac
+Homebrew lists several apps that look like it → Homebrew có nhiều ứng dụng trông giống ứng dụng này
+its page on GitHub has no releases → trang GitHub của ứng dụng không có bản phát hành nào
+its page on GitHub names no newest release → trang GitHub của ứng dụng không cho biết bản mới nhất
+the App Store's answer was not understood → không hiểu được câu trả lời của App Store
+{} is open. It looks for updates by itself. → {} đang mở. Ứng dụng sẽ tự tìm bản cập nhật.
+There is no page for this app → Không có trang nào cho ứng dụng này
