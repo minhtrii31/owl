@@ -14,6 +14,8 @@ use crate::safety::{Guard, Scope, is_app, is_apple};
 use crate::sys::{fsevents, proc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -90,9 +92,14 @@ pub fn roots(env: &Env) -> Vec<(PathBuf, u8)> {
 
 /// Everything at trackable depth right now.
 fn present(env: &Env) -> BTreeSet<PathBuf> {
+    present_in(&roots(env))
+}
+
+fn present_in(roots: &[(PathBuf, u8)]) -> BTreeSet<PathBuf> {
     let mut seen = BTreeSet::new();
-    for (base, depth) in roots(env) {
-        for e in fsutil::read_dir(&base).unwrap_or_default() {
+    for (base, depth) in roots {
+        let depth = *depth;
+        for e in fsutil::read_dir(base).unwrap_or_default() {
             let p = base.join(&e.name);
             if depth == 2 && e.kind == Kind::Dir && !is_apple(&e.name.to_string_lossy()) {
                 seen.extend(fsutil::list(&p));
@@ -178,6 +185,20 @@ pub fn finish(env: &Env) -> Result<Diff, String> {
         cancel(env)?;
     }
     Ok(d)
+}
+
+/// Can something at trackable depth in this place have changed when anything in `p` may have?
+fn affects((base, depth): &(PathBuf, u8), p: &Path) -> bool {
+    base.starts_with(p)
+        || (p.strip_prefix(base)).is_ok_and(|r| r.components().count() <= usize::from(*depth))
+}
+
+/// The folders in home where something is tracked, besides the hidden ones.
+fn tracked_in_home() -> HashSet<&'static OsStr> {
+    (HOME.iter().map(|p| p.dir))
+        .chain(["Library", "Applications"])
+        .filter_map(|d| Path::new(d).iter().next())
+        .collect()
 }
 
 fn is_app_folder(env: &Env, p: &Path) -> bool {
@@ -506,6 +527,7 @@ fn proven(env: &Env, e: &Trace, _id: &Identity) -> bool {
 pub struct Follower {
     env: Env,
     roots: Vec<(PathBuf, u8)>,
+    in_home: HashSet<&'static OsStr>,
     state: Mutex<Follow>,
 }
 
@@ -600,6 +622,7 @@ impl Follower {
         Self {
             env: env.clone(),
             roots: roots(env),
+            in_home: tracked_in_home(),
             state: Mutex::new(Follow {
                 known,
                 apps: HashMap::new(),
@@ -635,6 +658,15 @@ impl Follower {
         fsevents::Watcher::new(&dirs, Some(since), 2.0, false, move |ev| self.see(ev))
     }
 
+    /// Projects, documents and the like change a lot, and nothing in them is tracked.
+    pub fn matters(&self, p: &Path) -> bool {
+        let Ok(rel) = p.strip_prefix(&self.env.home) else {
+            return true;
+        };
+        (rel.iter().next())
+            .is_none_or(|n| n.as_bytes().starts_with(b".") || self.in_home.contains(n))
+    }
+
     pub fn see(&self, ev: Vec<fsevents::Event>) {
         let Ok(mut st) = self.state.lock() else {
             return;
@@ -647,17 +679,23 @@ impl Follower {
         let mut new_apps = vec![];
         // What happened, by the new item it happened in.
         let mut news: BTreeMap<PathBuf, Vec<&Path>> = BTreeMap::new();
-        let mut rescan_needed = false;
+        // The places to look at again, because macOS dropped events there.
+        let mut again: BTreeSet<usize> = BTreeSet::new();
         let mut persist_ok = true;
         let prev_event = st.event;
         for e in &ev {
-            if e.flags & fsevents::MUST_SCAN != 0 {
-                rescan_needed = true;
-            }
             st.event = st.event.max(e.id);
+            if !self.matters(&e.path) {
+                continue;
+            }
+            let missed = e.flags & fsevents::MUST_SCAN != 0;
+            if missed {
+                let hit = |i: &usize| affects(&self.roots[*i], &e.path);
+                again.extend((0..self.roots.len()).filter(hit));
+            }
             let moved = e.flags & (fsevents::REMOVED | fsevents::RENAMED) != 0;
             let made = e.flags & (fsevents::CREATED | fsevents::RENAMED) != 0;
-            if !moved && !made && e.flags & fsevents::MODIFIED == 0 {
+            if !moved && !made && !missed && e.flags & fsevents::MODIFIED == 0 {
                 continue;
             }
             if let Some(a) = e.path.ancestors().filter(|a| is_app(a)).last()
@@ -690,10 +728,24 @@ impl Follower {
             }
         }
         let now = fsutil::now();
-        let rescan = rescan_needed.then(|| present(env));
-        if let Some(there) = &rescan {
-            // macOS dropped events. What is on the disk tells what went and what came.
-            let gone: Vec<PathBuf> = st.known.difference(there).cloned().collect();
+        let again: Vec<_> = again.iter().map(|i| self.roots[*i].clone()).collect();
+        let there = present_in(&again);
+        if !again.is_empty() {
+            // What is on the disk tells what went and what came.
+            let mut places: HashMap<&Path, u8> = HashMap::new();
+            for (base, depth) in &again {
+                let d = places.entry(base).or_default();
+                *d = (*d).max(*depth);
+            }
+            let within = |p: &Path| {
+                (1..=2u8)
+                    .zip(p.ancestors().skip(1))
+                    .any(|(n, a)| places.get(a).is_some_and(|d| n <= *d))
+            };
+            let gone: Vec<PathBuf> = (st.known.difference(&there))
+                .filter(|p| within(p))
+                .cloned()
+                .collect();
             for p in gone {
                 st.timed.remove(&p);
                 st.known.remove(&p);

@@ -1382,10 +1382,17 @@ impl Search<'_> {
     /// Evidence that comes as explicit paths: receipts, Homebrew and launchd jobs.
     fn recorded(&self, out: &mut Vec<Item>, unread: &mut Vec<PathBuf>) {
         // Files of a package that also installed an app which stays may be needed by that app.
-        let kept = |r: &str| {
-            receipts::also_installed(self.env, r, self.others)
-                .map(|o| format!("the package {r} also installed {}", o.name))
-        };
+        // Asked once for each package: it may list thousands of files.
+        let kept: std::collections::HashMap<&str, String> = (self.id.receipts.iter())
+            .filter_map(|r| {
+                let o = receipts::also_installed(self.env, r, self.others)?;
+                Some((
+                    r.as_str(),
+                    format!("the package {r} also installed {}", o.name),
+                ))
+            })
+            .collect();
+        let kept = |r: &str| kept.get(r).cloned();
         let (owned, unread_receipts) = receipts::owned(self.env, self.id, self.others);
         unread.extend(unread_receipts);
         for (p, r) in owned {

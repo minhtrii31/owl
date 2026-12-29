@@ -40,6 +40,8 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - Clean finds the caches that newer Chromium browsers and Electron apps call `Cache.noindex` and `Code Cache.noindex`.
 - Clean no longer selects the caches of Poetry and R by itself, because projects run with the packages in them.
 - Select all and `--all` leave backups of an iPhone or iPad. You choose those one by one.
+- Install Trace takes far less of the processor while many files change, such as when a project is built.
+- An app from an installer package with many files shows what belongs to it much sooner.
 
 ## [1.2.0] - 2026-12-28
 

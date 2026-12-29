@@ -1760,6 +1760,88 @@ fn following_does_not_keep_asking_who_writes() {
 }
 
 #[test]
+fn dropped_events_are_made_up_for_only_where_they_were() {
+    use crate::sys::fsevents::{Event, MUST_SCAN};
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let kept = f.h("Library/Preferences/old.plist");
+    trace::start_following(&f.env);
+    let t = trace::Follower::new(&f.env);
+    let missed = |p: &Path| {
+        t.see(vec![Event {
+            path: p.into(),
+            flags: MUST_SCAN,
+            id: 7,
+        }]);
+    };
+    t.see(vec![Event {
+        path: app,
+        flags: crate::sys::fsevents::CREATED,
+        id: 7,
+    }]);
+    let new = f.h("Library/Preferences/quagga.plist");
+    let deep = f.h("Library/Caches/Vendor/part/deep/er/x");
+    let found = |p: &Path| {
+        trace::load(&f.env, "com.acme.Foo").is_some_and(|t| t.entries.iter().any(|e| e.path == p))
+    };
+    // Nothing is tracked in there, or at that depth of another place.
+    f.h("Projects/a/b/c");
+    missed(&f.env.h("Projects/a"));
+    missed(&f.env.h("Projects"));
+    missed(&f.env.h("Library/Logs"));
+    assert!(!found(&new));
+    missed(&f.env.h("Library/Preferences"));
+    assert!(found(&new) && !found(&kept));
+    // Below what is tracked, it still says that the folder around it is there.
+    missed(deep.parent().unwrap());
+    assert!(found(&f.env.h("Library/Caches/Vendor")));
+    // What went in one place is forgotten, and noticed when it comes back.
+    let logs = f.h("Library/Logs/Other/x");
+    let logs = logs.parent().unwrap();
+    missed(&f.env.h("Library/Logs"));
+    fs::remove_dir_all(logs).unwrap();
+    missed(&f.env.home);
+    f.h("Library/Logs/Other/x");
+    missed(&f.env.root);
+    assert!(found(logs));
+    // Also one level deeper, where places are tracked that way.
+    let part = f.env.h("Library/Application Support/Vendor/Part");
+    let next = f.h("Library/Application Support/Vendor/Next/x");
+    let next = next.parent().unwrap();
+    fs::create_dir_all(&part).unwrap();
+    trace::start_following(&f.env);
+    let known = || fs::read_to_string(f.env.data.join("trace/known.json")).unwrap();
+    assert!(known().contains(part.to_str().unwrap()));
+    fs::remove_dir_all(&part).unwrap();
+    let t = trace::Follower::new(&f.env);
+    t.see(vec![Event {
+        path: f.env.home.clone(),
+        flags: MUST_SCAN,
+        id: 7,
+    }]);
+    drop(t);
+    assert!(!known().contains(part.to_str().unwrap()));
+    assert!(known().contains(next.to_str().unwrap()));
+}
+
+#[test]
+fn following_ignores_projects_but_no_tracked_place() {
+    let f = Fx::new();
+    let t = trace::Follower::new(&f.env);
+    for (place, _) in trace::roots(&f.env) {
+        // Of what is directly in home, only hidden items are tracked.
+        let name = if place == f.env.home { ".x" } else { "x" };
+        assert!(t.matters(&place.join(name)), "{place:?}");
+    }
+    for p in ["", ".foo", ".config/foo/x", "Applications/Foo.app"] {
+        assert!(t.matters(&f.env.h(p)), "{p}");
+    }
+    for p in ["Projects/a/b", "Documents/x.txt", "Downloads/Foo.app"] {
+        assert!(!t.matters(&f.env.h(p)), "{p}");
+    }
+}
+
+#[test]
 fn following_sees_which_app_writes() {
     use crate::sys::fsevents::{CREATED, Event, MODIFIED, MUST_SCAN};
     for flags in [CREATED | MODIFIED, MUST_SCAN] {
