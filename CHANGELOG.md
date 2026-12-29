@@ -2,6 +2,15 @@
 
 All notable changes to Owl. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Changed
+- After an uninstall, each thing that is left says in one sentence what to do, with a button that opens Keychain Access, the right page of System Settings or Finder. What no app can check is one line, and no longer counts as something for you to do.
+- For a keychain item that macOS does not let Owl delete, Owl names the entry and the account to look for.
+
+### Fixed
+- Install Trace no longer lists an app after it was moved to the Trash. Undo brings its record back.
+
 ## [1.3.0] - 2026-12-29
 
 ### Added

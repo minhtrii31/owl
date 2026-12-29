@@ -50,6 +50,13 @@ pub struct Row {
     pub path: Option<PathBuf>,
     /// A button in the row shows the path in Finder.
     pub reveal: bool,
+    /// A button in the row that opens the place where the user goes on: its name and address.
+    pub go: Option<(&'static str, &'static str)>,
+    /// All of the text below the title is shown, on as many lines as it takes. Pictures, text and
+    /// buttons of such rows line up.
+    pub wrap: bool,
+    /// What the row says when the pointer rests on it, if that is more than it shows.
+    pub tip: String,
     pub strong: bool,
     /// The title is in Owl's own words, not a name.
     pub words: bool,
@@ -76,12 +83,32 @@ impl Row {
             self.title = tr(&self.title);
         }
         self.sub = tr(&self.sub);
+        self.tip = tr(&self.tip);
         if !self.raw {
             self.cols.iter_mut().for_each(|c| *c = tr(c));
         }
         self.kids = self.kids.into_iter().map(Self::local).collect();
         self
     }
+    /// Is the picture in front as high as two lines?
+    fn big(&self) -> bool {
+        (self.wrap || matches!(self.icon, Icon::File(_) | Icon::Symbol(_))) && !self.sub.is_empty()
+    }
+
+    /// The height in a first column of this width.
+    fn height(&self, width: f64) -> f64 {
+        if self.sub.is_empty() {
+            return 30.0;
+        }
+        if !self.wrap {
+            return 46.0;
+        }
+        // The picture in front, and the place of the button, also where there is none.
+        // An outline also sets its cells in by the room for a triangle.
+        let w = width - 20.0 - 2.0 - 41.0 - 4.0 - GO - 12.0;
+        (wrapped(&self.sub, w.max(80.0)) + 31.0).max(46.0)
+    }
+
     fn matches(&self, q: &str) -> bool {
         self.title.to_lowercase().contains(q)
             || self.sub.to_lowercase().contains(q)
@@ -120,6 +147,18 @@ struct Parts {
     title: Retained<NSTextField>,
     sub: Retained<NSTextField>,
     reveal: Retained<NSButton>,
+    go: Retained<NSButton>,
+    wrap: Flag<bool>,
+}
+
+/// The width of the button that leads on. It is the same in every row, so that they line up.
+const GO: f64 = 64.0;
+
+/// The height of text that wraps within this width.
+fn wrapped(text: &str, width: f64) -> f64 {
+    let l = para("", Style::Small, width);
+    set_name(&l, text);
+    l.intrinsicContentSize().height.ceil()
 }
 
 define_class!(
@@ -160,8 +199,15 @@ define_class!(
                     .setFrame(rect(end, ((b.height - 28.0) / 2.0).floor(), 28.0, 28.0));
                 end -= 8.0;
             }
+            if p.wrap.get() {
+                p.go.setFrame(rect(end - GO, ((b.height - 24.0) / 2.0).floor(), GO, 24.0));
+                end -= GO + 12.0;
+            }
             let w = (end - x).max(10.0);
-            if p.sub.isHidden() {
+            if p.wrap.get() {
+                p.title.setFrame(rect(x, b.height - 6.0 - 17.0, w, 17.0));
+                p.sub.setFrame(rect(x, 6.0, w, (b.height - 31.0).max(15.0)));
+            } else if p.sub.isHidden() {
                 p.title.setFrame(rect(x, (b.height - 17.0) / 2.0, w, 17.0));
             } else {
                 p.title.setFrame(rect(x, b.height / 2.0, w, 17.0));
@@ -185,11 +231,20 @@ impl TitleCell {
             title: label("", Style::Body),
             sub: label("", Style::Small),
             reveal: icon_button("folder", "Show in Finder", || {}),
+            go: button("", || {}),
+            wrap: Flag::new(false),
         };
         p.check.setAllowsMixedState(true);
         p.title
             .setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
-        for v in [&**p.check as &NSView, &p.image, &p.title, &p.sub, &p.reveal] {
+        for v in [
+            &**p.check as &NSView,
+            &p.image,
+            &p.title,
+            &p.sub,
+            &p.reveal,
+            &p.go,
+        ] {
             t.addSubview(v);
         }
         // SAFETY: outlets of the cell; the views are its subviews.
@@ -213,10 +268,32 @@ impl TitleCell {
         let Some(p) = self.ivars().get() else { return };
         p.check.setHidden(r.check.is_none());
         let place = r.path.clone().filter(|_| r.reveal);
-        p.reveal.setHidden(place.is_none());
-        if let Some(f) = place {
+        p.reveal.setHidden(place.is_none() || r.wrap);
+        if let Some(f) = place.clone() {
             on(&p.reveal, move || reveal(&f));
         }
+        let lead = |title: &str, name: &str| {
+            retitle(&p.go, title);
+            hint(&p.go, name);
+            p.go.setAccessibilityLabel(Some(&ns(&format!("{}, {}", tr(name), r.title))));
+            p.go.setAccessibilityIdentifier(Some(&ns(name)));
+        };
+        p.go.setHidden(r.go.is_none() && !(r.wrap && place.is_some()));
+        if let Some((name, url)) = r.go {
+            lead("Open", name);
+            on(&p.go, move || open_url(url));
+        } else if let Some(f) = place.clone().filter(|_| r.wrap) {
+            lead("Show", "Show in Finder");
+            on(&p.go, move || reveal(&f));
+        }
+        p.wrap.set(r.wrap && !r.sub.is_empty());
+        p.sub
+            .setMaximumNumberOfLines(if p.wrap.get() { 0 } else { 1 });
+        p.sub.setLineBreakMode(if p.wrap.get() {
+            NSLineBreakMode::ByWordWrapping
+        } else {
+            NSLineBreakMode::ByTruncatingTail
+        });
         if let Some(c) = r.check {
             p.check.setAllowsMixedState(c == Check::Mixed);
             p.check.setState(match c {
@@ -233,12 +310,17 @@ impl TitleCell {
                 symbol_sized(s, if r.sub.is_empty() { 15.0 } else { 20.0 }),
                 Some(NSColor::controlAccentColor()),
             ),
-            Icon::Plain(s) => (symbol_sized(s, 14.0), Some(NSColor::secondaryLabelColor())),
-            Icon::Warn(s) => (symbol_sized(s, 14.0), Some(NSColor::systemOrangeColor())),
+            Icon::Plain(s) => (
+                symbol_sized(s, if r.big() { 20.0 } else { 14.0 }),
+                Some(NSColor::secondaryLabelColor()),
+            ),
+            Icon::Warn(s) => (
+                symbol_sized(s, if r.big() { 20.0 } else { 14.0 }),
+                Some(NSColor::systemOrangeColor()),
+            ),
             Icon::File(f) => (Some(file_icon(f, 32.0)), None),
         };
-        p.big
-            .set(matches!(r.icon, Icon::File(_) | Icon::Symbol(_)) && !r.sub.is_empty());
+        p.big.set(r.big());
         p.image.setHidden(img.is_none());
         p.image.setImage(img.as_deref());
         *p.tint.borrow_mut() = tint;
@@ -256,7 +338,9 @@ impl TitleCell {
         }));
         p.sub.setHidden(r.sub.is_empty());
         set_name(&p.sub, &r.sub);
-        let tip = if r.sub.is_empty() {
+        let tip = if !r.tip.is_empty() {
+            format!("{}\n{}", r.title, r.tip)
+        } else if r.sub.is_empty() {
             r.title.clone()
         } else {
             format!("{}\n{}", r.title, r.sub)
@@ -300,6 +384,8 @@ pub struct State {
     quiet: Flag<bool>,
     sidebar: Flag<bool>,
     sort: Flag<Option<(usize, bool)>>,
+    /// The width the rows were last measured for.
+    wide: Flag<f64>,
     events: Events,
     view: OnceCell<objc2::rc::Weak<Outline>>,
 }
@@ -367,15 +453,10 @@ define_class!(
         }
 
         #[unsafe(method(outlineView:heightOfRowByItem:))]
-        fn tall(&self, _v: &NSOutlineView, item: &AnyObject) -> f64 {
-            if item
-                .downcast_ref::<Item>()
-                .is_some_and(|i| !i.ivars().row.borrow().sub.is_empty())
-            {
-                46.0
-            } else {
-                30.0
-            }
+        fn tall(&self, v: &NSOutlineView, item: &AnyObject) -> f64 {
+            let width = v.tableColumns().firstObject().map_or(360.0, |c| c.width());
+            item.downcast_ref::<Item>()
+                .map_or(30.0, |i| i.ivars().row.borrow().height(width))
         }
 
         #[unsafe(method(outlineView:isGroupItem:))]
@@ -711,6 +792,11 @@ define_class!(
                 if clip > 0.0 && (w - c.width()).abs() > 0.5 {
                     c.setWidth(w);
                 }
+                if let Some(s) = self.ivars().get()
+                    && s.ivars().wide.replace(c.width()) != c.width()
+                {
+                    s.wrap_again(self);
+                }
             }
             // SAFETY: calling the overridden method.
             unsafe { msg_send![super(self), layout] }
@@ -764,6 +850,19 @@ define_class!(
 );
 
 impl Source {
+    /// Text that wraps needs another height in another width.
+    fn wrap_again(&self, v: &Outline) {
+        let rows = NSMutableIndexSet::new();
+        for n in 0..v.numberOfRows() as usize {
+            if self.at(n).is_some_and(|i| i.ivars().row.borrow().wrap) {
+                rows.addIndex(n);
+            }
+        }
+        if rows.count() > 0 {
+            v.noteHeightOfRowsWithIndexesChanged(&rows);
+        }
+    }
+
     fn open(&self) {
         let f = self.ivars().events.open.borrow().clone();
         if let (Some(f), Some(r)) = (f, self.rows().into_iter().next()) {
@@ -912,6 +1011,14 @@ impl List {
 
     pub fn shown(&self) -> usize {
         self.view.numberOfRows() as usize
+    }
+
+    /// How high all rows are together in a list of this width.
+    pub fn height(&self, width: f64) -> f64 {
+        let s = self.src.ivars();
+        // What the inset style takes on both sides, and the gap between rows.
+        let one = |i: &Retained<Item>| i.ivars().row.borrow().height(width - 32.0) + 2.0;
+        s.top.borrow().iter().map(one).sum()
     }
 
     pub fn select(&self, key: &str) -> bool {

@@ -208,6 +208,8 @@ pub fn delete(k: &KeyItem) -> Result<(), String> {
     };
     match st {
         0 | -25300 => Ok(()),
+        // errSecNoAccessForItem and errSecInvalidOwnerEdit
+        -25243 | -25244 => Err("macOS lets only you or the app that made it delete it".into()),
         s => Err(format!("the keychain refused ({s})")),
     }
 }

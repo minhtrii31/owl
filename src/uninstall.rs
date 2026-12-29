@@ -303,6 +303,40 @@ pub struct Left {
 }
 
 impl Left {
+    /// The place where the user can do what `action` says: a symbol, what a button calls it, and
+    /// its address.
+    pub fn place(&self) -> Option<(&'static str, &'static str, &'static str)> {
+        [
+            (
+                "Keychain Access",
+                "key.fill",
+                "Open Keychain Access",
+                "file:///System/Library/CoreServices/Applications/Keychain%20Access.app",
+            ),
+            (
+                "System Settings > Notifications",
+                "bell.badge.fill",
+                "Open Settings",
+                "x-apple.systempreferences:com.apple.Notifications-Settings.extension",
+            ),
+            (
+                "Login Items & Extensions",
+                "power",
+                "Open Settings",
+                "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
+            ),
+            (
+                "System Settings > Privacy & Security",
+                "hand.raised.fill",
+                "Open Settings",
+                "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension",
+            ),
+        ]
+        .into_iter()
+        .find(|(words, ..)| self.action.contains(words))
+        .map(|(_, symbol, name, url)| (symbol, name, url))
+    }
+
     /// May the user decide about it, or does something else need it?
     pub fn is_open(&self) -> bool {
         self.path.is_some() && !self.action.starts_with("Leave it")
@@ -1015,11 +1049,19 @@ pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Out
             (format!("Uninstall {name}"), "uninstall")
         };
         let paths: Vec<PathBuf> = items.iter().map(|i| i.path.clone()).collect();
+        let mut about = serde_json::to_value(&p.identity).ok();
+        if !p.reset
+            && mode == Mode::Recoverable
+            && let Some(about) = about.as_mut().and_then(|v| v.as_object_mut())
+            && let Some(t) = crate::trace::saved(env, &p.identity.app.id)
+        {
+            about.insert("trace".into(), t);
+        }
         let work = Work {
             title,
             kind,
             mode,
-            app: serde_json::to_value(&p.identity).ok(),
+            app: about,
             items,
             extra,
             lead,
@@ -1049,19 +1091,12 @@ pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Out
     regs::forget_emptied(env, &gone);
     out.report.failed.extend(paused.resume(env));
     // Only now, when no app that leaves can count as one that still needs something.
-    check_residue(env, plans, &changed, mode, &mut out, ctl);
+    check_residue(env, plans, &changed, &mut out, ctl);
     out
 }
 
 /// Searches once more for what is left of each app, and says every place only once.
-fn check_residue(
-    env: &Env,
-    plans: &[Plan],
-    changed: &[&Plan],
-    mode: Mode,
-    out: &mut Outcome,
-    ctl: &Ctl,
-) {
+fn check_residue(env: &Env, plans: &[Plan], changed: &[&Plan], out: &mut Outcome, ctl: &Ctl) {
     let reviewed: Vec<&Plan> = plans.iter().collect();
     for p in changed {
         let app = &p.identity.app;
@@ -1079,9 +1114,15 @@ fn check_residue(
         left.left.retain(|l| !said(l));
         left.elsewhere += all - left.left.len();
         out.residue.push((app.name.clone(), left));
-        if mode == Mode::Erase
-            && !p.reset
+        // The history keeps the record for an undo. Another copy of the app still needs it.
+        let copy = || {
+            identity::others(env, std::slice::from_ref(&app.path))
+                .iter()
+                .any(|o| o.id.eq_ignore_ascii_case(&app.id))
+        };
+        if !p.reset
             && !fsutil::exists(&app.path)
+            && !copy()
             && let Err(e) = crate::trace::forget(env, &app.id)
         {
             out.report.failed.push(crate::ops::Failure {
@@ -1103,6 +1144,16 @@ fn tidy(env: &Env, guard: &crate::safety::Guard, gone: &[PathBuf], others: &[Oth
         let _ = std::fs::remove_file(p.join(".DS_Store"));
         let _ = std::fs::remove_dir(&p);
     }
+}
+
+/// How to find and delete a keychain item by hand.
+fn in_keychain(service: &str, account: &str) -> String {
+    let with = if account.is_empty() {
+        String::new()
+    } else {
+        format!(" with the account \"{account}\"")
+    };
+    format!("In Keychain Access, search for \"{service}\" and delete the item{with}")
 }
 
 const LATE: &str = "It came after the scan";
@@ -1355,9 +1406,18 @@ pub fn verify(env: &Env, p: &Plan, all: &[&Plan], rep: &Report) -> Residue {
                     None => "macOS still lists it".into(),
                 };
                 // The app is gone, so nothing can be chosen in Owl any more.
-                let action = match g.step {
-                    Step::Keychain { .. } => {
-                        "Delete it in Keychain Access if you no longer need it"
+                let by_hand;
+                let action = match &g.step {
+                    Step::Keychain {
+                        service, account, ..
+                    } => {
+                        let how = in_keychain(service, account);
+                        by_hand = if g.selected {
+                            how
+                        } else {
+                            format!("If you no longer need it: {how}")
+                        };
+                        &by_hand
                     }
                     _ if g.selected => "Scan again after the next login",
                     Step::Lines { .. } => EDIT_LINES,
@@ -1479,7 +1539,7 @@ pub fn verify(env: &Env, p: &Plan, all: &[&Plan], rep: &Report) -> Residue {
         let (why, action) = if is_root {
             (
                 "Only the root account can read this folder",
-                "Full Disk Access does not help here; check as administrator if needed",
+                "There is nothing for you to do. Only software that ran as root could have left something there",
             )
         } else {
             (
@@ -1582,6 +1642,36 @@ fn privacy_unseen(fda: bool, reset: bool) -> Left {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_the_user_does_by_hand_has_a_button_to_the_right_place() {
+        let button = |action: String| {
+            let l = Left {
+                action,
+                ..Default::default()
+            };
+            l.place().map(|(.., url)| url)
+        };
+        let item = in_keychain("orbit", "orbit-user");
+        assert!(item.contains("\"orbit\"") && item.contains("\"orbit-user\""));
+        assert!(!in_keychain("orbit", "").contains("account"));
+        for (action, end) in [
+            (item, "Keychain%20Access.app"),
+            (
+                regs::NOTIFICATIONS.into(),
+                "Notifications-Settings.extension",
+            ),
+            (regs::LOGIN_ITEMS.into(), "LoginItems-Settings.extension"),
+            (
+                privacy_unseen(true, true).action,
+                "PrivacySecurity.extension",
+            ),
+            (advice("Full Disk Access"), "PrivacySecurity.extension"),
+        ] {
+            assert!(button(action).is_some_and(|url| url.ends_with(end)));
+        }
+        assert_eq!(button("Delete it in Finder".into()), None);
+    }
 
     #[test]
     fn unseen_privacy_permissions_count_unless_they_were_reset() {

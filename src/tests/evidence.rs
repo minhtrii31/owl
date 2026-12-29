@@ -754,6 +754,56 @@ fn a_sure_part_of_a_shared_hidden_folder_goes_and_the_rest_stays() {
 }
 
 #[test]
+fn the_record_of_a_removed_app_goes_and_an_undo_brings_it_back() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let odd = f.h(".odd/x").parent().unwrap().to_path_buf();
+    let seen = [(odd.as_path(), trace::How::Observed)];
+    record(&f, app.clone(), 7, &seen);
+    let run = || {
+        let mut p = plan(&f, &app);
+        p.items.iter_mut().for_each(|i| i.selected = true);
+        uninstall::run(&f.env, &[p], Mode::Recoverable, false, &ctl())
+    };
+
+    let o = run();
+    assert!(o.report.failed.is_empty(), "{:?}", o.report.failed);
+    assert!(!app.exists() && !odd.exists());
+    assert!(trace::all(&f.env).is_empty());
+
+    let u = crate::ops::undo(&f.env, o.report.ids[0], &ctl());
+    assert!(u.failed.is_empty(), "{:?}", u.failed);
+    let t = trace::load(&f.env, "com.acme.Foo").expect("the record is back");
+    assert_eq!((t.started, t.entries.len()), (7, 1));
+    assert!(find_item(&plan(&f, &app), &odd).is_some());
+
+    // A second copy of the app still needs it.
+    let copy = f.env.h("Applications/Foo.app");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    assert!(
+        std::process::Command::new("/bin/cp")
+            .args(["-R".as_ref(), app.as_os_str(), copy.as_os_str()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    run();
+    assert!(!app.exists() && copy.exists());
+    assert!(trace::load(&f.env, "com.acme.Foo").is_some());
+}
+
+#[test]
+fn a_reset_keeps_the_record_of_the_app() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let odd = f.h(".odd/x").parent().unwrap().to_path_buf();
+    record(&f, app.clone(), 7, &[(&odd, trace::How::Observed)]);
+    let p = uninstall::plan_reset(&f.env, &app, &ctl()).unwrap();
+    uninstall::run(&f.env, &[p], Mode::Recoverable, false, &ctl());
+    assert!(trace::load(&f.env, "com.acme.Foo").is_some());
+}
+
+#[test]
 fn a_hidden_folder_emptied_piece_by_piece_goes_too() {
     let f = Fx::new();
     let part = f.h(".suite/foo/state.db").parent().unwrap().to_path_buf();

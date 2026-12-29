@@ -355,6 +355,20 @@ pub fn forget(env: &Env, id: &str) -> Result<(), String> {
     }
 }
 
+/// The record in the form the history of an uninstall keeps, for an undo.
+pub fn saved(env: &Env, id: &str) -> Option<serde_json::Value> {
+    serde_json::to_value(load(env, id)?).ok()
+}
+
+/// Brings back a record from the history, if its app is there again.
+pub fn put_back(env: &Env, saved: &serde_json::Value) -> Result<(), String> {
+    let t: AppTrace = serde_json::from_value(saved.clone()).map_err(|e| e.to_string())?;
+    if fsutil::exists(&t.app) {
+        merge(env, &t)?;
+    }
+    Ok(())
+}
+
 fn merge(env: &Env, t: &AppTrace) -> Result<(), String> {
     let old = load(env, &t.id);
     let mut changed = old.as_ref().is_none_or(|o| o.app != t.app);

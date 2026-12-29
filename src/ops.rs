@@ -1031,6 +1031,14 @@ pub fn undo(env: &Env, id: u64, ctl: &Ctl) -> Report {
             }
         }
     }
+    if let Some(t) = op.head.app.as_ref().and_then(|v| v.get("trace"))
+        && let Err(why) = crate::trace::put_back(env, t)
+    {
+        rep.failed.push(Failure {
+            what: "Install Trace".into(),
+            why,
+        });
+    }
     rep.cancelled = ctl.stopped();
     rep.notes = notes;
     rep

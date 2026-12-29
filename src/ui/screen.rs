@@ -194,6 +194,7 @@ impl Screen {
             col.setCustomSpacing_afterView(gap, &all.objectAtIndex(all.count() - 1));
         };
         if let Some(l) = &n.list {
+            let wide = (self.body.bounds().size.width - 48.0).clamp(240.0, 620.0);
             after(16.0);
             col.addArrangedSubview(&l.scroll);
             // Keeps the list, and with it the source of its rows, alive.
@@ -207,9 +208,7 @@ impl Screen {
                     .constraintLessThanOrEqualToConstant(620.0),
                 l.scroll
                     .heightAnchor()
-                    .constraintEqualToConstant(
-                        ((l.shown() as f64) * 48.0 + 12.0).clamp(60.0, 300.0),
-                    )
+                    .constraintEqualToConstant((l.height(wide) + 12.0).clamp(60.0, 380.0))
                     .with(750.0),
             ]);
         }

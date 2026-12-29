@@ -862,11 +862,18 @@ impl Pane {
         let title = o
             .residue
             .iter()
-            .map(|(n, r)| tr(&r.verdict(n)))
+            .map(|(n, r)| {
+                let mut r = r.clone();
+                if !r.left.is_empty() {
+                    // The list says it. Nobody can do anything about it.
+                    r.unchecked.retain(|l| !l.root_only);
+                }
+                tr(&r.verdict(n))
+            })
             .collect::<Vec<_>>()
             .join(" ");
-        let text = format!(
-            "{} {}, {}. Owl searched again from scratch to check.",
+        let mut text = vec![format!(
+            "{} {}, {}.",
             if mode == Mode::Erase {
                 "Erased"
             } else {
@@ -874,33 +881,58 @@ impl Pane {
             },
             fsutil::count(r.done, "item"),
             human(r.bytes)
-        );
-        let open = |l: &Left| l.is_open();
-        let text = with_advice(
-            &text,
-            o.residue.iter().any(|(_, r)| r.left.iter().any(open)),
-        );
-        let mut rows = Vec::new();
+        )];
+        if gone {
+            text.push("Owl searched again from scratch to check.".into());
+        }
+        let left = || o.residue.iter().flat_map(|(_, r)| &r.left);
+        if left().any(|l| l.place().is_some()) {
+            text.push("The buttons take you to where you can finish the rest.".into());
+        }
+        if left().any(Left::is_open) {
+            text.push("Delete a file only when you are sure you no longer need it.".into());
+        }
+        let text = text.iter().map(|t| tr(t)).collect::<Vec<_>>().join(" ");
+        let many = o.residue.len() > 1;
+        let (mut rows, mut closed) = (Vec::new(), Vec::<Row>::new());
         for (n, (app, r)) in o.residue.iter().enumerate() {
-            let mut add = |k: &str, sym: &str, l: &[Left]| {
-                rows.extend(l.iter().enumerate().map(|(x, l)| Row {
-                    sub: two(l.why.trim_end_matches('.'), &l.action),
-                    words: o.residue.len() == 1,
-                    icon: Icon::Warn(sym.into()),
-                    path: l.path.clone(),
-                    reveal: l.is_open(),
-                    ..Row::new(
-                        format!("{n}/{k}{x}"),
-                        if o.residue.len() > 1 {
-                            format!("{app}: {}", tr(&l.what))
-                        } else {
-                            l.what.clone()
-                        },
-                    )
-                }));
-            };
-            add("l", "exclamationmark.triangle", &r.left);
-            add("u", "eye.slash", &r.unchecked);
+            for (x, l) in r.left.iter().chain(&r.unchecked).enumerate() {
+                let name = if many {
+                    format!("{app}: {}", tr(&l.what))
+                } else {
+                    l.what.clone()
+                };
+                let row = left_row(format!("{n}/{x}"), name, l);
+                let to = if l.root_only { &mut closed } else { &mut rows };
+                to.push(Row {
+                    words: !many,
+                    ..row
+                });
+            }
+        }
+        if !closed.is_empty() {
+            let names: Vec<String> = closed.iter().map(|r| tr(&r.title)).collect();
+            let tips: Vec<String> = (closed.iter().zip(&names))
+                .map(|(r, n)| format!("{n}\n{}", r.tip))
+                .collect();
+            rows.push(Row {
+                sub: format!(
+                    "{} {}",
+                    tr("There is nothing for you to do."),
+                    names.join(", ")
+                ),
+                tip: tips.join("\n\n"),
+                wrap: true,
+                icon: Icon::Plain("eye.slash".into()),
+                words: true,
+                ..Row::new(
+                    "closed",
+                    format!(
+                        "{} that no app can check",
+                        fsutil::count(closed.len(), "place")
+                    ),
+                )
+            });
         }
         let list = (!rows.is_empty()).then(|| {
             let l = List::new("What is left", "", &[], true);
@@ -938,20 +970,34 @@ impl Pane {
     }
 }
 
-/// What to do when something is left that only the user can judge.
-fn with_advice(text: &str, open: bool) -> String {
-    let mut t = tr(text);
-    if open {
-        for s in [
-            tr("Owl was not sure about everything, so some of it is still there."),
-            tr(
-                "Look at each one with the folder button, and delete it yourself only when you are sure.",
-            ),
-        ] {
-            t = format!("{t} {s}");
-        }
+/// Something that is left. The row says only what matters for the next step, and the rest when the
+/// pointer is on it.
+fn left_row(key: String, name: String, l: &Left) -> Row {
+    let all = format!("{}.\n{}.", tr(l.why.trim_end_matches('.')), tr(&l.action));
+    let place = l.place();
+    Row {
+        sub: if l.root_only {
+            all.clone()
+        } else if place.is_some() {
+            l.action.clone()
+        } else if l.is_open() {
+            l.why.clone()
+        } else {
+            all.clone()
+        },
+        tip: all,
+        wrap: true,
+        icon: match (&place, &l.path) {
+            _ if l.root_only => Icon::Plain("eye.slash".into()),
+            (Some((symbol, ..)), _) => Icon::Symbol((*symbol).into()),
+            (None, Some(p)) => Icon::File(p.clone()),
+            (None, None) => Icon::Warn("exclamationmark.triangle".into()),
+        },
+        go: place.map(|(_, title, url)| (title, url)),
+        path: l.path.clone(),
+        reveal: l.is_open(),
+        ..Row::new(key, name)
     }
-    t
 }
 
 /// Two sentences in a row, each translated on its own.

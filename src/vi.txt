@@ -95,6 +95,7 @@ Undo → Hoàn tác
 OK → OK
 Later → Để sau
 Open → Mở
+Show → Hiện
 Choose → Chọn
 Add… → Thêm…
 Keep → Giữ lại
@@ -174,8 +175,6 @@ It may be asking you to save something. If you force it to quit, unsaved changes
 {} did not quit → {} chưa thoát
 {} did not quit. It may be asking you to save something → {} chưa thoát. Có thể ứng dụng đang hỏi bạn có muốn lưu không
 Force Quit and Remove → Bắt buộc thoát và xóa
-Removed {c}, {s}. Owl searched again from scratch to check. → Đã xóa {}, {}. Owl đã tìm lại từ đầu để kiểm tra.
-Erased {c}, {s}. Owl searched again from scratch to check. → Đã xóa vĩnh viễn {}, {}. Owl đã tìm lại từ đầu để kiểm tra.
 What is left → Những gì còn lại
 Allow Full Disk Access… → Cấp quyền truy cập ổ đĩa…
 Nothing of {} is left. → {} đã được gỡ sạch.
@@ -221,7 +220,18 @@ Run Maintenance > Rebuild the Launch Services database → Chạy Bảo trì > L
 launchd loaded jobs → Các tác vụ launchd đang nạp
 Check running background items with launchctl list → Xem các mục nền đang chạy bằng launchctl list
 Scan again after the next login → Quét lại sau lần đăng nhập tới
-Delete it in Keychain Access if you no longer need it → Xóa trong Truy cập chuỗi khóa nếu bạn không còn cần
+In Keychain Access, search for "{}" and delete the item → Trong Truy cập chuỗi khóa, tìm "{}" rồi xóa mục đó
+In Keychain Access, search for "{}" and delete the item with the account "{}" → Trong Truy cập chuỗi khóa, tìm "{}" rồi xóa mục có tài khoản "{}"
+If you no longer need it: {t} → Nếu không còn cần: {}
+Removed {c}, {s}. → Đã xóa {}, {}.
+Erased {c}, {s}. → Đã xóa vĩnh viễn {}, {}.
+Owl searched again from scratch to check. → Owl đã tìm lại từ đầu để kiểm tra.
+The buttons take you to where you can finish the rest. → Các nút bên dưới đưa bạn đến đúng chỗ để làm nốt phần còn lại.
+Delete a file only when you are sure you no longer need it. → Chỉ xóa tệp khi bạn chắc chắn không còn cần.
+{c} that no app can check → {} không ứng dụng nào kiểm tra được
+There is nothing for you to do. → Bạn không cần làm gì.
+macOS lets only you or the app that made it delete it → macOS chỉ cho chính bạn hoặc ứng dụng đã tạo ra nó xóa mục này
+Open Keychain Access → Mở Truy cập chuỗi khóa
 Edit the file yourself if the lines are no longer needed → Tự sửa tệp nếu không còn cần các dòng đó
 Remove it in System Settings > Privacy & Security → Xóa trong Cài đặt hệ thống > Quyền riêng tư & Bảo mật
 launchd still has it loaded → launchd vẫn đang nạp mục này
@@ -483,7 +493,7 @@ Notification settings, if it has any → Cài đặt thông báo, nếu có
 macOS lets only you reset them → macOS chỉ cho chính bạn đặt lại
 Best done first, while the app is still in that list → Nên làm trước, khi ứng dụng còn trong danh sách đó
 Owl could not see whether macOS keeps some → Owl không xem được macOS có lưu hay không
-Open System Settings > Notifications, Control-click the app and choose Reset Notifications → Mở Cài đặt hệ thống > Thông báo, giữ Control và bấm vào ứng dụng rồi chọn lệnh đặt lại thông báo
+Open System Settings > Notifications, Control-click the app and choose Reset Notifications → Mở Cài đặt hệ thống > Thông báo, Control-bấm vào ứng dụng rồi chọn đặt lại thông báo
 Configuration profile {} → Hồ sơ cấu hình {}
 macOS asks the user before a profile is removed → macOS luôn hỏi người dùng trước khi xóa hồ sơ
 Open System Settings > General > Device Management and remove it → Mở Cài đặt hệ thống > Cài đặt chung > Quản lý Thiết bị rồi xóa
@@ -1115,8 +1125,6 @@ Open Owl → Mở Owl
 # ---- menus and the app itself
 Quick Look → Xem nhanh
 Show in Finder → Hiển thị trong Finder
-Owl was not sure about everything, so some of it is still there. → Có những thứ Owl không chắc nên vẫn để lại.
-Look at each one with the folder button, and delete it yourself only when you are sure. → Hãy bấm nút thư mục để xem kỹ từng mục, và chỉ tự xóa khi bạn chắc chắn.
 Copy Path → Sao chép đường dẫn
 Always Keep This → Luôn giữ mục này
 The setting was not saved → Chưa lưu được cài đặt
@@ -1327,7 +1335,7 @@ macOS confirmed the reset, but lets no app read the list to check it → macOS �
 System Settings > Privacy & Security shows what is allowed → Xem những gì được phép trong Cài đặt hệ thống > Quyền riêng tư & Bảo mật
 They were not reset, and macOS lets no app read the list → Chưa được đặt lại, và macOS không cho ứng dụng nào đọc danh sách
 Only the root account can read this folder → Chỉ tài khoản root đọc được thư mục này
-Full Disk Access does not help here; check as administrator if needed → Quyền truy cập đầy đủ vào ổ đĩa không giúp được ở đây; nếu cần hãy kiểm tra bằng quyền quản trị
+There is nothing for you to do. Only software that ran as root could have left something there → Bạn không cần làm gì. Chỉ phần mềm từng chạy bằng quyền root mới có thể để lại gì đó ở đây
 @program → chương trình
 @startup item → mục khởi động
 @change → thay đổi

@@ -519,6 +519,10 @@ mod tests {
                     "could not inspect",
                     "you stopped",
                     "Leave it",
+                    "Keychain Access",
+                    "System Settings > Notifications",
+                    "Login Items & Extensions",
+                    "System Settings > Privacy & Security",
                 ]
                 .contains(&l)
         };
