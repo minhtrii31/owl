@@ -42,7 +42,7 @@ pub struct Overview {
 
 impl Overview {
     pub fn new() -> Rc<Self> {
-        let cards: Vec<Card> = cards::ALL.iter().map(|k| Card::new(*k, false)).collect();
+        let cards: Vec<Card> = cards::ALL.iter().map(|k| Card::new(*k)).collect();
         let grid = cards::grid(&cards);
         let scroll = scrolling(&grid);
         let view = NSView::new(mtm());
@@ -59,16 +59,12 @@ impl Page for Overview {
         false
     }
     fn wants(&self) -> u32 {
-        monitor::ALL & !monitor::PROCS
+        self.cards.iter().fold(0, |w, c| w | c.wants())
     }
     fn tick(&self, d: &monitor::Shared) {
-        let mut moved = false;
-        for c in &self.cards {
-            let hide = !c.show(d);
-            moved |= c.view.isHidden() != hide || c.grew();
-            c.view.setHidden(hide);
-        }
-        if moved {
+        // Every card has to take the new reading.
+        let moved = self.cards.iter().filter(|c| c.show(d)).count();
+        if moved > 0 {
             self.grid.setNeedsLayout(true);
         }
     }

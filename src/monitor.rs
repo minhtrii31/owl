@@ -2,23 +2,42 @@
 //! Only what someone is looking at is measured, so an idle Owl costs next to nothing.
 use crate::env::Env;
 use crate::fsutil;
-use crate::sys::{battery, bluetooth, hid, host, iokit, power, proc, smc};
+use crate::sys::{battery, bluetooth, hid, host, iokit, power, proc, smc, usage, usb};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
+
+#[cfg(debug_assertions)]
+mod play;
 
 pub const PROCS: u32 = 1;
 pub const SENSORS: u32 = 2;
 pub const GPU: u32 = 4;
 pub const DISKS: u32 = 8;
-pub const BLUETOOTH: u32 = 16;
+/// What is connected, by cable or by radio.
+pub const DEVICES: u32 = 16;
 pub const BATTERY: u32 = 32;
-pub const ALL: u32 = 63;
+/// Whether each disk says that it is in order.
+pub const SMART: u32 = 64;
+/// Everything about the Mac itself, without its processes.
+pub const MAC: u32 = SENSORS | GPU | DISKS | DEVICES | BATTERY | SMART;
+/// What each app takes of the graphics chip, the network and the battery. Only with `PROCS`.
+pub const APPS_GPU: u32 = 128;
+pub const APPS_NET: u32 = 256;
+pub const APPS_WATTS: u32 = 512;
+/// Only temperatures and total power out of `SENSORS`, which costs less.
+pub const HEAT: u32 = 1024;
 
-#[derive(Clone, Debug, Default, Serialize)]
+/// Read now and then while nobody looks, so that a graph has a past when it is opened.
+pub const PAST: u32 = GPU | BATTERY | HEAT;
+const PAST_EVERY: Duration = Duration::from_secs(20);
+/// A graph goes on over a time without readings that is no longer than this.
+const PAST_GAP: i64 = 50;
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
 pub struct Core {
     pub kind: String,
     pub percent: f64,
@@ -37,6 +56,29 @@ pub struct Net {
     /// Bytes since the Mac started.
     pub received: u64,
     pub sent: u64,
+    /// Bytes since Owl started.
+    pub received_here: u64,
+    pub sent_here: u64,
+}
+
+/// One physical disk, or a disk image.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct Drive {
+    pub id: u64,
+    /// The volumes on it.
+    pub volumes: Vec<PathBuf>,
+    /// Bytes per second.
+    pub read: u64,
+    pub write: u64,
+    /// What the disk says about itself. None: it does not say.
+    pub healthy: Option<bool>,
+}
+
+/// Bytes per second.
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq)]
+pub struct Traffic {
+    pub down: u64,
+    pub up: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -49,6 +91,11 @@ pub struct Proc {
     pub mem: u64,
     /// Bytes per second. Only known for processes of this user.
     pub disk: u64,
+    /// Percent of the graphics chip.
+    pub gpu: f64,
+    pub net: Traffic,
+    /// An estimate: what its processor time took, and its share of what the graphics chip took.
+    pub watts: f64,
     pub uid: u32,
     pub start: u64,
 }
@@ -62,6 +109,9 @@ pub struct Group {
     pub mem: u64,
     /// Bytes per second.
     pub disk: u64,
+    pub gpu: f64,
+    pub net: Traffic,
+    pub watts: f64,
     pub procs: Vec<Proc>,
 }
 
@@ -86,6 +136,8 @@ pub struct Snap {
     pub system_watts: Option<f64>,
     pub battery: Option<battery::Battery>,
     pub bluetooth: Vec<bluetooth::Device>,
+    pub usb: Vec<String>,
+    pub drives: Vec<Drive>,
     pub uptime: u64,
     pub groups: Vec<Group>,
     #[serde(default)]
@@ -96,6 +148,15 @@ pub struct Snap {
     pub fans_ok: bool,
     #[serde(default)]
     pub disk_io_ok: bool,
+    /// What was asked for. A reading that is missing although it was is one this Mac does not have.
+    #[serde(skip)]
+    pub asked: u32,
+    /// The power of the parts of the chip is known from the second reading on.
+    #[serde(skip)]
+    pub watts_soon: bool,
+    /// The connected devices have been read at least once.
+    #[serde(skip)]
+    pub devices_ok: bool,
 }
 
 impl Snap {
@@ -133,8 +194,57 @@ impl Snap {
 struct Seen {
     start: u64,
     cpu_ns: u64,
+    energy_nj: u64,
     disk: u64,
     at: Instant,
+}
+
+/// A reading that takes long. It is made in a thread of its own, so nothing waits for it.
+struct Slow<T> {
+    at: Option<Instant>,
+    last: Option<T>,
+    coming: Option<mpsc::Receiver<T>>,
+}
+
+impl<T> Default for Slow<T> {
+    fn default() -> Self {
+        Self {
+            at: None,
+            last: None,
+            coming: None,
+        }
+    }
+}
+
+impl<T: Clone + Send + 'static> Slow<T> {
+    /// The latest answer, which is asked for again after `secs`. None: there is none yet.
+    fn get(&mut self, secs: u64, wait: bool, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+        if stale(self.at, secs) && self.coming.is_none() {
+            let (tx, rx) = mpsc::channel();
+            let r = std::thread::Builder::new()
+                .name("slow reading".into())
+                .spawn(move || {
+                    let _ = tx.send(objc2::rc::autoreleasepool(|_| f()));
+                });
+            self.at = Some(Instant::now());
+            self.coming = r.is_ok().then_some(rx);
+        }
+        if let Some(rx) = &self.coming {
+            let answer = if wait {
+                rx.recv().ok()
+            } else {
+                match rx.try_recv() {
+                    Err(mpsc::TryRecvError::Empty) => return self.last.clone(),
+                    r => r.ok(),
+                }
+            };
+            self.coming = None;
+            if answer.is_some() {
+                self.last = answer;
+            }
+        }
+        self.last.clone()
+    }
 }
 
 struct Known {
@@ -144,6 +254,8 @@ struct Known {
     app: Option<PathBuf>,
     uid: u32,
 }
+
+type Carried = HashMap<i32, (u64, u64)>;
 
 pub struct Sampler {
     env: Env,
@@ -155,7 +267,19 @@ pub struct Sampler {
     addresses: (Option<Instant>, HashMap<String, String>),
     disk: DiskTracker,
     volumes: (Option<Instant>, Vec<crate::disk::Volume>),
-    bluetooth: (Option<Instant>, Vec<bluetooth::Device>),
+    /// The drives behind the volumes, found again whenever the volumes are.
+    drives: Vec<(u64, Vec<PathBuf>)>,
+    mounts: i32,
+    smart: Slow<HashMap<PathBuf, bool>>,
+    health: Slow<Option<i64>>,
+    devices: Slow<(Vec<bluetooth::Device>, Vec<String>)>,
+    /// Slow readings come when they are ready. Otherwise the first sample already has them.
+    pub patient: bool,
+    /// What each interface had carried when Owl started.
+    net_base: HashMap<String, (u64, u64)>,
+    gpu_time: Option<(Instant, usage::GpuMap)>,
+    /// Bytes received and sent by each process, and when that was.
+    net_apps: Option<(Instant, Carried)>,
     sensors: Option<hid::Sensors>,
     sensors_retry: Option<Instant>,
     gpu_heat: Option<(Instant, f64)>,
@@ -179,14 +303,20 @@ fn stale(t: Option<Instant>, secs: u64) -> bool {
 #[derive(Default)]
 struct DiskTracker {
     prev: HashMap<u64, (u64, u64)>,
+    /// Bytes per second of each drive.
+    each: HashMap<u64, (u64, u64)>,
 }
 
 impl DiskTracker {
     fn update(&mut self, current: Option<HashMap<u64, (u64, u64)>>, dt: f64) -> Option<(u64, u64)> {
         let Some(cur) = current else {
             self.prev.clear();
+            self.each.clear();
             return None;
         };
+        let dt = dt.max(0.05);
+        let rate = |b: u64| (b as f64 / dt) as u64;
+        self.each.clear();
         let (mut r, mut w) = (0u64, 0u64);
         for (id, &(cr, cw)) in &cur {
             if let Some(&(pr, pw)) = self.prev.get(id)
@@ -195,11 +325,11 @@ impl DiskTracker {
             {
                 r += cr - pr;
                 w += cw - pw;
+                self.each.insert(*id, (rate(cr - pr), rate(cw - pw)));
             }
         }
         self.prev = cur;
-        let dt = dt.max(0.05);
-        Some(((r as f64 / dt) as u64, (w as f64 / dt) as u64))
+        Some((rate(r), rate(w)))
     }
 }
 
@@ -224,6 +354,69 @@ fn disk_counters() -> Option<HashMap<u64, (u64, u64)>> {
     (!map.is_empty()).then_some(map)
 }
 
+/// The drives that hold these volumes. A volume that spans two drives belongs to both.
+fn drives_of(volumes: &[crate::disk::Volume]) -> Vec<(u64, Vec<PathBuf>)> {
+    let mut v: Vec<(u64, Vec<PathBuf>)> = Vec::new();
+    for p in volumes.iter().map(|v| &v.path) {
+        let above = fsutil::mounted_from(p)
+            .and_then(|n| iokit::media(&n))
+            .map(|m| m.above("IOBlockStorageDriver"))
+            .unwrap_or_default();
+        for id in above.iter().filter_map(iokit::Service::entry_id) {
+            match v.iter_mut().find(|d| d.0 == id) {
+                Some(d) if d.1.contains(p) => {}
+                Some(d) => d.1.push(p.clone()),
+                None => v.push((id, vec![p.clone()])),
+            }
+        }
+    }
+    v
+}
+
+/// Which volumes are on a disk that says it is in order, or that it is failing.
+fn smart(volumes: Vec<PathBuf>) -> HashMap<PathBuf, bool> {
+    volumes
+        .into_iter()
+        .filter_map(|p| {
+            let o = crate::run::tool(
+                "/usr/sbin/diskutil",
+                &["info", "-plist", &p.to_string_lossy()],
+            );
+            Some((p, smart_answer(&o.out)?))
+        })
+        .collect()
+}
+
+fn smart_answer(plist: &str) -> Option<bool> {
+    let v = plist::Value::from_reader_xml(plist.as_bytes()).ok()?;
+    match v.as_dictionary()?.get("SMARTStatus")?.as_string()? {
+        "Verified" => Some(true),
+        "Failing" => Some(false),
+        _ => None,
+    }
+}
+
+/// Bytes each process has moved over the network: "name.pid,in,out,".
+fn net_of_processes() -> HashMap<i32, (u64, u64)> {
+    let o = crate::run::tool(
+        "/usr/bin/nettop",
+        &["-P", "-x", "-n", "-L", "1", "-J", "bytes_in,bytes_out"],
+    );
+    parse_nettop(&o.out)
+}
+
+fn parse_nettop(text: &str) -> HashMap<i32, (u64, u64)> {
+    text.lines()
+        .filter_map(|l| {
+            // The name may hold commas, so it is read from the end.
+            let mut f = l.trim_end_matches(',').rsplitn(3, ',');
+            let (up, down, who) = (f.next()?, f.next()?, f.next()?);
+            let pid = who.rsplit_once('.')?.1.parse().ok()?;
+            Some((pid, (down.parse().ok()?, up.parse().ok()?)))
+        })
+        .collect()
+}
+
 /// Percent of one core used between two readings of a counter in nanoseconds.
 fn share(before: u64, now: u64, dt: f64) -> f64 {
     now.saturating_sub(before) as f64 / (dt.max(0.05) * 1e7)
@@ -233,20 +426,29 @@ impl Sampler {
     pub fn new(env: &Env) -> Self {
         let mut disk = DiskTracker::default();
         let _ = disk.update(disk_counters(), 1.0);
+        let net: HashMap<String, (u64, u64)> = host::traffic()
+            .into_iter()
+            .map(|t| (t.name, (t.received, t.sent)))
+            .collect();
         Self {
             env: env.clone(),
             last: Instant::now(),
             ticks: host::cpu_ticks(),
             kinds: host::core_kinds(),
-            net: host::traffic()
-                .into_iter()
-                .map(|t| (t.name, (t.received, t.sent)))
-                .collect(),
+            net_base: net.clone(),
+            net,
             labels: HashMap::new(),
             addresses: (None, HashMap::new()),
             disk,
             volumes: (None, vec![]),
-            bluetooth: (None, vec![]),
+            drives: vec![],
+            mounts: 0,
+            smart: Slow::default(),
+            health: Slow::default(),
+            devices: Slow::default(),
+            patient: false,
+            gpu_time: None,
+            net_apps: None,
             sensors: None,
             sensors_retry: None,
             gpu_heat: None,
@@ -275,6 +477,7 @@ impl Sampler {
             uptime: host::uptime(),
             memory_ok: mem.is_some(),
             memory: mem.unwrap_or_default(),
+            asked: want,
             ..Default::default()
         };
 
@@ -343,7 +546,14 @@ impl Sampler {
                         n.name.clone()
                     }
                 });
+                // An adapter that came later, or that began to count anew, starts from nothing.
+                let base = self.net_base.entry(n.name.clone()).or_default();
+                if n.received < base.0 || n.sent < base.1 {
+                    *base = (0, 0);
+                }
                 s.net.push(Net {
+                    received_here: n.received - base.0,
+                    sent_here: n.sent - base.1,
                     name: n.name,
                     label,
                     address,
@@ -372,21 +582,58 @@ impl Sampler {
             }
         }
         if want & DISKS != 0 {
-            if stale(self.volumes.0, 20) {
+            let mounts = fsutil::mounts();
+            if stale(self.volumes.0, 20) || self.mounts != mounts {
+                self.mounts = mounts;
                 self.volumes = (Some(Instant::now()), crate::disk::volumes(&self.env));
+                self.drives = if self.env.live {
+                    drives_of(&self.volumes.1)
+                } else {
+                    vec![]
+                };
             }
             s.volumes.clone_from(&self.volumes.1);
+            let healthy = if want & SMART != 0 && self.env.live {
+                let all = s.volumes.iter().map(|v| v.path.clone()).collect();
+                self.smart.get(600, !self.patient, move || smart(all))
+            } else {
+                self.smart.last.clone()
+            }
+            .unwrap_or_default();
+            s.drives = self
+                .drives
+                .iter()
+                .map(|(id, volumes)| {
+                    let (read, write) = self.disk.each.get(id).copied().unwrap_or_default();
+                    Drive {
+                        id: *id,
+                        healthy: volumes.iter().find_map(|v| healthy.get(v).copied()),
+                        volumes: volumes.clone(),
+                        read,
+                        write,
+                    }
+                })
+                .collect();
         }
         if want & BATTERY != 0 {
-            s.battery = battery::read(want & SENSORS != 0);
-        }
-        if want & BLUETOOTH != 0 {
-            if stale(self.bluetooth.0, 60) {
-                self.bluetooth = (Some(Instant::now()), bluetooth::devices());
+            s.battery = battery::read();
+            if let Some(b) = &mut s.battery {
+                b.health = if want & SENSORS != 0 {
+                    self.health.get(3600, !self.patient, battery::health)
+                } else {
+                    self.health.last
+                }
+                .flatten();
             }
-            s.bluetooth.clone_from(&self.bluetooth.1);
         }
-        if want & SENSORS != 0 {
+        if want & DEVICES != 0 && self.env.live {
+            let d = self
+                .devices
+                .get(60, !self.patient, || (bluetooth::devices(), usb::devices()));
+            s.devices_ok = d.is_some();
+            (s.bluetooth, s.usb) = d.unwrap_or_default();
+        }
+        if want & (SENSORS | HEAT) != 0 {
             if self.sensors.is_none() && stale(self.sensors_retry, 30) {
                 self.sensors = hid::Sensors::open();
                 self.sensors_retry = Some(Instant::now());
@@ -411,28 +658,37 @@ impl Sampler {
             }
             if let Some(c) = &self.smc {
                 s.system_watts = c.system_watts();
-                match c.fans_checked() {
+                let fans = if want & SENSORS != 0 {
+                    c.fans_checked()
+                } else {
+                    Some(vec![])
+                };
+                match fans {
                     Some(fans) => {
-                        s.fans_ok = true;
+                        s.fans_ok = want & SENSORS != 0;
                         s.fans = fans;
                     }
                     None => {
-                        s.fans_ok = false;
                         // Drop SMC connection on read error so a transient failure can reconnect.
                         self.smc = None;
                         self.smc_retry = Some(Instant::now());
                     }
                 }
             }
+        }
+        if want & SENSORS != 0 {
             if self.energy.is_none() && stale(self.energy_retry, 30) {
                 self.energy = power::Energy::open();
                 self.energy_retry = Some(Instant::now());
             }
             s.watts = self.energy.as_mut().and_then(|e| e.read(s.system_watts));
+            s.watts_soon = s.watts.is_none() && self.energy.is_some();
         }
         if want & PROCS != 0 {
-            s.groups = self.processes();
+            s.groups = self.processes(want, s.watts.map_or(0.0, |w| w.gpu));
         } else if !self.known.is_empty() || self.top_stream.is_some() {
+            self.gpu_time = None;
+            self.net_apps = None;
             self.known = HashMap::new();
             self.seen = HashMap::new();
             self.others = (None, HashMap::new());
@@ -444,7 +700,58 @@ impl Sampler {
         s
     }
 
-    fn processes(&mut self) -> Vec<Group> {
+    /// Percent of the graphics chip that each process took since the last call.
+    fn gpu_shares(&mut self) -> HashMap<i32, f64> {
+        let Some(now) = usage::gpu_usage() else {
+            return HashMap::new();
+        };
+        let t = Instant::now();
+        let mut v = HashMap::new();
+        if let Some((t0, old)) = &self.gpu_time {
+            let dt = t.duration_since(*t0).as_secs_f64();
+            for (k, ns) in &now {
+                // One that was not there before has nothing to compare with.
+                if let Some(o) = old.get(k) {
+                    *v.entry(k.0).or_default() += share(*o, *ns, dt).min(100.0);
+                }
+            }
+        }
+        self.gpu_time = Some((t, now));
+        v
+    }
+
+    fn net_rates(&mut self) -> HashMap<i32, Traffic> {
+        let now = net_of_processes();
+        let t = Instant::now();
+        let mut v = HashMap::new();
+        if let Some((t0, old)) = &self.net_apps {
+            let dt = t.duration_since(*t0).as_secs_f64().max(0.05);
+            let rate = |a: u64, b: u64| (b.saturating_sub(a) as f64 / dt) as u64;
+            for (pid, (down, up)) in &now {
+                let o = old.get(pid).copied().unwrap_or((*down, *up));
+                let r = Traffic {
+                    down: rate(o.0, *down),
+                    up: rate(o.1, *up),
+                };
+                v.insert(*pid, r);
+            }
+        }
+        self.net_apps = Some((t, now));
+        v
+    }
+
+    fn processes(&mut self, want: u32, gpu_watts: f64) -> Vec<Group> {
+        let gpu = if want & (APPS_GPU | APPS_WATTS) != 0 {
+            self.gpu_shares()
+        } else {
+            HashMap::new()
+        };
+        let net = if want & APPS_NET != 0 {
+            self.net_rates()
+        } else {
+            HashMap::new()
+        };
+        let gpu_all = gpu.values().sum::<f64>().max(1.0);
         // SAFETY: getuid never fails.
         let me = unsafe { libc::getuid() };
         // Keep one persistent `top` stream only while the process view is open so subsequent
@@ -504,8 +811,11 @@ impl Sampler {
                 }
             };
             let (mut cpu, mut mem, mut disk) = (0.0, 0, 0);
+            let gpu = gpu.get(&pid).copied().unwrap_or_default();
+            let net = net.get(&pid).copied().unwrap_or_default();
+            let mut watts = gpu / gpu_all * gpu_watts;
             if let Some(u) = (known.uid == me && pid != 0)
-                .then(|| proc::usage(pid))
+                .then(|| usage::rusage_v6(pid))
                 .flatten()
             {
                 let now = Instant::now();
@@ -513,14 +823,16 @@ impl Sampler {
                 if let Some(o) = self.seen.get(&pid).filter(|o| o.start == start) {
                     let dt = now.duration_since(o.at).as_secs_f64();
                     cpu = share(o.cpu_ns, u.cpu_ns, dt);
+                    watts += u.energy_nj.saturating_sub(o.energy_nj) as f64 / 1e9 / dt.max(0.05);
                     disk = (io.saturating_sub(o.disk) as f64 / dt.max(0.05)) as u64;
                 }
-                mem = u.mem;
+                mem = u.footprint;
                 self.seen.insert(
                     pid,
                     Seen {
                         start,
                         cpu_ns: u.cpu_ns,
+                        energy_nj: u.energy_nj,
                         disk: io,
                         at: now,
                     },
@@ -561,7 +873,14 @@ impl Sampler {
             g.cpu += cpu;
             g.mem += mem;
             g.disk += disk;
+            g.gpu += gpu;
+            g.net.down += net.down;
+            g.net.up += net.up;
+            g.watts += watts;
             g.procs.push(Proc {
+                gpu,
+                net,
+                watts,
                 pid,
                 name: known.name.clone(),
                 path: known.path.clone(),
@@ -718,12 +1037,14 @@ pub const SERIES: &[&str] = &[
     "power",
     "battery",
     "swap",
+    "heat_gpu",
+    "heat_battery",
 ];
 
 #[derive(Default)]
 pub struct Shared {
     pub now: Snap,
-    pub history: HashMap<&'static str, VecDeque<(i64, f32)>>,
+    pub history: HashMap<std::borrow::Cow<'static, str>, VecDeque<(i64, f32)>>,
     pub serial: u64,
 }
 
@@ -741,18 +1062,43 @@ impl Shared {
             s.system_watts,
             s.battery.as_ref().map(|b| b.percent as f64),
             Some(s.memory.swap_used as f64),
+            s.temperatures.gpu,
+            s.temperatures.battery,
         ];
         for (k, v) in SERIES.iter().zip(values) {
-            let q = self.history.entry(k).or_default();
-            // One NaN marks a time without readings, so graphs do not draw a line across it.
-            let v = v.map_or(f32::NAN, |v| v as f32);
-            if v.is_nan() && q.back().is_none_or(|l| l.1.is_nan()) {
-                continue;
+            self.add((*k).into(), s, v);
+        }
+        for d in &s.drives {
+            self.add(format!("read {}", d.id).into(), s, Some(d.read as f64));
+            self.add(format!("write {}", d.id).into(), s, Some(d.write as f64));
+        }
+        // A disk that is gone leaves nothing behind.
+        self.history
+            .retain(|k, q| !k.contains(' ') || q.back().is_some_and(|l| s.at - l.0 < 600));
+    }
+
+    fn add(&mut self, k: std::borrow::Cow<'static, str>, s: &Snap, v: Option<f64>) {
+        let asked = match &*k {
+            "gpu" => GPU,
+            "temperature" | "power" | "heat_gpu" | "heat_battery" => SENSORS | HEAT,
+            "battery" => BATTERY,
+            _ => u32::MAX,
+        };
+        let q = self.history.entry(k).or_default();
+        // One NaN marks a time without readings, so graphs do not draw a line across it.
+        let v = v.map_or(f32::NAN, |v| v as f32);
+        if v.is_nan() {
+            let Some(last) = q.back().filter(|l| !l.1.is_nan()) else {
+                return;
+            };
+            // Nobody asked, and the next reading of this kind may still come in time.
+            if s.asked & asked == 0 && s.at - last.0 <= PAST_GAP {
+                return;
             }
-            q.push_back((s.at, v));
-            if q.len() > KEEP {
-                q.pop_front();
-            }
+        }
+        q.push_back((s.at, v));
+        if q.len() > KEEP {
+            q.pop_front();
         }
     }
     pub fn series(&self, k: &str) -> Vec<(i64, f32)> {
@@ -766,6 +1112,8 @@ impl Shared {
 pub struct Monitor {
     pub data: Mutex<Shared>,
     want: AtomicU32,
+    /// Asked for now and then only.
+    past: AtomicU32,
     interval_ms: AtomicU32,
     stop: AtomicBool,
     wake: (Mutex<bool>, Condvar),
@@ -776,6 +1124,7 @@ impl Monitor {
         let m = Arc::new(Self {
             data: Mutex::default(),
             want: AtomicU32::new(0),
+            past: AtomicU32::new(0),
             interval_ms: AtomicU32::new(3000),
             stop: AtomicBool::new(false),
             wake: Default::default(),
@@ -785,9 +1134,31 @@ impl Monitor {
             .name("monitor".into())
             .spawn(move || {
                 let mut s = Sampler::new(&env);
+                s.patient = true;
+                let mut past = Instant::now();
                 std::thread::sleep(Duration::from_millis(250));
                 while !me.stop.load(Relaxed) {
-                    let snap = objc2::rc::autoreleasepool(|_| s.sample(me.want.load(Relaxed)));
+                    let mut want = me.want.load(Relaxed);
+                    let more = me.past.load(Relaxed) & !want;
+                    if more != 0 && past.elapsed() >= PAST_EVERY {
+                        past = Instant::now();
+                        want |= more;
+                    }
+                    let snap = objc2::rc::autoreleasepool(|_| s.sample(want));
+                    #[cfg(debug_assertions)]
+                    let snap = match play::which() {
+                        Some(w) => {
+                            if let Ok(mut d) = me.data.lock()
+                                && d.serial == 0
+                            {
+                                for n in (1..100).rev() {
+                                    d.push(&play::snap(&env, &w, snap.at - 3 * n));
+                                }
+                            }
+                            play::snap(&env, &w, snap.at)
+                        }
+                        None => snap,
+                    };
                     if let Ok(mut d) = me.data.lock() {
                         d.push(&snap);
                         d.now = snap.clone();
@@ -810,7 +1181,9 @@ impl Monitor {
     }
 
     /// Sets what to measure and how often. Takes effect at once when something new is wanted.
-    pub fn set(&self, want: u32, interval: Duration) {
+    /// `past` is measured now and then only.
+    pub fn set(&self, want: u32, past: u32, interval: Duration) {
+        self.past.store(past, Relaxed);
         let old = self.want.swap(want, Relaxed);
         let ms = interval.as_millis() as u32;
         let slower = self.interval_ms.swap(ms, Relaxed) > ms;
@@ -1000,9 +1373,10 @@ mod tests {
     fn samples_are_plausible() {
         let mut s = Sampler::new(&Env::real());
         std::thread::sleep(Duration::from_millis(200));
-        s.sample(PROCS | SENSORS | GPU | DISKS | BATTERY);
+        let all = MAC | PROCS | APPS_GPU | APPS_NET | APPS_WATTS;
+        s.sample(all);
         std::thread::sleep(Duration::from_millis(300));
-        let n = s.sample(PROCS | SENSORS | GPU | DISKS | BATTERY);
+        let n = s.sample(all);
         assert!((0.0..=100.0).contains(&n.cpu));
         assert_eq!(
             n.cores.len(),
@@ -1015,6 +1389,9 @@ mod tests {
             n.disk()
                 .is_some_and(|d| d.total > d.free && d.available >= d.free)
         );
+        let start = n.drives.iter().find(|d| d.volumes.contains(&"/".into()));
+        assert!(start.is_some(), "the startup disk is on a drive");
+        assert!(n.groups.iter().all(|g| g.watts.is_finite() && g.gpu >= 0.0));
         assert!(n.groups.iter().any(|g| {
             g.procs
                 .iter()
@@ -1024,7 +1401,7 @@ mod tests {
 
     #[test]
     fn processes_have_their_real_owner() {
-        let g = Sampler::new(&Env::real()).processes();
+        let g = Sampler::new(&Env::real()).processes(PROCS, 0.0);
         let of = |n: &str| {
             g.iter()
                 .flat_map(|g| &g.procs)
@@ -1092,6 +1469,7 @@ mod tests {
         let mut d = Shared::default();
         let snap = |at, gpu| Snap {
             at,
+            asked: GPU,
             gpu,
             ..Default::default()
         };
@@ -1107,6 +1485,80 @@ mod tests {
         let v = d.series("gpu");
         assert_eq!(v.len(), 3);
         assert!(v[0] == (2, 5.0) && v[1].1.is_nan() && v[2] == (5, 7.0));
+    }
+
+    #[test]
+    fn readings_made_now_and_then_make_one_line() {
+        let mut d = Shared::default();
+        let snap = |at, asked, gpu| Snap {
+            at,
+            asked,
+            gpu,
+            ..Default::default()
+        };
+        for (at, asked, g) in [
+            (0, GPU, Some(5.0)),
+            (3, 0, None),
+            (20, GPU, Some(6.0)),
+            (23, 0, None),
+            // Too long without one.
+            (90, 0, None),
+            (93, GPU, Some(7.0)),
+            // Asked, and there was none.
+            (94, GPU, None),
+        ] {
+            d.push(&snap(at, asked, g));
+        }
+        let v: Vec<_> = d
+            .series("gpu")
+            .iter()
+            .map(|p| (p.0, p.1.is_nan()))
+            .collect();
+        assert_eq!(
+            v,
+            [(0, false), (20, false), (90, true), (93, false), (94, true)]
+        );
+    }
+
+    #[test]
+    fn a_disk_that_is_gone_takes_its_history_along() {
+        let mut d = Shared::default();
+        let drive = |at, id: Option<u64>| Snap {
+            at,
+            drives: id
+                .map(|id| Drive {
+                    id,
+                    ..Default::default()
+                })
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        d.push(&drive(0, Some(7)));
+        assert_eq!(d.series("read 7").len(), 1);
+        d.push(&drive(700, None));
+        assert!(!d.history.contains_key("read 7") && d.history.contains_key("cpu"));
+    }
+
+    #[test]
+    fn traffic_of_processes_is_read_by_its_number() {
+        let v = parse_nettop(
+            ",bytes_in,bytes_out,\nmDNSResponder.312,10,20,\nA.b, Inc.77,5,6,\nbad,1,2,\n",
+        );
+        assert_eq!(v, HashMap::from([(312, (10, 20)), (77, (5, 6))]));
+    }
+
+    #[test]
+    fn a_disk_speaks_for_itself_or_not_at_all() {
+        let p = |w: &str| {
+            smart_answer(&format!(
+                r#"<?xml version="1.0"?><plist version="1.0"><dict><key>SMARTStatus</key><string>{w}</string></dict></plist>"#
+            ))
+        };
+        assert_eq!(p("Verified"), Some(true));
+        assert_eq!(p("Failing"), Some(false));
+        assert_eq!(p("Not Supported"), None);
+        assert_eq!(smart_answer(""), None);
     }
 
     #[test]

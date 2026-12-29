@@ -1,38 +1,34 @@
-//! What opens below a menu bar item: first whether the Mac is well, then the figures, then who
-//! uses the most. Everything that can be seen can be clicked for more.
-use super::cards::{Card, Kind};
+//! What opens below a menu bar item: the readings, and below them what is the same everywhere: Keep
+//! Awake, Settings and Quit. Every panel leads to all others.
+use super::arrange::Arrange;
+use super::board::Board;
+use super::cards::{Kind, plate};
 use super::kit::*;
-use super::{app, env, mac};
-use crate::fsutil::{human, human_mem};
+use super::readings;
+use super::{app, env};
+use crate::awake;
 use crate::health::{self, Glance};
 use crate::i18n::tr;
 use crate::monitor::{self, Group, Shared, Snap};
 use crate::settings::MENU_ITEMS;
-use crate::sys::host::{self, Pressure};
+use crate::sys::host;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::path::PathBuf;
 use std::rc::Rc;
 
 const WIDTH: f64 = 340.0;
 const EDGE: f64 = 14.0;
-/// Inside a group, and between groups.
 const GAP: f64 = 8.0;
-const GROUP: f64 = 14.0;
-/// From the edge of a plate to what is on it. Lines without a plate keep it, so all symbols stand
-/// below each other.
-const INSET: f64 = 12.0;
 /// Clear room around the glass for its shadow, which the window would cut off at its edges. Above
 /// it is only the gap to the menu bar, so that nothing lies over the item.
 pub const ROOM: f64 = 32.0;
 pub const ABOVE: f64 = 6.0;
-/// Apps listed. The number stays the same, so nothing moves while it is read.
-const TOP: usize = 3;
+/// At least this much of the readings is always seen, however small the screen.
+const LEAST: f64 = 120.0;
 
 define_class!(
     /// A borderless panel that can still take the keyboard.
@@ -57,6 +53,14 @@ define_class!(
         /// only for people who turned on keyboard navigation in macOS.
         #[unsafe(method(keyDown:))]
         fn typed(&self, e: &NSEvent) {
+            // With Option, the group itself moves instead of the choice.
+            if e.modifierFlags().contains(NSEventModifierFlags::Option)
+                && let Some(t) = self.focus().and_then(|b| b.downcast::<Tap>().ok())
+                && let Some(by) = match e.keyCode() { 125 => Some(1), 126 => Some(-1), _ => None }
+                && t.shift(by)
+            {
+                return;
+            }
             let way = match e.keyCode() {
                 123 => (-1.0, 0.0),
                 124 => (1.0, 0.0),
@@ -155,6 +159,7 @@ impl Pane {
         };
         if let Some(b) = next {
             self.makeFirstResponder(Some(b));
+            b.scrollRectToVisible(b.bounds());
         }
     }
 }
@@ -173,7 +178,7 @@ fn buttons(v: &NSView, out: &mut Vec<Retained<NSButton>>) {
 }
 
 /// Closes the panel, then does what was chosen, as a menu does.
-fn then(f: impl Fn() + 'static) {
+pub fn then(f: impl Fn() + 'static) {
     later(0.0, move || {
         super::menubar::dismiss();
         f();
@@ -194,13 +199,6 @@ fn quit_owl() {
     NSApplication::sharedApplication(mtm()).terminate(None);
 }
 
-/// Shows the details of one reading, or everything again, without leaving the menu bar.
-fn detail(k: Kind) -> impl Fn() + 'static {
-    move || {
-        later(0.0, move || super::menubar::turn(Some(k)));
-    }
-}
-
 fn page(id: &'static str) -> impl Fn() + 'static {
     move || {
         then(move || {
@@ -213,11 +211,17 @@ fn page(id: &'static str) -> impl Fn() + 'static {
 
 // ---- something to click ----
 
+type Move = Rc<dyn Fn(i32)>;
+
 #[derive(Default)]
 pub struct Touch {
     /// Has a background of its own, not only under the pointer.
     plate: Cell<bool>,
     over: Cell<bool>,
+    /// The one of several that is shown now.
+    chosen: Cell<bool>,
+    /// Moves what it stands for up (-1) or down (1).
+    moves: RefCell<Option<Move>>,
 }
 
 define_class!(
@@ -229,11 +233,25 @@ define_class!(
     pub struct Tap;
 
     impl Tap {
+        /// The space bar presses it, as Return does.
+        #[unsafe(method(keyDown:))]
+        fn typed(&self, e: &NSEvent) {
+            if e.keyCode() == 49 && !e.isARepeat() {
+                // SAFETY: no sender is needed.
+                unsafe { self.performClick(None) };
+            } else {
+                // SAFETY: calling the overridden method.
+                unsafe { msg_send![super(self), keyDown: e] }
+            }
+        }
+
         #[unsafe(method(drawRect:))]
         fn draw(&self, _r: NSRect) {
             let s = self.ivars();
             let alpha = if self.isHighlighted() {
                 0.18
+            } else if s.chosen.get() {
+                0.15
             } else if s.over.get() {
                 0.11
             } else if s.plate.get() {
@@ -323,51 +341,24 @@ impl Tap {
         NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(self.bounds(), r, r)
     }
 
-    fn touched(&self) -> bool {
+    pub fn touched(&self) -> bool {
         self.ivars().over.get() || self.isHighlighted()
     }
-}
 
-#[derive(Default)]
-pub struct Level {
-    part: Cell<f64>,
-    warn: Cell<bool>,
-}
-
-define_class!(
-    /// A thin bar: how much of it is taken.
-    #[unsafe(super(NSView))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "OwlMeter"]
-    #[ivars = Level]
-    pub struct Meter;
-
-    impl Meter {
-        #[unsafe(method(drawRect:))]
-        fn draw(&self, _r: NSRect) {
-            let b = self.bounds().size;
-            let bar = |w: f64| {
-                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect(0.0, 0.0, w, b.height), b.height / 2.0, b.height / 2.0).fill();
-            };
-            NSColor::labelColor().colorWithAlphaComponent(0.14).setFill();
-            bar(b.width);
-            if self.ivars().warn.get() {
-                NSColor::systemOrangeColor().setFill();
-            } else {
-                NSColor::controlAccentColor().setFill();
-            }
-            bar((b.width * self.ivars().part.get().clamp(0.0, 1.0)).max(b.height));
-        }
+    pub fn choose(&self, on: bool) {
+        self.ivars().chosen.set(on);
+        self.setAccessibilitySelected(on);
+        self.redraw();
     }
-);
 
-fn meter() -> Retained<Meter> {
-    let t = Meter::alloc(mtm()).set_ivars(Level::default());
-    // SAFETY: plain init of a view.
-    let t: Retained<Meter> =
-        unsafe { msg_send![super(t), initWithFrame: rect(0.0, 0.0, 100.0, 5.0)] };
-    height(&t, 5.0);
-    t
+    pub fn moves(&self, f: impl Fn(i32) + 'static) {
+        *self.ivars().moves.borrow_mut() = Some(Rc::new(f));
+    }
+
+    pub fn shift(&self, by: i32) -> bool {
+        let f = self.ivars().moves.borrow().clone();
+        f.inspect(|f| f(by)).is_some()
+    }
 }
 
 /// Text on glass. Gray is hard to read there, so it is only a little lighter.
@@ -400,150 +391,19 @@ struct Head {
     quitting: Rc<Cell<bool>>,
 }
 
-struct Tile {
-    kind: Kind,
-    tap: Retained<Tap>,
-    icon: Retained<NSImageView>,
-    value: Retained<NSTextField>,
-    text: Retained<NSTextField>,
-    meter: Retained<Meter>,
-}
-
-/// One line that can be clicked: a reading, or an app.
-struct Line {
-    tap: Retained<Tap>,
-    icon: Retained<NSImageView>,
-    name: Retained<NSTextField>,
-    value: Retained<NSTextField>,
-    /// What the icon shows now, so that it is loaded once.
-    shows: RefCell<Option<Option<PathBuf>>>,
-}
-
 pub struct Panel {
     pub win: Retained<Pane>,
-    /// The one reading it is about. None: everything.
+    /// The one reading it is about. None: the whole Mac.
     pub about: Option<Kind>,
     head: Option<Head>,
-    tiles: Vec<Tile>,
-    cards: Vec<Card>,
-    lines: Vec<(Kind, Line)>,
-    top: Vec<(Line, Rc<RefCell<Option<Group>>>)>,
-    by_memory: bool,
-    /// Averages over the last readings: the order must not jump about.
-    calm: RefCell<HashMap<String, f64>>,
-    order: RefCell<Vec<String>>,
-    serial: Cell<u64>,
-}
-
-/// One entry of "Using the most".
-#[derive(Clone, Debug)]
-struct Most {
-    key: String,
-    name: String,
-    icon: Option<PathBuf>,
-    value: f64,
-    group: Option<Group>,
-}
-
-/// Who uses the most. Parts of macOS count as one, or are left out: nobody can do anything about
-/// "WindowServer". CPU is given as a share of the whole Mac, like the figure above it.
-fn most(s: &Snap, by_memory: bool, with_system: bool) -> Vec<Most> {
-    let cores = s.cores.len().max(1) as f64;
-    let value = |g: &Group| {
-        if by_memory {
-            g.mem as f64
-        } else {
-            g.cpu / cores
-        }
-    };
-    let (own, system): (Vec<&Group>, Vec<&Group>) =
-        s.groups.iter().partition(|g| !health::is_system(g));
-    let mut v: Vec<Most> = own
-        .into_iter()
-        .map(|g| Most {
-            key: g
-                .app
-                .as_ref()
-                .map_or_else(|| g.name.clone(), |a| a.display().to_string()),
-            name: g.name.clone(),
-            icon: g.app.clone(),
-            value: value(g),
-            group: Some(g.clone()),
-        })
-        .collect();
-    if with_system && !system.is_empty() {
-        v.push(Most {
-            key: "macOS".into(),
-            name: "macOS".into(),
-            icon: None,
-            value: system.into_iter().map(value).sum(),
-            group: None,
-        });
-    }
-    v
-}
-
-/// A reading in words: the figure, what it means, how full the bar is, and whether to warn.
-fn tile(k: Kind, s: &Snap) -> Option<(String, String, f64, bool)> {
-    Some(match k {
-        Kind::Cpu if s.cpu_ok => (
-            format!("{:.0}%", s.cpu),
-            if s.cpu < 30.0 {
-                "Little to do"
-            } else if s.cpu < 80.0 {
-                "At work"
-            } else {
-                "Very busy"
-            }
-            .into(),
-            s.cpu / 100.0,
-            false,
-        ),
-        Kind::Memory if s.memory_ok => {
-            let m = &s.memory;
-            (
-                format!("{:.0}%", s.mem_percent()),
-                format!("{} of {}", human_mem(m.used), human_mem(m.total)),
-                s.mem_percent() / 100.0,
-                matches!(m.pressure, Pressure::Warning | Pressure::Critical),
-            )
-        }
-        Kind::Disk => {
-            let d = s.disk().filter(|d| d.total > 0)?;
-            (
-                human(d.available),
-                format!("free of {}", human(d.total)),
-                1.0 - d.available.min(d.total) as f64 / d.total as f64,
-                d.available < 10_000_000_000,
-            )
-        }
-        Kind::Battery => {
-            let b = s.battery.as_ref()?;
-            let time = |m: Option<i64>| m.map(|m| monitor::duration(m as u64 * 60));
-            (
-                format!("{}%", b.percent),
-                match (
-                    b.charging,
-                    b.plugged,
-                    time(b.minutes_to_full),
-                    time(b.minutes_left),
-                ) {
-                    (true, _, Some(t), _) => format!("Full in {t}"),
-                    (true, _, None, _) => "Charging".into(),
-                    (_, true, _, _) => "Power adapter".into(),
-                    (_, _, _, Some(t)) => format!("{t} left"),
-                    _ => "On battery".into(),
-                },
-                b.percent as f64 / 100.0,
-                b.percent <= 15 && !b.plugged,
-            )
-        }
-        Kind::Sensors => {
-            let t = s.temperatures.cpu?;
-            (format!("{t:.0} °C"), "Processor".into(), t / 110.0, false)
-        }
-        _ => return None,
-    })
+    board: Rc<Board>,
+    foot: Foot,
+    /// The readings, or the list that puts them in order.
+    card: Retained<super::cards::Plate>,
+    /// Tall enough for the readings, or as tall as the screen allows.
+    tall: Retained<NSLayoutConstraint>,
+    arrange: RefCell<Option<Rc<Arrange>>>,
+    adjust: Retained<NSButton>,
 }
 
 /// The battery as full as it is.
@@ -569,92 +429,12 @@ fn place_for(k: Kind) -> &'static str {
     }
 }
 
-impl Line {
-    fn new(id: &str, symbol: &str, f: impl Fn() + 'static) -> Self {
-        let tap = Tap::new(id, false, f);
-        let icon = glyph(symbol, 13.0);
-        width(&icon, 18.0);
-        let (name, value) = (label("", Style::Body), label("", Style::Body));
-        value.setFont(Some(&digits(12.0)));
-        yields(&name);
-        let sp = spacer();
-        let r = row(&[&icon, &name, &sp, &value], 8.0);
-        fill(&r, &tap, [0.0, INSET, 0.0, INSET]);
-        height(&tap, 28.0);
-        Self {
-            tap,
-            icon,
-            name,
-            value,
-            shows: RefCell::default(),
-        }
-    }
-}
-
-impl Tile {
-    fn new(kind: Kind) -> Self {
-        let tap = Tap::new(&format!("tile {}", kind.title()), true, detail(kind));
-        let icon = glyph(kind.symbol(), 12.0);
-        width(&icon, 18.0);
-        let name = label(
-            if kind == Kind::Disk {
-                "Storage"
-            } else {
-                kind.title()
-            },
-            Style::Small,
-        );
-        faint(&name);
-        let (value, text) = (label("–", Style::Body), label(" ", Style::Small));
-        value.setFont(Some(&display(17.0)));
-        faint(&text);
-        [&value, &text].into_iter().for_each(|l| yields(l));
-        let meter = meter();
-        let sp = spacer();
-        let top = row(&[&icon, &name, &sp], 5.0);
-        let col = column(&[&top, &value, &meter, &text], 5.0);
-        stretch(&meter, &col, 0.0);
-        stretch(&top, &col, 0.0);
-        fill(&col, &tap, [10.0, INSET, 10.0, INSET]);
-        width(&tap, (WIDTH - 2.0 * EDGE - GAP) / 2.0);
-        Self {
-            kind,
-            tap,
-            icon,
-            value,
-            text,
-            meter,
-        }
-    }
-
-    fn show(&self, s: &Snap) {
-        let Some((value, text, part, warn)) = tile(self.kind, s) else {
-            return;
-        };
-        set(&self.value, &value);
-        set(&self.text, &text);
-        self.meter.ivars().part.set(part);
-        self.meter.ivars().warn.set(warn);
-        self.meter.setNeedsDisplay(true);
-        if self.kind == Kind::Battery {
-            self.icon
-                .setImage(symbol_sized(battery_symbol(s), 12.0).as_deref());
-        }
-        self.tap.setAccessibilityLabel(Some(&ns(&format!(
-            "{}, {}, {}",
-            tr(self.kind.title()),
-            tr(&value),
-            tr(&text)
-        ))));
-    }
-}
-
 impl Head {
     fn new() -> (Self, Retained<NSStackView>) {
         let icon = image_view(None);
         width(&icon, 28.0);
         let title = label("Checking…", Style::Head);
-        let text = para(" ", Style::Small, WIDTH - 2.0 * EDGE - 46.0);
+        let text = para(" ", Style::Small, WIDTH - 2.0 * EDGE - 42.0);
         faint(&text);
         let now = Rc::new(RefCell::new(Glance::default()));
         let who: Rc<RefCell<Option<Group>>> = Rc::default();
@@ -754,58 +534,14 @@ impl Head {
     }
 }
 
-/// Everything about Owl itself, in one place that is always there: with its window closed, Owl has
-/// neither menus nor an icon in the Dock.
-fn more(key: &str) -> Retained<NSButton> {
-    let key = key.to_owned();
-    let at: Rc<RefCell<objc2::rc::Weak<NSButton>>> = Rc::default();
-    let a = at.clone();
-    let b = icon_button("ellipsis", "More", move || {
-        let Some(b) = a.borrow().load() else { return };
-        let k = key.clone();
-        let m = menu(&[]);
-        if let Some(r) = super::update::offered() {
-            m.addItem(&menu_item(
-                &format!("Update to Owl {}", r.version),
-                "",
-                || then(super::update::offer_known),
-            ));
-            m.addItem(&separator_item());
-        }
-        for i in [
-            menu_item("Settings…", ",", || then(settings)),
-            menu_item("Hide from Menu Bar…", "", move || {
-                let k = k.clone();
-                then(move || {
-                    if let Some(a) = app() {
-                        a.hide_item(&k);
-                    }
-                });
-            }),
-            separator_item(),
-            menu_item("Quit Owl", "q", || then(quit_owl)),
-        ] {
-            m.addItem(&i);
-        }
-        m.popUpMenuPositioningItem_atLocation_inView(
-            None,
-            NSPoint::new(0.0, b.bounds().size.height + 6.0),
-            Some(&b),
-        );
-    });
-    *at.borrow_mut() = objc2::rc::Weak::from_retained(&b);
-    b
-}
-
-/// What people come to do. They stand in the same two columns as the figures.
+/// What people come to do.
 fn deeds() -> Retained<NSStackView> {
     let one = |id: &'static str, name: &str, sym: &str| {
         let tap = Tap::new(name, true, page(id));
         let (icon, text) = (glyph(sym, 14.0), label(name, Style::Body));
         let r = row(&[&icon, &text], 7.0);
-        tap.addSubview(&r);
         centre(&r, &tap);
-        height(&tap, 40.0);
+        height(&tap, 36.0);
         width(&tap, (WIDTH - 2.0 * EDGE - GAP) / 2.0);
         tap.setAccessibilityLabel(Some(&ns(&tr(name))));
         tap
@@ -817,7 +553,9 @@ fn deeds() -> Retained<NSStackView> {
     row(&[&a, &b], GAP)
 }
 
-fn centre(v: &NSView, on: &NSView) {
+/// Puts `v` in the middle of `on`.
+pub fn centre(v: &NSView, on: &NSView) {
+    on.addSubview(v);
     v.setTranslatesAutoresizingMaskIntoConstraints(false);
     for c in [
         v.centerXAnchor()
@@ -856,13 +594,215 @@ fn window(key: &str) -> Retained<Pane> {
     win
 }
 
+/// Every panel, in the order of their signs at the top.
+const PANELS: &[Option<Kind>] = &[
+    None,
+    Some(Kind::Cpu),
+    Some(Kind::Gpu),
+    Some(Kind::Memory),
+    Some(Kind::Battery),
+    Some(Kind::Network),
+    Some(Kind::Disk),
+    Some(Kind::Sensors),
+];
+
+fn name(k: Option<Kind>) -> &'static str {
+    k.map_or("System", Kind::title)
+}
+
+/// The signs that lead to every other panel.
+fn strip(now: Option<Kind>) -> Retained<NSStackView> {
+    let r = row(&[], 0.0);
+    for k in PANELS {
+        let t = Tap::new(&format!("panel {}", readings::key(*k)), false, {
+            let k = *k;
+            move || {
+                later(0.0, move || super::menubar::turn(k));
+            }
+        });
+        let i = glyph(
+            match k {
+                None => "gauge.with.needle",
+                // A Mac without a battery uses power too.
+                Some(Kind::Battery) => "bolt",
+                Some(k) => k.symbol(),
+            },
+            14.0,
+        );
+        centre(&i, &t);
+        hint(&t, name(*k));
+        t.setAccessibilityLabel(Some(&ns(&tr(name(*k)))));
+        t.choose(*k == now);
+        height(&t, 28.0);
+        r.addArrangedSubview(&t);
+    }
+    r.setDistribution(NSStackViewDistribution::FillEqually);
+    r
+}
+
+// ---- the row of buttons that is always there ----
+
+/// Keep Awake, Settings and Quit, in the same place in every panel.
+struct Foot {
+    view: Retained<NSStackView>,
+    main: Retained<Tap>,
+    icon: Retained<NSImageView>,
+    text: Retained<NSTextField>,
+    note: Retained<NSTextField>,
+}
+
+fn wide_button(id: &str, name: &str, sym: &str, w: f64, f: impl Fn() + 'static) -> Retained<Tap> {
+    let t = Tap::new(id, true, f);
+    let (i, l) = (glyph(sym, 12.0), label(name, Style::Body));
+    let r = row(&[&i, &l], 5.0);
+    centre(&r, &t);
+    height(&t, 32.0);
+    width(&t, w);
+    t.setAccessibilityLabel(Some(&ns(&tr(id))));
+    t
+}
+
+impl Foot {
+    fn new() -> Self {
+        let main = Tap::new("Keep Awake", false, || {
+            later(0.0, || {
+                if let Some(a) = app() {
+                    a.toggle_awake();
+                }
+            });
+        });
+        let (icon, text) = (glyph("eye.slash", 13.0), label("Keep Awake", Style::Body));
+        text.setFont(Some(&digits(13.0)));
+        width(&icon, 18.0);
+        let r = row(&[&icon, &text], 5.0);
+        fill(&r, &main, [0.0, 9.0, 0.0, 2.0]);
+        let at: Rc<RefCell<objc2::rc::Weak<Tap>>> = Rc::default();
+        let a = at.clone();
+        let more = Tap::new("Keep Awake Options", false, move || {
+            let Some(b) = a.borrow().load() else { return };
+            options().popUpMenuPositioningItem_atLocation_inView(
+                None,
+                NSPoint::new(0.0, b.bounds().size.height + 6.0),
+                Some(&b),
+            );
+        });
+        *at.borrow_mut() = objc2::rc::Weak::from_retained(&more);
+        more.setAccessibilityLabel(Some(&ns(&tr("Keep Awake Options"))));
+        hint(&more, "How long, and whether the display stays on");
+        let c = glyph("chevron.down", 9.0);
+        centre(&c, &more);
+        width(&more, 24.0);
+        let both = row(&[&main, &more], 0.0);
+        for t in [&main, &more] {
+            height(t, 32.0);
+        }
+        let back = plate(true);
+        fill(&both, &back, [0.0; 4]);
+        const AWAKE: f64 = 136.0;
+        width(&back, AWAKE);
+        let rest = (WIDTH - 2.0 * EDGE - AWAKE - 2.0 * GAP) / 2.0;
+        let buttons = row(
+            &[
+                &back,
+                &wide_button("Settings", "Settings", "gearshape", rest, || then(settings)),
+                &wide_button("Quit Owl", "Quit", "power", rest, || then(quit_owl)),
+            ],
+            GAP,
+        );
+        let note = para(" ", Style::Small, WIDTH - 2.0 * EDGE - 8.0);
+        faint(&note);
+        note.setHidden(true);
+        Self {
+            view: column(&[&buttons, &note], 6.0),
+            main,
+            icon,
+            text,
+            note,
+        }
+    }
+
+    fn show(&self) {
+        let Some(a) = app() else { return };
+        let until = a.awake.borrow().until();
+        let words = match until {
+            None => "Keep Awake".to_owned(),
+            Some(None) => "Awake".into(),
+            Some(Some(t)) => format!("Awake {}", awake::left(t, crate::fsutil::now())),
+        };
+        set(&self.text, &words);
+        let on = until.is_some();
+        self.icon
+            .setImage(symbol_sized(if on { "eye.fill" } else { "eye.slash" }, 13.0).as_deref());
+        if self.main.ivars().chosen.get() != on {
+            self.main.choose(on);
+        }
+        let state = match until {
+            None => tr("Off"),
+            Some(None) => tr("Until Switched Off"),
+            Some(Some(_)) => tr(&words),
+        };
+        self.main
+            .setAccessibilityLabel(Some(&ns(&format!("{}, {state}", tr("Keep Awake")))));
+        let why = a.awake_note.borrow().clone();
+        self.note.setHidden(why.is_none());
+        if let Some(w) = why {
+            set(&self.note, &w);
+        }
+    }
+}
+
+/// How long, whether the display stays on, and what else is good to know.
+pub fn options() -> Retained<NSMenu> {
+    let m = menu(&[]);
+    let Some(a) = app() else { return m };
+    let s = a.settings.borrow().clone();
+    let check = |i: Retained<NSMenuItem>, on: bool| {
+        i.setState(isize::from(on));
+        m.addItem(&i);
+    };
+    for (min, name) in awake::TIMES {
+        check(
+            menu_item(name, "", move || {
+                if let Some(a) = app() {
+                    a.keep_awake(*min);
+                }
+            }),
+            s.awake_minutes == *min,
+        );
+    }
+    m.addItem(&separator_item());
+    check(
+        menu_item("Keep the Display On Too", "", || {
+            if let Some(a) = app() {
+                a.awake_with_display(!a.settings.borrow().awake_display);
+            }
+        }),
+        s.awake_display,
+    );
+    m.addItem(&separator_item());
+    let others = if env().live { awake::others() } else { vec![] };
+    let mut facts = vec!["Closing the lid still puts the Mac to sleep.".to_owned()];
+    if !others.is_empty() {
+        facts.push(format!("Also kept awake by {}.", others.join(", ")));
+    }
+    for f in facts {
+        let i = NSMenuItem::new(mtm());
+        i.setTitle(&ns(&tr(&f)));
+        i.setEnabled(false);
+        m.addItem(&i);
+    }
+    m
+}
+
+// ---- all of it ----
+
 /// `from`: the open panel that turns to something else and stays where it is.
 pub fn build(key: &str, kind: Option<Kind>, from: Option<&Pane>) -> Panel {
     let col = column(&[], GAP);
     col.setEdgeInsets(NSEdgeInsets {
-        top: EDGE,
+        top: EDGE - 4.0,
         left: EDGE,
-        bottom: EDGE - 2.0,
+        bottom: EDGE,
         right: EDGE,
     });
     width(&col, WIDTH);
@@ -870,108 +810,10 @@ pub fn build(key: &str, kind: Option<Kind>, from: Option<&Pane>) -> Panel {
         col.addArrangedSubview(v);
         stretch(v, &col, EDGE);
     };
-    let (mut head, mut tiles, mut cards, mut lines) = (None, vec![], vec![], vec![]);
-    let by_memory = kind == Some(Kind::Memory);
-    let mut listed = 0;
-    if let Some(k) = kind {
-        let c = Card::new(k, true);
-        if key == "owl" {
-            c.lead(&icon_button("chevron.backward", "Back", || {
-                later(0.0, || super::menubar::turn(None));
-            }));
-        }
-        add(&c.view);
-        cards.push(c);
-        if matches!(k, Kind::Cpu | Kind::Memory) {
-            listed = 5;
-        }
-    } else {
-        let (h, v) = Head::new();
-        add(&v);
-        col.setCustomSpacing_afterView(GROUP, &v);
-        head = Some(h);
-        // A Mac without a battery shows its temperature there.
-        let portable = crate::sys::battery::read(false).is_some();
-        let last = if portable {
-            Kind::Battery
-        } else {
-            Kind::Sensors
-        };
-        tiles = [Kind::Cpu, Kind::Memory, Kind::Disk, last]
-            .into_iter()
-            .map(Tile::new)
-            .collect();
-        for two in tiles.chunks(2) {
-            let r = row(&[&two[0].tap, &two[1].tap], GAP);
-            add(&r);
-        }
-        listed = TOP;
-        add(&deeds());
-        for k in [Kind::Gpu, Kind::Network, Kind::Sensors] {
-            if k != last {
-                let l = Line::new(k.title(), k.symbol(), detail(k));
-                set(&l.name, k.title());
-                set(&l.value, "–");
-                lines.push((k, l));
-            }
-        }
-    }
-    let mut top = vec![];
-    if listed > 0 {
-        let t = label(
-            if by_memory {
-                "Using the most memory"
-            } else {
-                "Using the most CPU"
-            },
-            Style::Small,
-        );
-        faint(&t);
-        let sp = spacer();
-        let r = row(&[&t, &sp], 0.0);
-        r.setEdgeInsets(NSEdgeInsets {
-            top: GROUP - GAP,
-            left: INSET,
-            bottom: 0.0,
-            right: 0.0,
-        });
-        add(&r);
-        col.setCustomSpacing_afterView(4.0, &r);
-        for n in 0..listed {
-            let g: Rc<RefCell<Option<Group>>> = Rc::default();
-            let o = g.clone();
-            let l = Line::new(&format!("app {n}"), "app.dashed", move || {
-                let g = o.borrow().clone();
-                then(move || match (&g, app()) {
-                    (Some(g), _) => mac::show_app_usage(g),
-                    (None, Some(a)) => a.go("processes"),
-                    _ => {}
-                });
-            });
-            add(&l.tap);
-            col.setCustomSpacing_afterView(0.0, &l.tap);
-            top.push((l, g));
-        }
-    }
-    if !lines.is_empty() {
-        let s = line();
-        add(&s);
-        col.setCustomSpacing_afterView(4.0, &s);
-        if let Some((l, _)) = top.last() {
-            col.setCustomSpacing_afterView(4.0, &l.tap);
-        }
-        for (_, l) in &lines {
-            add(&l.tap);
-            col.setCustomSpacing_afterView(0.0, &l.tap);
-        }
-    }
-    if let Some(l) = col.arrangedSubviews().lastObject() {
-        col.setCustomSpacing_afterView(GROUP, &l);
-    }
-    if kind.is_some() {
-        add(&deeds());
-    }
-    let open = button("Open Owl", move || {
+    add(&strip(kind));
+
+    let title = label(name(kind), Style::Title);
+    let open = icon_button("macwindow", "Open Owl", move || {
         then(move || match (kind, app()) {
             // Where the same reading goes on.
             (Some(k), Some(a)) => a.go(place_for(k)),
@@ -981,8 +823,53 @@ pub fn build(key: &str, kind: Option<Kind>, from: Option<&Pane>) -> Panel {
             _ => {}
         });
     });
-    let sp = spacer();
-    add(&row(&[&more(key), &sp, &open], GAP));
+    let adjust = icon_button("slider.horizontal.3", "Choose and Order", || {
+        later(0.0, super::menubar::arrange);
+    });
+    let top = row(&[&title, &spacer()], GAP);
+    if let Some(r) = super::update::offered() {
+        // With its window closed, Owl has no other place to say so.
+        top.addArrangedSubview(&button(&format!("Update to Owl {}", r.version), || {
+            then(super::update::offer_known);
+        }));
+    }
+    top.addArrangedSubview(&open);
+    top.addArrangedSubview(&adjust);
+    add(&top);
+
+    let mut head = None;
+    if kind.is_none() {
+        let (h, v) = Head::new();
+        add(&v);
+        head = Some(h);
+    }
+
+    let board = Board::new(kind, true);
+    if let Some(l) = app().and_then(|a| {
+        let s = a.settings.borrow();
+        s.panels.get(readings::key(kind)).cloned()
+    }) {
+        board.arrange(&l);
+    }
+    let card = plate(true);
+    let scroll = scrolling(&card);
+    scroll.setAutomaticallyAdjustsContentInsets(false);
+    scroll.setAutohidesScrollers(true);
+    scroll.setScrollerStyle(NSScrollerStyle::Overlay);
+    // What scrolls stays inside the round corners.
+    scroll.setWantsLayer(true);
+    if let Some(l) = scroll.layer() {
+        l.setCornerRadius(12.0);
+        l.setMasksToBounds(true);
+    }
+    let tall = scroll.heightAnchor().constraintEqualToConstant(LEAST);
+    tall.setActive(true);
+    add(&scroll);
+    if kind.is_none() {
+        add(&deeds());
+    }
+    let foot = Foot::new();
+    add(&foot.view);
 
     let win = from.map_or_else(|| window(key), retain);
     let glass = NSGlassEffectView::new(mtm());
@@ -994,19 +881,19 @@ pub fn build(key: &str, kind: Option<Kind>, from: Option<&Pane>) -> Panel {
     let all = NSView::new(mtm());
     fill(&glass, &all, [ABOVE, ROOM, ROOM, ROOM]);
     win.setContentView(Some(&all));
-    Panel {
+    let p = Panel {
         win,
         about: kind,
         head,
-        tiles,
-        cards,
-        lines,
-        top,
-        by_memory,
-        calm: RefCell::default(),
-        order: RefCell::default(),
-        serial: Cell::new(u64::MAX),
-    }
+        board,
+        foot,
+        card,
+        tall,
+        arrange: RefCell::default(),
+        adjust,
+    };
+    p.fill_card(&p.board.view);
+    p
 }
 
 impl Panel {
@@ -1014,155 +901,79 @@ impl Panel {
         if let Some(h) = &self.head {
             h.show(d);
         }
-        for t in &self.tiles {
-            t.show(&d.now);
+        if self.arrange.borrow().is_none() {
+            self.board.show(d);
         }
-        for c in &self.cards {
-            c.show(d);
-        }
-        for (k, l) in &self.lines {
-            if let Some((v, _)) = k.facts(&d.now) {
-                set(&l.value, &v);
-            }
-        }
-        if !self.top.is_empty() && self.serial.replace(d.serial) != d.serial {
-            self.rank(&d.now);
+        self.foot.show();
+    }
+
+    pub fn wants(&self) -> u32 {
+        self.board.wants()
+    }
+
+    /// Takes as much room as the readings need and `most` allows. The rest scrolls.
+    pub fn fit(&self, most: f64) {
+        let Some(v) = self.win.contentView() else {
+            return;
+        };
+        v.layoutSubtreeIfNeeded();
+        let needs = self.card.fittingSize().height;
+        let rest = v.fittingSize().height - self.tall.constant();
+        let h = needs.min((most - rest).max(LEAST)).ceil();
+        if (self.tall.constant() - h).abs() > 0.5 {
+            self.tall.setConstant(h);
         }
     }
 
-    fn rank(&self, s: &Snap) {
-        let mut v = most(s, self.by_memory, self.head.is_none());
-        // The first reading has nothing to compare with yet.
-        if v.iter().all(|m| m.value <= 0.0) {
-            let l = &self.top[0].0;
-            set(&l.name, "Measuring…");
-            return;
+    fn fill_card(&self, v: &NSView) {
+        for old in &self.card.subviews() {
+            old.removeFromSuperview();
         }
-        let mut calm = self.calm.borrow_mut();
-        for m in &mut v {
-            m.value = calm.get(&m.key).map_or(m.value, |o| (o + m.value) / 2.0);
+        fill(v, &self.card, [6.0, 4.0, 6.0, 4.0]);
+    }
+
+    /// Turns to the list that puts the groups in order, or back to the readings.
+    pub fn arrange(&self, d: &Shared) {
+        let on = self.arrange.borrow().is_none();
+        if on {
+            let a = Arrange::new(self.about, self.board.clone(), d);
+            self.fill_card(&a.view);
+            *self.arrange.borrow_mut() = Some(a);
+        } else {
+            self.arrange.borrow_mut().take();
+            self.fill_card(&self.board.view);
         }
-        *calm = v.iter().map(|m| (m.key.clone(), m.value)).collect();
-        let mut order = self.order.borrow_mut();
-        // Nothing moves away from under the pointer.
-        let held = self.top.iter().any(|(l, _)| l.tap.touched());
-        if !held || order.is_empty() {
-            v.sort_by(|a, b| b.value.total_cmp(&a.value));
-            *order = v
-                .iter()
-                .take(self.top.len())
-                .map(|m| m.key.clone())
-                .collect();
-        }
-        for (n, (l, g)) in self.top.iter().enumerate() {
-            let m = order.get(n).and_then(|k| v.iter().find(|m| m.key == *k));
-            l.tap.setEnabled(m.is_some());
-            let Some(m) = m else {
-                // It has ended. Its line stays empty until the pointer is elsewhere.
-                set_name(&l.name, " ");
-                set_name(&l.value, " ");
-                l.icon.setImage(None);
-                l.shows.take();
-                g.take();
-                continue;
-            };
-            set_name(&l.name, &m.name);
-            set(
-                &l.value,
-                &if self.by_memory {
-                    human_mem(m.value as u64)
-                } else {
-                    format!("{:.1}%", m.value)
-                },
-            );
-            if l.shows.borrow().as_ref() != Some(&m.icon) {
-                l.icon.setImage(
-                    match &m.icon {
-                        Some(p) => Some(file_icon(p, 18.0)),
-                        None if m.group.is_none() => symbol_sized("desktopcomputer", 13.0),
-                        None => symbol_sized("terminal", 13.0),
-                    }
-                    .as_deref(),
-                );
-                *l.shows.borrow_mut() = Some(m.icon.clone());
-            }
-            g.borrow_mut().clone_from(&m.group);
-        }
+        self.adjust.setImage(
+            symbol(if on {
+                "checkmark"
+            } else {
+                "slider.horizontal.3"
+            })
+            .as_deref(),
+        );
+        let name = if on { "Done" } else { "Choose and Order" };
+        hint(&self.adjust, name);
+        self.adjust.setAccessibilityLabel(Some(&ns(&tr(name))));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::disk::Volume;
     use crate::sys::battery::Battery;
 
-    fn group(name: &str, app: &str, cpu: f64) -> Group {
-        Group {
-            name: name.into(),
-            app: Some(app.into()),
-            cpu,
-            mem: 1 << 30,
-            ..Default::default()
-        }
-    }
-
     #[test]
-    fn shares_add_up_to_the_figure_above() {
-        let s = Snap {
-            cores: vec![monitor::Core::default(); 8],
-            groups: vec![
-                group("Foo", "/Applications/Foo.app", 400.0),
-                group("Finder", "/System/Library/CoreServices/Finder.app", 80.0),
-                group("Dock", "/System/Library/CoreServices/Dock.app", 80.0),
-            ],
-            ..Default::default()
-        };
-        let v: Vec<_> = most(&s, false, true)
-            .into_iter()
-            .map(|m| (m.name, m.value))
-            .collect();
-        assert_eq!(v, [("Foo".into(), 50.0), ("macOS".into(), 20.0)]);
-        assert_eq!(most(&s, false, false).len(), 1, "only what can be quit");
-        assert_eq!(most(&s, true, true)[1].value, (2_u64 << 30) as f64);
-    }
-
-    #[test]
-    fn tiles_say_what_a_figure_means() {
-        let mut s = Snap {
-            cpu: 12.0,
-            cpu_ok: true,
-            memory_ok: true,
-            volumes: vec![Volume {
-                path: "/".into(),
-                total: 500_000_000_000,
-                available: 5_000_000_000,
-                ..Default::default()
-            }],
+    fn the_battery_looks_as_full_as_it_is() {
+        let s = |percent, charging| Snap {
             battery: Some(Battery {
-                percent: 10,
-                minutes_left: Some(65),
+                percent,
+                charging,
                 ..Default::default()
             }),
             ..Default::default()
         };
-        s.memory.pressure = Pressure::Normal;
-        s.memory.total = 16 << 30;
-        // Nearly all in use, and still no trouble.
-        s.memory.used = 15 << 30;
-        let t = |k, s: &Snap| tile(k, s).unwrap();
-        assert_eq!(t(Kind::Cpu, &s).1, "Little to do");
-        assert_eq!(
-            (&*t(Kind::Memory, &s).0, t(Kind::Memory, &s).3),
-            ("94%", false)
-        );
-        assert!(t(Kind::Disk, &s).3);
-        assert_eq!(t(Kind::Battery, &s).1, "1 hour 5 minutes left");
-        assert!(t(Kind::Battery, &s).3);
-        assert_eq!(battery_symbol(&s), "battery.0percent");
-        s.battery.as_mut().unwrap().plugged = true;
-        assert!(!t(Kind::Battery, &s).3, "it is being filled");
-        s.cpu_ok = false;
-        assert!(tile(Kind::Cpu, &s).is_none(), "nothing is made up");
+        assert_eq!(battery_symbol(&s(10, false)), "battery.0percent");
+        assert_eq!(battery_symbol(&s(95, false)), "battery.100percent");
+        assert_eq!(battery_symbol(&s(10, true)), "battery.100percent.bolt");
     }
 }

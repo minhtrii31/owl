@@ -1,5 +1,7 @@
 //! The app. Everything here runs on the main thread; work happens in `kit::spawn`.
 mod apps;
+mod arrange;
+mod board;
 mod cards;
 mod disk;
 #[cfg(debug_assertions)]
@@ -14,6 +16,7 @@ mod menubar;
 mod outline;
 mod panel;
 mod prefs;
+mod readings;
 mod screen;
 mod touchbar;
 mod update;
@@ -21,6 +24,7 @@ mod usage;
 mod welcome;
 mod window;
 
+use crate::awake::{self, Awake, Ended};
 use crate::env::Env;
 use crate::i18n;
 use crate::monitor::{Alerts, Monitor, Shared};
@@ -80,6 +84,9 @@ pub struct App {
     pub settings: RefCell<Settings>,
     pub monitor: Arc<Monitor>,
     alerts: RefCell<Alerts>,
+    pub awake: RefCell<Awake>,
+    /// Why Keep Awake is off, when Owl switched it off or could not switch it on.
+    pub awake_note: RefCell<Option<String>>,
     pub main: RefCell<Option<Rc<window::Main>>>,
     prefs: RefCell<Option<Rc<prefs::Prefs>>>,
     bar: RefCell<menubar::Bar>,
@@ -269,23 +276,147 @@ impl App {
             .and_then(|m| m.page())
             .map_or(0, |p| p.wants());
         let looking = page != 0 || bar.open();
-        let want = page | bar.wants() | self.alerts.borrow().wants(&s);
+        let awake = self.awake.borrow().until().is_some();
+        let mut want = page | bar.wants() | self.alerts.borrow().wants(&s);
+        if awake && s.awake_battery > 0 {
+            want |= crate::monitor::BATTERY;
+        }
         let every = if looking {
             Duration::from_secs(if want & crate::monitor::PROCS != 0 {
                 2
             } else {
                 1
             })
-        } else if bar.is_empty() && !s.alerts.values().any(|a| a.on) {
+        } else if bar.is_empty() && !awake && !s.alerts.values().any(|a| a.on) {
             Duration::from_secs(120)
         } else {
             Duration::from_secs(u64::from(s.background_interval.clamp(2, 60)))
         };
-        self.monitor.set(want, every);
+        // Whoever can open a panel finds its graphs filled.
+        let past = if bar.is_empty() {
+            0
+        } else {
+            crate::monitor::PAST
+        };
+        self.monitor.set(want, past, every);
+    }
+
+    /// Shows the last readings again after something on screen changed, and measures what it needs.
+    pub fn redraw(&self) {
+        if let Ok(d) = self.monitor.data.lock() {
+            self.show_readings(&d);
+        }
+        self.retune();
+    }
+
+    fn show_readings(&self, d: &Shared) {
+        if let Some(p) = self
+            .main
+            .borrow()
+            .as_ref()
+            .filter(|m| m.visible())
+            .and_then(|m| m.page())
+        {
+            p.tick(d);
+        }
+        self.bar.borrow().tick(d);
+    }
+
+    // ---- keep awake ----
+
+    /// One press: on for as long as the last time, or off.
+    pub fn toggle_awake(&self) {
+        if self.awake.borrow().until().is_some() {
+            self.awake.borrow_mut().stop();
+            self.awake_note.take();
+            self.redraw();
+        } else {
+            let minutes = self.settings.borrow().awake_minutes;
+            self.keep_awake(minutes);
+        }
+    }
+
+    /// Keeps the Mac awake for so many minutes. 0: until it is switched off.
+    pub fn keep_awake(&self, minutes: u32) {
+        let now = crate::fsutil::now();
+        self.hold_awake((minutes > 0).then(|| now + i64::from(minutes) * 60));
+        if self.awake.borrow().until().is_some()
+            && self.env.borrow().live
+            && self.settings.borrow().awake_battery > 0
+            && crate::sys::battery::read().is_some()
+        {
+            // Only a low battery ends it early, and then the user should learn of it.
+            crate::sys::notify::request(|_| {});
+        }
+        if self.settings.borrow().awake_minutes != minutes {
+            self.change(|s| s.awake_minutes = minutes);
+        }
+        self.redraw();
+    }
+
+    /// Whether the display stays on too. Counts at once.
+    pub fn awake_with_display(&self, on: bool) {
+        self.change(|s| s.awake_display = on);
+        let until = self.awake.borrow().until();
+        if let Some(until) = until {
+            self.hold_awake(until);
+        }
+        self.redraw();
+    }
+
+    fn hold_awake(&self, until: Option<i64>) {
+        let (display, limit) = {
+            let s = self.settings.borrow();
+            (s.awake_display, s.awake_battery)
+        };
+        let now = crate::fsutil::now();
+        if awake::too_low(crate::sys::battery::read().as_ref(), limit) {
+            self.awake.borrow_mut().stop();
+            let low = format!("{limit}%");
+            *self.awake_note.borrow_mut() = Some(format!(
+                "The battery is below {low}, so the Mac may sleep. Connect it to power first."
+            ));
+            return;
+        }
+        let on = self.awake.borrow_mut().start(until, display, now);
+        *self.awake_note.borrow_mut() =
+            (!on).then(|| "macOS did not allow Owl to keep the Mac awake.".into());
+        if let Some(u) = until.filter(|_| on) {
+            // Off on time, also when the next reading is far away.
+            later((u - now).max(0) as f64 + 0.5, || {
+                if let Some(a) = app() {
+                    a.watch_awake();
+                }
+            });
+        }
+    }
+
+    /// Switches Keep Awake off when it is time or the battery is low.
+    fn watch_awake(&self) {
+        let limit = self.settings.borrow().awake_battery;
+        let b = self.monitor.now().battery;
+        let ended = self
+            .awake
+            .borrow_mut()
+            .check(crate::fsutil::now(), b.as_ref(), limit);
+        match ended {
+            None => return,
+            Some(Ended::Time) => {}
+            Some(Ended::Battery) => {
+                let low = format!("{limit}%");
+                let t = format!("The battery is below {low}, so the Mac may sleep again.");
+                if self.env.borrow().live {
+                    crate::sys::notify::send("Owl", &i18n::tr(&t));
+                }
+                *self.awake_note.borrow_mut() = Some(t);
+            }
+        }
+        self.redraw();
     }
 
     /// Owl is about to remove itself: nothing may be written from here on.
     pub fn leave(&self) {
+        self.awake.borrow_mut().stop();
         self.leaving.set(Leaving::Now);
         *self.follower.borrow_mut() = None;
         *self.recorder.borrow_mut() = None;
@@ -320,16 +451,7 @@ impl App {
             let Ok(d) = self.monitor.data.lock() else {
                 return;
             };
-            if let Some(p) = self
-                .main
-                .borrow()
-                .as_ref()
-                .filter(|m| m.visible())
-                .and_then(|m| m.page())
-            {
-                p.tick(&d);
-            }
-            self.bar.borrow().tick(&d);
+            self.show_readings(&d);
             self.alerts
                 .borrow_mut()
                 .check(&self.settings.borrow(), &d.now)
@@ -337,6 +459,7 @@ impl App {
         for (_, t) in told.into_iter().filter(|_| self.env.borrow().live) {
             crate::sys::notify::send("Owl", &i18n::tr(&t));
         }
+        self.watch_awake();
         // An alert that may be due needs more readings.
         self.retune();
         // The window was closed while something was still being removed.
@@ -659,6 +782,7 @@ define_class!(
                 if let Some(m) = &*a.main.borrow() {
                     m.save();
                 }
+                a.awake.borrow_mut().stop();
                 a.monitor.stop();
                 // Saves how far it has followed and flushes recorded usage.
                 *a.follower.borrow_mut() = None;
@@ -703,6 +827,8 @@ fn start() {
         settings: RefCell::new(s.clone()),
         monitor,
         alerts: RefCell::default(),
+        awake: RefCell::default(),
+        awake_note: RefCell::default(),
         main: RefCell::default(),
         prefs: RefCell::default(),
         bar: RefCell::default(),

@@ -1,6 +1,7 @@
 //! Talking to macOS below the level of its public frameworks. Private or
 //! undocumented interfaces live only here and simply report nothing when missing.
 pub mod apps;
+pub mod awake;
 pub mod battery;
 pub mod bluetooth;
 pub mod cf;
@@ -21,6 +22,7 @@ pub mod smc;
 pub mod sqlite;
 pub mod touchbar;
 pub mod usage;
+pub mod usb;
 
 pub(crate) const HOST_DISABLED: &str = "This action is unavailable in the sandbox";
 

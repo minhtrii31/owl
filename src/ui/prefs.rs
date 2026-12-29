@@ -287,6 +287,60 @@ fn bar() -> View {
     pane(&all)
 }
 
+/// What the button in the panels does with one press.
+fn awake_pane() -> View {
+    use crate::awake::{LIMITS, TIMES};
+    let s = app()
+        .map(|a| a.settings.borrow().clone())
+        .unwrap_or_default();
+    let choice = |of: &'static [(u32, &'static str)], now: u32, name: &str, f: fn(u32)| {
+        let names: Vec<&str> = of.iter().map(|t| t.1).collect();
+        let at = of.iter().position(|t| t.0 == now).unwrap_or(0);
+        popup(&names, at, name, move |i| f(of[i.min(of.len() - 1)].0))
+    };
+    let time = choice(TIMES, s.awake_minutes, "Keep awake for", |m| {
+        change(move |s| s.awake_minutes = m);
+    });
+    let low = choice(
+        LIMITS,
+        s.awake_battery,
+        "Stop when the battery is low",
+        |m| change(move |s| s.awake_battery = m),
+    );
+    let display = switch("Keep the display on too", s.awake_display, |on, _| {
+        if let Some(a) = app() {
+            a.awake_with_display(on);
+        }
+    });
+    let intro = para(
+        "The button at the bottom of every panel in the menu bar keeps this Mac awake, and the arrow beside it chooses for how long. Closing the lid still puts the Mac to sleep.",
+        Style::Small,
+        WIDTH - 52.0,
+    );
+    let (a, b) = (line(), line());
+    let time = field(
+        "Keep awake for",
+        "The last choice counts for the next time.",
+        &time,
+    );
+    let display = field(
+        "Keep the display on too",
+        "Otherwise only the display sleeps.",
+        &display,
+    );
+    let mut all: Vec<&NSView> = vec![&intro, &time, &a, &display];
+    let low = field(
+        "Stop when the battery is low",
+        "Owl tells you when this happens.",
+        &low,
+    );
+    // Without a battery there is nothing to choose.
+    if crate::sys::battery::read().is_some() {
+        all.extend([&*b as &NSView, &low]);
+    }
+    pane(&all)
+}
+
 fn alerts() -> View {
     let s = app()
         .map(|a| a.settings.borrow().clone())
@@ -651,6 +705,7 @@ impl Prefs {
         add("General", "gearshape", general());
         add("Menu Bar", "menubar.rectangle", bar());
         add("Alerts", "bell", alerts());
+        add("Keep Awake", "eye", awake_pane());
         add("Exclusions", "lock", exclusions());
         add("Usage", "chart.bar", usage_pane());
         add("Owl", "info.circle", owl());

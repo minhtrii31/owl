@@ -660,7 +660,7 @@ fn status(env: &Env, a: &Args, ctl: &Ctl) -> u8 {
         }
         ctl.stopped()
     };
-    let mask = monitor::ALL & !monitor::PROCS;
+    let mask = monitor::MAC;
     s.sample(mask);
     if !a.watch {
         // Take two intervals so CPU power filter can confirm consecutive plausible deltas.

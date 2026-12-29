@@ -14,7 +14,6 @@ unsafe extern "C" {
         buf: *mut libc::c_void,
         len: i32,
     ) -> i32;
-    fn mach_timebase_info(i: *mut [u32; 2]) -> i32;
 }
 
 pub fn pids() -> Vec<i32> {
@@ -253,33 +252,6 @@ pub struct Usage {
     pub mem: u64,
     pub disk_read: u64,
     pub disk_write: u64,
-}
-
-fn timebase() -> f64 {
-    static T: OnceLock<f64> = OnceLock::new();
-    *T.get_or_init(|| {
-        let mut i = [1u32, 1];
-        // SAFETY: fills two 32-bit integers.
-        unsafe { mach_timebase_info(&mut i) };
-        f64::from(i[0]) / f64::from(i[1].max(1))
-    })
-}
-
-/// Usage of a process of the same user; others are not readable without root.
-pub fn usage(pid: i32) -> Option<Usage> {
-    // SAFETY: rusage_info_v4 is plain data and the flavor matches it.
-    unsafe {
-        let mut r: libc::rusage_info_v4 = std::mem::zeroed();
-        if libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut r).cast()) != 0 {
-            return None;
-        }
-        Some(Usage {
-            cpu_ns: ((r.ri_user_time + r.ri_system_time) as f64 * timebase()) as u64,
-            mem: r.ri_phys_footprint,
-            disk_read: r.ri_diskio_bytesread,
-            disk_write: r.ri_diskio_byteswritten,
-        })
-    }
 }
 
 /// Is it a program for Intel that Rosetta translates?

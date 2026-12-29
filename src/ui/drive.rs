@@ -354,6 +354,55 @@ fn act(line: &str) -> Result<(), String> {
                 return Err(format!("the keyboard is at \"{now}\""));
             }
         }
+        // move <control> | up: the group itself, with Option held
+        "move" => {
+            let (n, way) = two("move")?;
+            let c = control(n).ok_or(format!("no control {n}"))?;
+            let t = c
+                .downcast::<super::panel::Tap>()
+                .map_err(|_| "cannot be moved")?;
+            if !t.shift(if way == "up" { -1 } else { 1 }) {
+                return Err("cannot be moved".into());
+            }
+        }
+        // drag <group> | <n>: its handle is dragged to the n-th line, counted from 0
+        "drag" => {
+            let (n, to) = two("drag")?;
+            let to: f64 = to.parse().map_err(|_| "needs a number")?;
+            let c = control(&format!("group {n}")).ok_or(format!("no group {n}"))?;
+            // SAFETY: the line of an entry is an ordinary view.
+            let line = unsafe { c.superview() }.ok_or("no line")?;
+            // SAFETY: and so is the list around it.
+            let list = unsafe { line.superview() }.ok_or("no list")?;
+            let grip = line.subviews().lastObject().ok_or("no handle")?;
+            let w = c.window().ok_or("no window")?;
+            let b = list.bounds().size;
+            let y = (to + 0.5) * c.frame().size.height;
+            let y = if list.isFlipped() { y } else { b.height - y };
+            let at = list.convertPoint_toView(NSPoint::new(b.width - 10.0, y), None);
+            for t in [NSEventType::LeftMouseDragged, NSEventType::LeftMouseUp] {
+                let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                    t, at, NSEventModifierFlags::empty(), 0.0, w.windowNumber(), None, 0, 1, 1.0,
+                )
+                .ok_or("no event")?;
+                if t == NSEventType::LeftMouseUp {
+                    grip.mouseUp(&e);
+                } else {
+                    grip.mouseDragged(&e);
+                }
+            }
+        }
+        // awake <minutes>|stop|display|menu: Keep Awake without its menu, which would hold up this script
+        "awake" => match rest {
+            "stop" => a.toggle_awake(),
+            "display" => a.awake_with_display(!a.settings.borrow().awake_display),
+            "menu" => {
+                for i in &super::panel::options().itemArray() {
+                    println!("MENU {} {}", i.state(), i.title());
+                }
+            }
+            m => a.keep_awake(m.parse().map_err(|_| "needs a number")?),
+        },
         // over|off <control>: the pointer comes and goes
         "over" | "off" => {
             let c = control(rest).ok_or(format!("no control {rest}"))?;

@@ -17,7 +17,10 @@ pub struct Battery {
     /// Watts flowing into (+) or out of (-) the battery.
     pub watts: Option<f64>,
     pub celsius: Option<f64>,
+    /// What the power adapter could give.
     pub adapter_watts: Option<i64>,
+    /// What it gives right now.
+    pub adapter_now: Option<f64>,
 }
 
 /// Changes over weeks, so it is read once. `system_profiler` is the only source of the figures
@@ -61,7 +64,8 @@ pub fn worn() -> Option<bool> {
     profile().1
 }
 
-pub fn read(with_health: bool) -> Option<Battery> {
+/// Without the health, which takes long to find out.
+pub fn read() -> Option<Battery> {
     let s = iokit::services("AppleSmartBattery").into_iter().next()?;
     if !s.flag("BatteryInstalled") {
         return None;
@@ -83,7 +87,7 @@ pub fn read(with_health: bool) -> Option<Battery> {
         charging,
         plugged,
         cycles: s.num("CycleCount"),
-        health: if with_health { health() } else { None },
+        health: None,
         minutes_left: if plugged {
             None
         } else {
@@ -98,9 +102,14 @@ pub fn read(with_health: bool) -> Option<Battery> {
         celsius: s
             .num("Temperature")
             .or_else(|| s.num("VirtualTemperature"))
+            .or_else(|| s.sub("BatteryData", "Temperature"))
             .map(|t| t as f64 / 100.0)
             .filter(|t| (1.0..100.0).contains(t)),
-        adapter_watts: adapter,
+        adapter_watts: adapter.filter(|_| plugged),
+        adapter_now: s
+            .sub("PowerTelemetryData", "SystemPowerIn")
+            .map(|mw| mw as f64 / 1000.0)
+            .filter(|w| plugged && (0.0..500.0).contains(w)),
     })
 }
 

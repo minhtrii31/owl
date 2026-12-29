@@ -1734,3 +1734,95 @@ Owl stopped responding. → Owl bị treo.
 How it ended is not known: it was forced to quit, macOS ended it, or the Mac lost power. → Không rõ vì sao: Owl bị buộc thoát, bị macOS dừng, hoặc máy Mac mất điện.
 It had been open for {t}. → Owl đã mở được {}.
 Owl {}, macOS {} → Owl {}, macOS {}
+
+# ---- panels of the menu bar
+System → Hệ thống
+Cores → Các nhân
+Memory and Power → Bộ nhớ và công suất
+Pressure and Parts → Mức áp lực và thành phần
+Storage and Power → Dung lượng và nguồn
+Using the most → Dùng nhiều nhất
+Disks → Các ổ đĩa
+Activity → Hoạt động
+Condition → Tình trạng
+Total → Tổng cộng
+Addresses → Địa chỉ
+Fans → Quạt
+Apps Using Power → Ứng dụng tốn điện
+Whole Mac → Cả máy
+Adapter and Charging → Bộ sạc và pin
+Battery Health → Độ bền pin
+Accessories → Phụ kiện
+Left → Trái
+Right → Phải
+Case → Hộp
+Left {s}  Right {s} → Trái {}  Phải {}
+Left {s}  Right {s}  Case {s} → Trái {}  Phải {}  Hộp {}
+Left {s} → Trái {}
+Right {s} → Phải {}
+Case {s} → Hộp {}
+Hottest core {s} → Nhân nóng nhất {}
+{s} free → Trống {}
+{s} of {s} free → Trống {} / {}
+Connected devices → Thiết bị đang nối
+Purgeable → Có thể thanh lọc
+macOS removes it when room is needed → macOS tự xóa khi cần chỗ
+What the disk says about itself → Theo chính ổ đĩa báo
+In order → Tốt
+Failing → Sắp hỏng
+Since Owl opened → Từ lúc mở Owl
+Since the Mac started → Từ lúc bật máy
+Download → Tải xuống
+Upload → Tải lên
+Battery temperature → Nhiệt độ pin
+What the Mac uses right now → Máy đang dùng lúc này
+Adapter → Bộ sạc
+{s} at most → Tối đa {}
+Connected → Đã nối
+Giving power to the Mac → Đang cấp điện cho máy
+Not charging → Không sạc
+Apps using the most power → Ứng dụng tốn điện nhất
+@cycle → chu kỳ
+highest {s} → cao nhất {}
+No readings yet → Chưa có số đo
+Nothing right now → Hiện không có gì
+Shows a list below → Mở danh sách bên dưới
+Hides the list below → Đóng danh sách bên dưới
+↓ {s}  ↑ {s} → ↓ {}  ↑ {}
+Eject {} → Tháo {}
+{} was not ejected → Chưa tháo được {}
+macOS did not answer in time → macOS không trả lời kịp
+Choose and Order → Chọn và sắp xếp
+Drag to change the order, or press Option with an arrow key. → Kéo để đổi thứ tự, hoặc giữ Option và nhấn phím mũi tên.
+Back to Default → Về mặc định
+Move Up → Chuyển lên
+Move Down → Chuyển xuống
+Shown → Hiện
+Hidden → Ẩn
+
+# ---- keep awake
+Keep Awake → Giữ thức
+Awake → Đang thức
+Awake {t} → Thức {}
+{n}m → {} phút
+{n}h → {} giờ
+{n}h {n}m → {}g {}p
+Bluetooth → Bluetooth
+Keep Awake Options → Tùy chọn giữ thức
+How long, and whether the display stays on → Bao lâu, và có giữ màn hình sáng không
+30 Minutes → 30 phút
+1 Hour → 1 giờ
+2 Hours → 2 giờ
+Until Switched Off → Đến khi tắt
+Closing the lid still puts the Mac to sleep. → Gập máy thì máy vẫn ngủ.
+Also kept awake by {}. → Cũng đang giữ máy thức: {}.
+The battery is below {s}, so the Mac may sleep. Connect it to power first. → Pin dưới {} nên máy được phép ngủ. Hãy cắm sạc trước.
+The battery is below {s}, so the Mac may sleep again. → Pin dưới {} nên máy lại được phép ngủ.
+macOS did not allow Owl to keep the Mac awake. → macOS không cho Owl giữ máy thức.
+Keep awake for → Giữ thức trong
+The last choice counts for the next time. → Lần sau dùng lại lựa chọn gần nhất.
+Keep the display on too → Giữ cả màn hình sáng
+Otherwise only the display sleeps. → Nếu tắt, chỉ màn hình ngủ.
+Stop when the battery is low → Ngừng khi pin yếu
+Owl tells you when this happens. → Owl sẽ báo khi điều này xảy ra.
+The button at the bottom of every panel in the menu bar keeps this Mac awake, and the arrow beside it chooses for how long. Closing the lid still puts the Mac to sleep. → Nút ở dưới cùng mỗi bảng trên thanh menu giữ cho máy thức, mũi tên bên cạnh để chọn bao lâu. Gập máy thì máy vẫn ngủ.

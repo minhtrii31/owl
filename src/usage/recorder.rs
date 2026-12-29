@@ -138,7 +138,7 @@ impl Live {
             m.temp_c = self.sensors.as_ref().and_then(|s| hid::group(s.read()).cpu);
         }
         if self.power.due(Duration::from_secs(30)) {
-            m.power = match battery::read(false) {
+            m.power = match battery::read() {
                 Some(b) if b.plugged => PowerSource::PluggedIn,
                 Some(_) => PowerSource::Battery,
                 None => PowerSource::Unknown,

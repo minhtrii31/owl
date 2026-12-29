@@ -33,6 +33,15 @@ pub const ALERTS: &[(&str, &str, &str, f64)] = &[
     ("battery", "Battery falls below", "%", 15.0),
 ];
 
+/// Which groups of a panel are shown, and in which order. What is not named keeps the place Owl
+/// gives it, so a group that comes with a later version is not lost.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub order: Vec<String>,
+    pub hidden: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -73,6 +82,14 @@ pub struct Settings {
     pub touch_bar_effect: String,
     /// Why Owl switched the fixed brightness off by itself: a key of `guardian::WHY`, or empty.
     pub touch_bar_stopped: String,
+    /// What the user changed about the panels of the menu bar.
+    pub panels: BTreeMap<String, Layout>,
+    /// Minutes the Mac was last kept awake for. 0: until switched off.
+    pub awake_minutes: u32,
+    /// Keep the display on as well.
+    pub awake_display: bool,
+    /// On battery, let the Mac sleep again below this charge. 0: never.
+    pub awake_battery: u32,
 }
 
 fn default_true() -> bool {
@@ -116,6 +133,10 @@ impl Default for Settings {
             touch_bar_off_after: 50,
             touch_bar_effect: "soft".into(),
             touch_bar_stopped: String::new(),
+            panels: BTreeMap::new(),
+            awake_minutes: 60,
+            awake_display: true,
+            awake_battery: 20,
         }
     }
 }

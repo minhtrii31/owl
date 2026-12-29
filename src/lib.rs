@@ -4,6 +4,7 @@
 //! → `fdops`, and is written to `journal` first. The GUI and the CLI only call in here.
 #![warn(clippy::undocumented_unsafe_blocks)]
 
+pub mod awake;
 pub mod brew;
 pub mod clean;
 pub mod cli;

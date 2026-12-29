@@ -260,7 +260,10 @@ pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
     if !env.live {
         return Some(f);
     }
-    f.battery = battery::read(true);
+    f.battery = battery::read().map(|b| battery::Battery {
+        health: battery::health(),
+        ..b
+    });
     f.worn = f.battery.as_ref().and_then(|_| battery::worn());
     f.settings = read_settings(env);
     let fronts = fronts(env);
@@ -291,7 +294,12 @@ pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
         open: apps::open(),
         front: usage::front_pid(),
         sound: usage::audio_output_pids().unwrap_or_default(),
-        awake: usage::assertion_pids().unwrap_or_default(),
+        // Owl does so only because the user asked for it.
+        awake: usage::assertion_pids()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|p| *p != std::process::id() as i32)
+            .collect(),
         fronts,
         // What starts by itself is meant to run.
         starts: f
@@ -402,7 +410,7 @@ pub fn read_settings(env: &Env) -> Vec<Setting> {
     settings(
         &crate::run::tool("/usr/bin/pmset", &["-g", "custom"]).out,
         &crate::run::tool("/usr/bin/defaults", &saver).out,
-        battery::read(false).is_some(),
+        battery::read().is_some(),
     )
 }
 
@@ -1244,6 +1252,7 @@ pub mod sample {
                 watts: None,
                 celsius: None,
                 adapter_watts: None,
+                adapter_now: None,
             }),
             worn: Some(false),
             programs: vec![

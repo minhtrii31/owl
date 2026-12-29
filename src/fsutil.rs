@@ -456,6 +456,28 @@ pub fn read_only(p: &Path) -> bool {
     }
 }
 
+/// How many volumes are mounted. Changes when a disk comes or goes.
+pub fn mounts() -> i32 {
+    // SAFETY: without a buffer, only the number is given.
+    unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) }
+}
+
+/// The disk or partition a mounted volume comes from, such as "disk3s1".
+pub fn mounted_from(p: &Path) -> Option<String> {
+    let c = cstr(p).ok()?;
+    // SAFETY: statfs is plain data filled in by the call; the name ends in zero.
+    let from = unsafe {
+        let mut s: libc::statfs = std::mem::zeroed();
+        if libc::statfs(c.as_ptr(), &mut s) != 0 {
+            return None;
+        }
+        std::ffi::CStr::from_ptr(s.f_mntfromname.as_ptr())
+            .to_string_lossy()
+            .into_owned()
+    };
+    from.strip_prefix("/dev/").map(str::to_owned)
+}
+
 pub fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

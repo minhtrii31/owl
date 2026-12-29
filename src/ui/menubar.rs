@@ -100,7 +100,15 @@ impl Link {
         let w = &p.win;
         w.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(self)));
         self.put(&p);
-        place(item, w, false);
+        place(item, &p, false);
+        #[cfg(debug_assertions)]
+        if std::env::var_os("OWL_PLAY").is_some() {
+            // Only a picture is wanted. Whoever uses the Mac meanwhile keeps the keyboard.
+            w.orderFrontRegardless();
+        } else {
+            w.makeKeyAndOrderFront(None);
+        }
+        #[cfg(not(debug_assertions))]
         w.makeKeyAndOrderFront(None);
         // Nothing is chosen yet: the first arrow key starts at the top.
         w.makeFirstResponder(None);
@@ -135,7 +143,7 @@ impl Link {
         let p = Rc::new(panel::build(key, to, Some(&old.win)));
         self.put(&p);
         if let Some(i) = s.item.get().and_then(objc2::rc::Weak::load) {
-            place(&i, &p.win, true);
+            place(&i, &p, true);
         }
         p.win.makeFirstResponder(None);
         on_main(|| {
@@ -188,21 +196,30 @@ impl Link {
 
 /// Right below the item, inside the screen it is on. The upper edge stays where it is when there is
 /// more or less to say.
-fn place(item: &NSStatusItem, w: &NSWindow, moves: bool) {
+fn place(item: &NSStatusItem, p: &Panel, moves: bool) {
+    let w = &p.win;
     let Some(v) = w.contentView() else { return };
-    v.layoutSubtreeIfNeeded();
-    let f = v.fittingSize();
     let Some(b) = item.button(mtm()).and_then(|b| b.window()) else {
-        return w.setContentSize(f);
+        p.fit(LOW);
+        return w.setContentSize(v.fittingSize());
     };
-    if moves && (w.frame().size.height - f.height).abs() < 0.5 {
-        return;
-    }
     let at = b.frame();
     let area = b
         .screen()
         .or_else(|| NSScreen::mainScreen(mtm()))
         .map_or(at, |s| s.visibleFrame());
+    let most = at.origin.y - area.origin.y + panel::ROOM - 8.0;
+    #[cfg(debug_assertions)]
+    let most = std::env::var("OWL_TALL")
+        .ok()
+        .and_then(|t| t.parse().ok())
+        .unwrap_or(most);
+    p.fit(most);
+    v.layoutSubtreeIfNeeded();
+    let f = v.fittingSize();
+    if moves && (w.frame().size.height - f.height).abs() < 0.5 {
+        return;
+    }
     let x = (at.origin.x + at.size.width / 2.0 - f.width / 2.0)
         .min(area.origin.x + area.size.width - f.width - 8.0 + panel::ROOM)
         .max(area.origin.x + 8.0 - panel::ROOM);
@@ -211,18 +228,41 @@ fn place(item: &NSStatusItem, w: &NSWindow, moves: bool) {
     w.setFrame_display_animate(to, true, moves && !still());
 }
 
+/// As tall as a panel gets when its screen is not known.
+const LOW: f64 = 700.0;
+
 /// See `Link::turn`.
 pub fn turn(to: Option<Kind>) {
-    let open: Option<Retained<Link>> = app().and_then(|a| {
-        let bar = a.bar.borrow();
-        bar.items
-            .iter()
-            .find(|i| i.link.ivars().panel.borrow().is_some())
-            .map(|i| i.link.clone())
-    });
-    if let Some(l) = open {
+    if let Some(l) = open_link() {
         l.turn(to);
     }
+}
+
+fn open_link() -> Option<Retained<Link>> {
+    let a = app()?;
+    let bar = a.bar.borrow();
+    bar.items
+        .iter()
+        .find(|i| i.link.ivars().panel.borrow().is_some())
+        .map(|i| i.link.clone())
+}
+
+/// The open panel turns to the list of its groups, or back.
+pub fn arrange() {
+    let Some(p) = open_link().and_then(|l| l.ivars().panel.borrow().clone()) else {
+        return;
+    };
+    if let Some(a) = app() {
+        if let Ok(d) = a.monitor.data.lock() {
+            p.arrange(&d);
+        }
+        a.redraw();
+    }
+}
+
+/// The item whose panel is open.
+pub fn open_key() -> Option<String> {
+    open_link()?.ivars().key.get().cloned()
 }
 
 /// Closes whatever panel is open.
@@ -243,9 +283,12 @@ const TALL: f64 = 22.0;
 #[derive(Clone, Debug, PartialEq)]
 struct Part {
     symbol: &'static str,
-    /// One line, or two small ones, each with a sign in front.
+    /// None, one line, or two small ones, each with a sign in front.
     lines: Vec<(&'static str, String)>,
 }
+
+/// Stands there while the Mac is kept awake.
+const AWAKE: &str = "eye.fill";
 
 /// The items to show and the readings in each. The owl stands there only when nothing else does:
 /// next to figures it says nothing.
@@ -309,10 +352,19 @@ fn drawn(parts: &[Part]) -> Retained<NSImage> {
         if n > 0 {
             x += APART;
         }
-        if let Some(i) = symbol_sized(p.symbol, 13.0) {
+        let sign = match p.symbol {
+            "owl" => owl(),
+            // Only a mark beside the rest.
+            AWAKE => symbol_sized(AWAKE, 10.0),
+            s => symbol_sized(s, 13.0),
+        };
+        if let Some(i) = sign {
             let z = i.size();
             pictures.push((i, rect(x, (TALL - z.height) / 2.0, z.width, z.height)));
-            x += z.width + NEAR;
+            x += z.width;
+            if !p.lines.is_empty() {
+                x += NEAR;
+            }
         }
         if let [(_, t)] = &p.lines[..] {
             let z = wide(t, &big);
@@ -323,7 +375,7 @@ fn drawn(parts: &[Part]) -> Retained<NSImage> {
                 big.clone(),
             ));
             x += room;
-        } else {
+        } else if !p.lines.is_empty() {
             let room = wide("888 KB/s", &small).width.ceil();
             let sign = wide("↓", &small).width + 2.0;
             for (n, (s, t)) in p.lines.iter().enumerate() {
@@ -380,6 +432,17 @@ fn rate(b: u64) -> String {
     }
 }
 
+/// What has to be measured for a figure in the menu bar.
+fn figure_wants(key: &str) -> u32 {
+    match key {
+        "gpu" => monitor::GPU,
+        "disk" => monitor::DISKS,
+        "temperature" => monitor::HEAT,
+        "battery" => monitor::BATTERY,
+        _ => 0,
+    }
+}
+
 /// What stands in the menu bar.
 fn title(key: &str, s: &monitor::Snap) -> String {
     match key {
@@ -416,18 +479,8 @@ impl Bar {
         self.items.iter().fold(0, |w, i| {
             let open = i.link.ivars().panel.borrow().clone();
             // Only the figures in the menu bar are measured while the panel is closed.
-            let w = i
-                .shows
-                .borrow()
-                .iter()
-                .filter_map(|k| kind(k))
-                .fold(w, |w, k| w | k.wants());
-            match open.map(|p| p.about) {
-                None => w,
-                Some(Some(k @ (Kind::Cpu | Kind::Memory))) => w | k.wants() | monitor::PROCS,
-                Some(Some(k)) => w | k.wants(),
-                Some(None) => w | monitor::ALL & !monitor::BLUETOOTH,
-            }
+            let w = i.shows.borrow().iter().fold(w, |w, k| w | figure_wants(k));
+            open.map_or(w, |p| w | p.wants())
         })
     }
 
@@ -488,8 +541,21 @@ impl Bar {
     }
 
     fn draw(&self, s: &monitor::Snap) {
-        for i in &self.items {
-            let now = parts(&i.shows.borrow(), s);
+        let awake = app().is_some_and(|a| a.awake.borrow().until().is_some());
+        for (n, i) in self.items.iter().enumerate() {
+            let mut now = parts(&i.shows.borrow(), s);
+            if awake && n == 0 {
+                if now.is_empty() {
+                    now.push(Part {
+                        symbol: "owl",
+                        lines: vec![],
+                    });
+                }
+                now.push(Part {
+                    symbol: AWAKE,
+                    lines: vec![],
+                });
+            }
             let Some(b) = i.item.button(mtm()) else {
                 continue;
             };
@@ -504,11 +570,14 @@ impl Bar {
                 }
                 .as_deref(),
             );
-            let text: Vec<_> = now
+            let mut text: Vec<_> = now
                 .iter()
                 .flat_map(|p| &p.lines)
                 .map(|l| format!("{}{}", l.0, l.1))
                 .collect();
+            if awake && n == 0 {
+                text.push(tr("Keep Awake"));
+            }
             // SAFETY: a string is a valid value.
             unsafe { b.setAccessibilityValue(Some(&ns(&text.join(", ")))) };
             *i.look.borrow_mut() = Some(now);
@@ -521,7 +590,7 @@ impl Bar {
             let p = i.link.ivars().panel.borrow().clone();
             if let Some(p) = p {
                 p.show(d);
-                place(&i.item, &p.win, true);
+                place(&i.item, &p, true);
             }
         }
     }

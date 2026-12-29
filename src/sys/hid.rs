@@ -85,7 +85,10 @@ impl Sensors {
 
 #[derive(Clone, Debug, Default, serde::Serialize, PartialEq)]
 pub struct Temperatures {
+    /// Mean over the cores that are on.
     pub cpu: Option<f64>,
+    /// The hottest core. A mean hides it among cool ones.
+    pub cpu_max: Option<f64>,
     pub gpu: Option<f64>,
     pub battery: Option<f64>,
     pub storage: Option<f64>,
@@ -105,16 +108,23 @@ fn of_cpu(name: &str) -> bool {
 /// Which part of the Mac a sensor name stands for. Names differ between chip generations.
 pub fn group(mut all: Vec<(String, f64)>) -> Temperatures {
     all.sort_by(|a, b| a.0.cmp(&b.0));
-    let mean = |f: &dyn Fn(&str) -> bool| {
-        let v: Vec<f64> = all
-            .iter()
+    let on = |f: &dyn Fn(&str) -> bool| -> Vec<f64> {
+        all.iter()
             .filter(|(n, t)| f(&n.to_lowercase()) && !asleep(n, *t))
             .map(|x| x.1)
-            .collect();
+            .collect()
+    };
+    let mean = |f: &dyn Fn(&str) -> bool| {
+        let v = on(f);
         (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
     };
+    let mut cores = on(&of_cpu);
+    if cores.is_empty() {
+        cores = on(&|n| n.contains("tdie"));
+    }
     Temperatures {
-        cpu: mean(&of_cpu).or_else(|| mean(&|n| n.contains("tdie"))),
+        cpu: (!cores.is_empty()).then(|| cores.iter().sum::<f64>() / cores.len() as f64),
+        cpu_max: cores.into_iter().reduce(f64::max),
         gpu: mean(&|n| n.contains("gpu")),
         battery: mean(&|n| n.contains("battery")),
         storage: mean(&|n| n.contains("nand")),
@@ -136,8 +146,8 @@ mod tests {
             ("gas gauge battery", 30.0),
         ]));
         assert_eq!(
-            (t.gpu, t.cpu, t.battery),
-            (Some(46.0), Some(47.0), Some(30.0))
+            (t.gpu, t.cpu, t.cpu_max, t.battery),
+            (Some(46.0), Some(47.0), Some(48.0), Some(30.0))
         );
         assert_eq!(group(v(&[("GPU MTR Temp Sensor1", 30.0)])).gpu, None);
     }

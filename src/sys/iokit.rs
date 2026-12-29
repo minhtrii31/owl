@@ -17,6 +17,10 @@ unsafe extern "C" {
     fn IOObjectRelease(o: u32) -> i32;
     fn IORegistryEntryFromPath(port: u32, path: *const c_char) -> u32;
     fn IORegistryEntryGetRegistryEntryID(entry: u32, id: *mut u64) -> i32;
+    fn IOBSDNameMatching(port: u32, options: u32, name: *const c_char) -> *mut c_void;
+    fn IOServiceGetMatchingService(port: u32, matching: *mut c_void) -> u32;
+    fn IORegistryEntryCreateIterator(e: u32, plane: *const c_char, o: u32, it: *mut u32) -> i32;
+    fn IOObjectConformsTo(o: u32, class: *const c_char) -> u32;
 }
 
 pub struct Service(pub u32);
@@ -33,12 +37,23 @@ pub fn services(class: &str) -> Vec<Service> {
         return Vec::new();
     };
     let mut it = 0;
-    let mut v = Vec::new();
-    // SAFETY: the matching dictionary is consumed by the call; objects are owned by `Service`.
+    // SAFETY: the matching dictionary is consumed by the call; the iterator is owned.
     unsafe {
         if IOServiceGetMatchingServices(0, IOServiceMatching(c.as_ptr()), &mut it) != 0 {
-            return v;
+            return Vec::new();
         }
+        drain(it)
+    }
+}
+
+/// Everything an iterator has, which is released.
+///
+/// # Safety
+/// `it` must be an owned iterator.
+unsafe fn drain(it: u32) -> Vec<Service> {
+    let mut v = Vec::new();
+    // SAFETY: promised by the caller; objects are owned by `Service`.
+    unsafe {
         loop {
             let s = IOIteratorNext(it);
             if s == 0 {
@@ -49,6 +64,14 @@ pub fn services(class: &str) -> Vec<Service> {
         IOObjectRelease(it);
     }
     v
+}
+
+/// The disk or partition with a name such as "disk3s1".
+pub fn media(name: &str) -> Option<Service> {
+    let c = CString::new(name).ok()?;
+    // SAFETY: the matching dictionary is consumed by the call; the object is owned.
+    let s = unsafe { IOServiceGetMatchingService(0, IOBSDNameMatching(0, 0, c.as_ptr())) };
+    (s != 0).then_some(Service(s))
 }
 
 /// One registry entry by its path, such as "IODeviceTree:/cpus/cpu0".
@@ -67,6 +90,25 @@ pub fn entry(path: &str) -> Option<Service> {
 }
 
 impl Service {
+    /// Everything of a class that this one depends on, nearest first.
+    pub fn above(&self, class: &str) -> Vec<Service> {
+        const UPWARDS: u32 = 1 | 2;
+        let Ok(c) = CString::new(class) else {
+            return Vec::new();
+        };
+        let mut it = 0;
+        // SAFETY: an owned entry and a plane of macOS; the iterator is owned.
+        let all = unsafe {
+            if IORegistryEntryCreateIterator(self.0, c"IOService".as_ptr(), UPWARDS, &mut it) != 0 {
+                return Vec::new();
+            }
+            drain(it)
+        };
+        all.into_iter()
+            // SAFETY: an owned object and a string that ends in zero.
+            .filter(|s| unsafe { IOObjectConformsTo(s.0, c.as_ptr()) } != 0)
+            .collect()
+    }
     pub fn entry_id(&self) -> Option<u64> {
         let mut id = 0u64;
         // SAFETY: owned IORegistry entry handle and writable u64 out pointer.

@@ -4,7 +4,14 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 
 ## [Unreleased]
 
+### Added
+- Keep Awake, in the bottom row of every panel in the menu bar. One press keeps the Mac awake for as long as the last time; the arrow beside it chooses 30 minutes, one or two hours, or until you switch it off, and whether the display stays on. The button shows the time that is left. It ends by itself when the time is up or the battery is low.
+- The panels show what was missing: the use and temperature of the GPU, the hottest core, what the adapter gives, the health and temperature of the battery, reading and writing of each disk, the apps that use the GPU, the network and the most power, and connected devices. A disk can be ejected from its panel.
+- Choose which groups a panel shows and drag them into your order.
+
 ### Changed
+- The panels in the menu bar are new. Every reading is a row with a bar and its figure, and below it a graph of the last five minutes with its scale. All panels are reached from a row of signs at the top. The Overview page shows the same.
+- When you open a panel, its graphs already know the last minutes.
 - Optimize is new. It says whether memory, heat, disk and battery are normal, or names what is wrong and what helps.
 - Optimize lists what is running: what you use, what works for you, what is open without being used, and what still runs after its app was closed. You can hide or quit what you do not use, right there.
 - Optimize suggests settings for the battery and the display, with what each one brings and costs, how it is set now, and a button that opens it in System Settings. Owl changes none of them.

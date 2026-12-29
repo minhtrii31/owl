@@ -973,6 +973,34 @@ pub fn volumes(env: &Env) -> Vec<Volume> {
     })
 }
 
+/// Ejects a disk that can be taken out, unless something still uses it.
+pub fn eject(env: &Env, volume: &Path) -> Result<(), String> {
+    crate::sys::host_call(env, || unmount(volume))
+}
+
+fn unmount(volume: &Path) -> Result<(), String> {
+    use objc2_foundation::*;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let done = block2::RcBlock::new(move |e: *mut NSError| {
+        // SAFETY: null, or an error that lives through the call.
+        let r = unsafe { e.as_ref() }.map(|e| e.localizedDescription().to_string());
+        let _ = tx.send(r);
+    });
+    let u = NSURL::fileURLWithPath(&NSString::from_str(&volume.to_string_lossy()));
+    let how = NSFileManagerUnmountOptions::AllPartitionsAndEjectDisk
+        | NSFileManagerUnmountOptions::WithoutUI;
+    // SAFETY: the block may run on any thread; all it holds is a sender.
+    unsafe {
+        NSFileManager::defaultManager()
+            .unmountVolumeAtURL_options_completionHandler(&u, how, &done);
+    }
+    match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+        Ok(None) => Ok(()),
+        Ok(Some(why)) => Err(why.trim_end_matches('.').to_owned()),
+        Err(_) => Err("macOS did not answer in time".into()),
+    }
+}
+
 /// Local Time Machine snapshots of the startup disk, returning an error if `tmutil` fails.
 pub fn snapshots_checked() -> Result<Vec<String>, String> {
     let o = crate::run::tool("/usr/bin/tmutil", &["listlocalsnapshots", "/"]);
