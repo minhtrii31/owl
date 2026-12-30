@@ -835,7 +835,7 @@ impl Pane {
         set(
             &self.text,
             &fsutil::items(
-                plans.iter().map(|p| p.items.len()).sum(),
+                plans.iter().map(|p| p.items.len() + p.regs.len()).sum(),
                 plans.iter().flat_map(|p| &p.items).map(|i| i.size).sum(),
             ),
         );

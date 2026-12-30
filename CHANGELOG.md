@@ -29,6 +29,7 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - What you had selected or deselected for an app was lost when you chose another app, looked again, or changed something elsewhere. This also holds for Leftovers.
 - Looking again threw away the result of an uninstall with its Undo, and what Updates had found.
 - Apps installed or removed outside of Owl did not appear or disappear until you looked again.
+- The Uninstaller left out what macOS remembers about an app when it said how many items there are, so the button could name more.
 - Leftovers could go on saying that there are none after an app was removed.
 - A duplicate is only removed when it and the copy that stays were both compared in the scan you see.
 
