@@ -38,6 +38,11 @@ pub struct State {
     item: OnceCell<objc2::rc::Weak<NSStatusItem>>,
     panel: RefCell<Option<Rc<Panel>>>,
     ending: Cell<bool>,
+    /// The figure that was clicked for the open panel, and what the panel shows now.
+    from: Cell<Option<&'static str>>,
+    about: Cell<Option<Kind>>,
+    /// Tells about clicks outside of Owl while the panel is open.
+    clicks: RefCell<Option<Retained<AnyObject>>>,
     /// Where each figure stands in the picture, from its left edge.
     spots: RefCell<Vec<(std::ops::Range<f64>, &'static str)>>,
     /// How wide the picture is.
@@ -89,7 +94,10 @@ impl Link {
         let s = self.ivars();
         let key = s.key.get().map_or("", String::as_str);
         // One figure opens its own panel. Beside the figures, or by keyboard, everything opens.
-        let about = kind(key).or_else(|| kind(self.under_pointer(item)?));
+        let from = self.under_pointer(item);
+        let about = kind(key).or_else(|| kind(from?));
+        s.from.set(from);
+        s.about.set(about);
         let p = Rc::new(panel::build(key, about, None));
         let w = &p.win;
         w.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(self)));
@@ -106,6 +114,7 @@ impl Link {
         w.makeKeyAndOrderFront(None);
         // Nothing is chosen yet: the first arrow key starts at the top.
         w.makeFirstResponder(None);
+        self.listen();
         crate::usage::self_state::set_panel_open(true);
         if let Some(a) = app() {
             a.wake_usage();
@@ -114,6 +123,55 @@ impl Link {
                     a.retune();
                 }
             });
+        }
+    }
+
+    /// While the panel is open, macOS does not say when its item is clicked again.
+    fn listen(&self) {
+        let me = objc2::rc::Weak::from(self);
+        let pressed = Cell::new(false);
+        let told = block2::RcBlock::new(move |e: std::ptr::NonNull<NSEvent>| {
+            let Some(l) = me.load() else { return };
+            let Some(i) = l.ivars().item.get().and_then(objc2::rc::Weak::load) else {
+                return;
+            };
+            // SAFETY: AppKit passes a valid event.
+            if unsafe { e.as_ref() }.r#type() == NSEventType::LeftMouseDown {
+                pressed.set(over(&i));
+            } else if pressed.take() && over(&i) {
+                // The end of the click that opened the panel is not another click.
+                let hit = l.under_pointer(&i);
+                // Closing takes this monitor away, so it ends first.
+                later(0.0, move || l.again(hit));
+            }
+        });
+        // Like any button, it answers when the mouse button goes up.
+        let on = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+            NSEventMask::LeftMouseDown | NSEventMask::LeftMouseUp,
+            &told,
+        );
+        self.deafen();
+        *self.ivars().clicks.borrow_mut() = on;
+    }
+
+    fn deafen(&self) {
+        if let Some(m) = self.ivars().clicks.take() {
+            // SAFETY: made by `listen` and removed once.
+            unsafe { NSEvent::removeMonitor(&m) };
+        }
+    }
+
+    /// The item was clicked while its panel is open.
+    fn again(&self, hit: Option<&'static str>) {
+        let s = self.ivars();
+        if s.panel.borrow().is_none() {
+            return;
+        }
+        if closes(hit, s.from.get(), s.about.get()) {
+            self.cancel();
+        } else {
+            s.from.set(hit);
+            self.turn(hit.and_then(kind));
         }
     }
 
@@ -153,6 +211,7 @@ impl Link {
             return;
         };
         let key = s.key.get().map_or("", String::as_str);
+        s.about.set(to);
         let p = Rc::new(panel::build(key, to, Some(&old.win)));
         self.put(&p);
         if let Some(i) = s.item.get().and_then(objc2::rc::Weak::load) {
@@ -167,6 +226,7 @@ impl Link {
     }
 
     fn close(&self, animated: bool) {
+        self.deafen();
         let p = self.ivars().panel.borrow_mut().take();
         self.ivars().ending.set(false);
         if let Some(p) = p {
@@ -205,6 +265,25 @@ impl Link {
             }
         }
     }
+}
+
+/// Is the pointer over the item?
+fn over(item: &NSStatusItem) -> bool {
+    let at = NSEvent::mouseLocation();
+    let f = item
+        .button(mtm())
+        .and_then(|b| b.window())
+        .map(|w| w.frame());
+    f.is_some_and(|f| {
+        (f.origin.x..=f.origin.x + f.size.width).contains(&at.x)
+            && (f.origin.y..=f.origin.y + f.size.height).contains(&at.y)
+    })
+}
+
+/// Does a click on `hit` close the panel that was opened `from` a figure and shows `about` now?
+/// A click on another figure turns to that one instead.
+fn closes(hit: Option<&str>, from: Option<&str>, about: Option<Kind>) -> bool {
+    hit.is_none() || hit == from || hit.and_then(kind) == about
 }
 
 /// Right below the item, inside the screen it is on. The upper edge stays where it is when there is
@@ -510,6 +589,20 @@ impl Bar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_click_closes_and_another_figure_turns() {
+        let (cpu, ram) = (Some("cpu"), Some("memory"));
+        assert!(closes(cpu, cpu, Some(Kind::Cpu)));
+        assert!(!closes(ram, cpu, Some(Kind::Cpu)));
+        // The panel was turned to another reading by its title.
+        assert!(closes(cpu, cpu, Some(Kind::Memory)));
+        assert!(closes(ram, cpu, Some(Kind::Memory)));
+        // The owl, the room beside a figure, or a panel opened by keyboard.
+        assert!(closes(None, None, None));
+        assert!(closes(None, cpu, Some(Kind::Cpu)));
+        assert!(!closes(cpu, None, None));
+    }
 
     #[test]
     fn one_item_holds_every_reading() {
