@@ -684,20 +684,25 @@ impl Main {
             f.setEnabled(!about.find.is_empty());
             s.setHidden(about.find.is_empty());
         }
-        if let Some(t) = self.win.toolbar() {
-            let live = matches!(about.id, "monitor" | "processes" | "maintenance");
-            for i in t.items().iter() {
-                if i.itemIdentifier().to_string() == "refresh" {
-                    i.setHidden(live);
-                }
-            }
-        }
+        self.retool();
         p.search("");
         p.shown();
         crate::usage::self_state::set_window_page(Some(about.id));
         if let Some(a) = app() {
             a.wake_usage();
             a.retune();
+        }
+    }
+
+    /// Shows the button to look again where that means anything.
+    pub fn retool(&self) {
+        let (Some(t), Some(p)) = (self.win.toolbar(), self.page()) else {
+            return;
+        };
+        for i in t.items().iter() {
+            if i.itemIdentifier().to_string() == "refresh" && i.isHidden() == p.refreshes() {
+                i.setHidden(!p.refreshes());
+            }
         }
     }
 

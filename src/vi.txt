@@ -115,6 +115,7 @@ More ways to remove → Cách xóa khác
 Remove more → Cách xóa khác
 Stopped → Đã dừng
 Stopping → Đang dừng
+Quitting… → Đang thoát…
 Off → Tắt
 On → Bật
 Normal → Bình thường
@@ -879,6 +880,9 @@ Login item {} → Mục đăng nhập {}
 These tasks still have a real effect on this version of macOS. None of them is needed regularly. Use one when you see the problem it is for. → Đây là những tác vụ thực sự còn tác dụng trên phiên bản macOS này. Không tác vụ nào cần chạy định kỳ, chỉ dùng khi bạn gặp đúng sự cố tương ứng.
 Needs an administrator. → Cần quyền quản trị viên.
 This did not work. → Chưa thực hiện được.
+Working for {n} s → Đang chạy được {} giây
+Working for {n} min {n} s → Đang chạy được {} phút {} giây
+the task stopped before it finished → tác vụ dừng giữa chừng
 Flush the DNS cache → Xóa bộ nhớ đệm DNS
 A website moved or does not load, but works on other devices. → Trang web đã đổi địa chỉ hoặc không tải được, nhưng vẫn vào được trên thiết bị khác.
 Addresses are looked up again. Nothing is lost. → Địa chỉ sẽ được tra cứu lại. Không mất gì cả.

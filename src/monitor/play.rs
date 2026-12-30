@@ -257,6 +257,7 @@ pub fn snap(env: &Env, which: &str, at: i64) -> Snap {
         memory_ok: true,
         disk_io_ok: true,
         devices_ok: true,
+        groups_ok: true,
         asked: u32::MAX,
         ..Default::default()
     }

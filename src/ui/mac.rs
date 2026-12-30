@@ -19,6 +19,7 @@ use objc2::rc::Retained;
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Instant;
@@ -204,6 +205,10 @@ pub struct Processes {
     quit: Retained<NSButton>,
     force: Retained<NSButton>,
     groups: RefCell<Vec<Group>>,
+    /// The list has the use of each app, not only its memory.
+    filled: Cell<bool>,
+    /// Apps that were asked to quit and are still there.
+    ending: RefCell<Vec<String>>,
     range: Cell<Range>,
     /// The app whose page is open.
     open: RefCell<Option<String>>,
@@ -224,6 +229,7 @@ impl Processes {
             false,
         );
         list.sort(1, false);
+        list.live();
         let apps = super::usage::list();
         let recorded = column(&[&apps.scroll], 10.0);
         stretch(&apps.scroll, &recorded, 0.0);
@@ -245,6 +251,13 @@ impl Processes {
         tabs.setAccessibilityLabel(Some(&ns(&tr("Time"))));
         tabs.setAccessibilityIdentifier(Some(&ns("Time")));
         let head = screen::head(&[&tabs, &spacer()]);
+        // The tabs stay where they are when the list below them changes.
+        activate(&[
+            tabs.topAnchor()
+                .constraintEqualToAnchor_constant(&head.topAnchor(), 6.0),
+            tabs.bottomAnchor()
+                .constraintEqualToAnchor_constant(&head.bottomAnchor(), -10.0),
+        ]);
         let body = NSView::new(mtm());
         fill(&list.scroll, &body, [0.0; 4]);
         fill(&recorded, &body, [0.0; 4]);
@@ -265,6 +278,8 @@ impl Processes {
             quit,
             force,
             groups: RefCell::default(),
+            filled: Cell::new(false),
+            ending: RefCell::default(),
             range: Cell::new(Range::Now),
             open: RefCell::default(),
             me: me.clone(),
@@ -294,6 +309,23 @@ impl Processes {
         p
     }
 
+    /// Closes the page of an app.
+    fn close_app(&self) {
+        self.open.take();
+        self.screen.ready();
+        self.retune();
+    }
+
+    /// What is on the page decides what is measured, and whether looking again means anything.
+    fn retune(&self) {
+        if let Some(a) = app() {
+            a.retune();
+            if let Some(m) = &*a.main.borrow() {
+                m.retool();
+            }
+        }
+    }
+
     fn turn_to(&self, to: Range) {
         self.range.set(to);
         self.open.take();
@@ -305,9 +337,7 @@ impl Processes {
         if !now {
             self.load();
         }
-        if let Some(a) = app() {
-            a.retune();
-        }
+        self.retune();
     }
 
     fn load(&self) {
@@ -385,17 +415,9 @@ impl Processes {
                     unknown();
                     return;
                 };
-                let back = act(&me.me, |p| {
-                    p.open.take();
-                    p.screen.ready();
-                    if let Some(a) = app() {
-                        a.retune();
-                    }
-                });
+                let back = act(&me.me, |p| p.close_app());
                 me.screen.page(super::usage::page(&d, back));
-                if let Some(a) = app() {
-                    a.retune();
-                }
+                me.retune();
             },
         );
     }
@@ -423,20 +445,42 @@ impl Processes {
     }
 
     fn enable(&self) {
-        let on = self.range.get() == Range::Now && self.chosen().is_some();
+        let row = self.list.selected().into_iter().next();
+        let on = self.range.get() == Range::Now && row.is_some() && self.chosen().is_some();
         for b in [&self.quit, &self.force] {
             b.setEnabled(on);
             b.setHidden(!on);
         }
+        // An app may ask its user something first. Until then it can still be forced.
+        let ending = row.is_some_and(|r| self.ending.borrow().contains(&r.key));
+        retitle(&self.quit, if ending { "Quitting…" } else { "Quit" });
+        self.quit.setEnabled(on && !ending);
     }
 
     fn end(&self, force: bool) {
-        let Some(g) = self.chosen() else { return };
+        let (Some(g), Some(row), Some(me)) = (
+            self.chosen(),
+            self.list.selected().into_iter().next(),
+            self.me.borrow().upgrade(),
+        ) else {
+            return;
+        };
         let go = move |g: Group| {
-            let (e, name) = (env(), g.name.clone());
+            let (e, name, me, k) = (env(), g.name.clone(), me.clone(), row.key.clone());
+            me.ending.borrow_mut().push(k.clone());
+            me.enable();
             spawn(
                 move || monitor::end(&e, &g, force),
                 move |r| {
+                    let mut all = me.ending.borrow_mut();
+                    if let Some(n) = all.iter().position(|x| *x == k) {
+                        all.remove(n);
+                    }
+                    drop(all);
+                    me.enable();
+                    if let Some(a) = app() {
+                        a.monitor.hurry();
+                    }
                     if let Err(w) = r {
                         tell(&format!("{name} did not quit"), &format!("{w}."));
                     }
@@ -520,7 +564,17 @@ fn unknown() {
 
 fn key(g: &Group) -> String {
     g.app.as_ref().map_or_else(
-        || format!("{} {}", g.name, g.procs.first().map_or(0, |p| p.uid)),
+        || {
+            // Programs of the same name in two places are two rows.
+            let p = g.procs.first();
+            let at = p.and_then(|p| p.path.as_deref()).map(|p| p.display());
+            format!(
+                "{} {} {}",
+                g.name,
+                p.map_or(0, |p| p.uid),
+                at.map(|p| p.to_string()).unwrap_or_default()
+            )
+        },
         |a| a.display().to_string(),
     )
 }
@@ -542,6 +596,11 @@ impl Page for Processes {
             None => self.load(),
         }
     }
+    fn again(&self) {
+        if self.open.borrow().is_some() {
+            self.close_app();
+        }
+    }
     fn refreshes(&self) -> bool {
         self.range.get() != Range::Now || self.open.borrow().is_some()
     }
@@ -560,9 +619,12 @@ impl Page for Processes {
             return;
         }
         let s: &Snap = &d.now;
-        if s.groups.is_empty() {
+        // The first reading does not know yet what each one does. What is here already stays until
+        // the next one, which comes at once.
+        if s.groups.is_empty() || (!s.groups_ok && self.filled.get()) {
             return;
         }
+        self.filled.set(s.groups_ok);
         let rate = |b: u64| {
             if b == 0 {
                 "–".into()
@@ -570,18 +632,37 @@ impl Page for Processes {
                 format!("{}/s", human(b))
             }
         };
-        let rows = s
-            .groups
-            .iter()
+        let share = |c: f64| {
+            if s.groups_ok {
+                format!("{c:.1}%")
+            } else {
+                "–".into()
+            }
+        };
+        let size = |m: u64| if m == 0 { "–".into() } else { human_mem(m) };
+        // Rows that say the same do not change places.
+        let said = |c: f64| (c * 10.0).round();
+        let mut groups: Vec<&Group> = s.groups.iter().collect();
+        if s.groups_ok {
+            groups.sort_by_cached_key(|g| (g.name.to_lowercase(), key(g)));
+        }
+        let rows = groups
+            .into_iter()
             .map(|g| {
                 let kid = |p: &monitor::Proc| Row {
                     cols: vec![
-                        format!("{:.1}%", p.cpu),
-                        human_mem(p.mem),
+                        share(p.cpu),
+                        size(p.mem),
                         rate(p.disk),
                         format!("PID {}", p.pid),
                     ],
-                    order: vec![0.0, p.cpu, p.mem as f64, p.disk as f64, f64::from(p.pid)],
+                    order: vec![
+                        0.0,
+                        said(p.cpu),
+                        p.mem as f64,
+                        p.disk as f64,
+                        f64::from(p.pid),
+                    ],
                     path: p.path.clone(),
                     ..Row::new(format!("pid {}", p.pid), p.name.clone())
                 };
@@ -591,14 +672,14 @@ impl Page for Processes {
                         .clone()
                         .map_or_else(|| Icon::Symbol("terminal".into()), Icon::File),
                     cols: vec![
-                        format!("{:.1}%", g.cpu),
-                        human_mem(g.mem),
+                        share(g.cpu),
+                        size(g.mem),
                         rate(g.disk),
                         g.procs.len().to_string(),
                     ],
                     order: vec![
                         0.0,
-                        g.cpu,
+                        said(g.cpu),
                         g.mem as f64,
                         g.disk as f64,
                         g.procs.len() as f64,
@@ -632,11 +713,9 @@ impl Page for Processes {
         self.enable();
     }
     fn search(&self, q: &str) {
-        if self.range.get() == Range::Now {
-            self.list.filter(q);
-        } else {
-            self.apps.filter(q);
-        }
+        // The field stays as it is when the time changes.
+        self.list.filter(q);
+        self.apps.filter(q);
     }
     fn paths(&self) -> Vec<PathBuf> {
         if self.range.get() == Range::Now {
@@ -656,7 +735,14 @@ pub struct Startup {
     toggle: Retained<NSButton>,
     remove: RemoveButton,
     all: RefCell<Vec<Entry>>,
-    fresh: Cell<bool>,
+    /// Counts the times the items were read.
+    turn: Cell<u64>,
+    /// When they were read last, unless something has changed since.
+    at: Cell<Option<Instant>>,
+    /// An item is being switched.
+    flipping: Cell<bool>,
+    /// The page says that there are none.
+    said: Cell<bool>,
     me: Me<Self>,
 }
 
@@ -688,7 +774,10 @@ impl Startup {
             toggle,
             remove,
             all: RefCell::default(),
-            fresh: Cell::new(false),
+            turn: Cell::new(0),
+            at: Cell::new(None),
+            flipping: Cell::new(false),
+            said: Cell::new(false),
             me: me.clone(),
         });
         *me.borrow_mut() = Rc::downgrade(&p);
@@ -706,34 +795,50 @@ impl Startup {
         else {
             return;
         };
-        self.fresh.set(true);
-        if self.all.borrow().is_empty() {
-            self.screen.wait("Reading login and background items");
+        let turn = self.turn.get() + 1;
+        self.turn.set(turn);
+        self.at.set(Some(Instant::now()));
+        if self.screen.is_ready() && self.all.borrow().is_empty() {
+            self.screen.look("Reading login and background items", None);
         }
         let e = env();
         spawn(
             move || startup::list(&e),
             move |v| {
-                *me.all.borrow_mut() = v;
-                if !me.screen.is_changing() {
+                // Something was changed or read again meanwhile.
+                if me.turn.get() == turn && !me.screen.is_changing() {
+                    *me.all.borrow_mut() = v;
                     me.draw();
                 }
             },
         );
     }
 
+    /// Reads them again if that was some time ago, or something has changed. The result of a
+    /// removal stays until the user is done with it.
+    fn wake(&self) {
+        let free = self.screen.is_ready() || self.all.borrow().is_empty();
+        if free && !self.flipping.get() && self.at.get().is_none_or(|t| t.elapsed() > FRESH) {
+            self.load();
+        }
+    }
+
     fn draw(&self) {
         let all = self.all.borrow();
         if all.is_empty() {
-            self.screen.note(Note {
-                symbol: "power",
-                title: "Nothing starts by itself",
-                text: "Apps you add to your login items and background programs show up here.",
-                buttons: vec![],
-                ..Default::default()
-            });
+            // What is said already is not said again.
+            if !self.said.replace(true) {
+                self.screen.note(Note {
+                    symbol: "power",
+                    title: "Nothing starts by itself",
+                    text: "Apps you add to your login items and background programs show up here.",
+                    buttons: vec![],
+                    ..Default::default()
+                });
+            }
             return;
         }
+        self.said.set(false);
         self.screen.ready();
         let e = env();
         let mut rows: Vec<Row> = Vec::new();
@@ -798,8 +903,9 @@ impl Startup {
         let c = self.chosen();
         let on = c.as_ref().is_none_or(|c| c.enabled);
         retitle(&self.toggle, if on { "Turn Off" } else { "Turn On" });
+        let idle = !self.flipping.get();
         self.toggle
-            .setEnabled(c.as_ref().is_some_and(Entry::switchable));
+            .setEnabled(idle && c.as_ref().is_some_and(Entry::switchable));
         // Says why a button is off.
         let tip = c.as_ref().filter(|c| !c.switchable()).map(|_| {
             ns(&tr(
@@ -809,6 +915,9 @@ impl Startup {
         self.toggle.setToolTip(tip.as_deref());
         self.toggle.setHidden(c.is_none());
         self.remove.enable(c.is_some_and(|c| c.removable()), false);
+        if !idle {
+            self.remove.view.setEnabled(false);
+        }
     }
 
     fn flip(&self) {
@@ -819,8 +928,8 @@ impl Startup {
             // macOS knows no login item that is off: it is on the list or not.
             return self.delete(Mode::Recoverable);
         }
-        self.toggle.setEnabled(false);
-        self.remove.view.setEnabled(false);
+        self.flipping.set(true);
+        self.enable();
         let e = env();
         let name = c.name.clone();
         flow::change(
@@ -835,8 +944,10 @@ impl Startup {
                 }
             },
             move |r| {
-                me.load();
+                me.flipping.set(false);
+                me.enable();
                 flow::changed();
+                me.load();
                 if let Err(w) = r {
                     tell(&format!("{name} was not changed"), &format!("{w}."));
                 }
@@ -850,6 +961,8 @@ impl Startup {
         };
         let go = move |c: Entry| {
             let (e, me) = (env(), me.clone());
+            // What is being read now is out of date.
+            me.turn.set(me.turn.get() + 1);
             me.screen.change(&format!("Removing {}", c.name), None);
             let s = me.screen.clone();
             flow::change(
@@ -897,18 +1010,18 @@ impl Page for Startup {
         self.screen.view.clone()
     }
     fn shown(&self) {
-        if !self.fresh.get() {
+        self.wake();
+    }
+    fn returned(&self) {
+        self.wake();
+    }
+    fn refresh(&self) {
+        if !self.flipping.get() {
             self.load();
         }
     }
-    fn refresh(&self) {
-        self.load();
-    }
     fn stale(&self) {
-        // The result of a removal stays until the user is done with it.
-        if self.screen.is_ready() || self.all.borrow().is_empty() {
-            self.fresh.set(false);
-        }
+        self.at.set(None);
     }
     fn search(&self, q: &str) {
         self.list.filter(q);
@@ -920,11 +1033,112 @@ impl Page for Startup {
 
 // ---- Maintenance ----
 
+/// What a task does now, or what came of it.
+enum Turn {
+    Since(Instant),
+    Said(String),
+}
+
+thread_local! {
+    /// By the key of the task. A task goes on when the window is closed.
+    static TURNS: RefCell<HashMap<&'static str, Turn>> = RefCell::default();
+    static TASKS: RefCell<Weak<Maintenance>> = const { RefCell::new(Weak::new()) };
+}
+
+/// Runs a task and shows how it goes on the page, if there is one.
+fn run_task(t: &'static maintenance::About) {
+    let show = || {
+        if let Some(p) = TASKS.with_borrow(Weak::upgrade) {
+            p.paint();
+        }
+    };
+    TURNS.with_borrow_mut(|v| v.insert(t.key, Turn::Since(Instant::now())));
+    let e = env();
+    let work = move || {
+        let run = || maintenance::run(&e, t.task, &Ctl::default());
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+            .unwrap_or_else(|_| Err("the task stopped before it finished".into()))
+    };
+    let done = move |o: Result<String, String>| {
+        let text = match o {
+            Ok(t) => t,
+            Err(w) => format!("{} {}.", tr("This did not work."), tr(&w)),
+        };
+        announce(&text);
+        TURNS.with_borrow_mut(|v| v.insert(t.key, Turn::Said(text)));
+        show();
+    };
+    if t.task == maintenance::Task::VerifyDisk {
+        // It only reads and can take minutes, so Owl may quit meanwhile.
+        spawn(work, done);
+    } else {
+        flow::change(work, done);
+    }
+    show();
+}
+
+/// The parts of the row of a task that change.
+struct Line {
+    key: &'static str,
+    button: Retained<NSButton>,
+    spin: Retained<NSProgressIndicator>,
+    result: Retained<NSTextField>,
+}
+
 pub struct Maintenance {
     view: View,
+    lines: Vec<Line>,
+    /// Counts the seconds while something runs.
+    clock: RefCell<Option<Retained<NSTimer>>>,
 }
 
 impl Maintenance {
+    fn paint(&self) {
+        let mut any = false;
+        TURNS.with_borrow(|v| {
+            for l in &self.lines {
+                let now = v.get(l.key);
+                let text = match now {
+                    Some(Turn::Since(t)) => {
+                        any = true;
+                        // Most are over before anyone wonders.
+                        let secs = t.elapsed().as_secs();
+                        (secs >= 3).then(|| match secs / 60 {
+                            0 => format!("Working for {secs} s"),
+                            m => format!("Working for {m} min {} s", secs % 60),
+                        })
+                    }
+                    Some(Turn::Said(s)) => Some(s.clone()),
+                    None => None,
+                };
+                let busy = matches!(now, Some(Turn::Since(_)));
+                if l.button.isEnabled() == busy {
+                    l.button.setEnabled(!busy);
+                    // SAFETY: no sender is needed.
+                    unsafe {
+                        if busy {
+                            l.spin.startAnimation(None);
+                        } else {
+                            l.spin.stopAnimation(None);
+                        }
+                    }
+                }
+                l.result.setHidden(text.is_none());
+                set(&l.result, &text.unwrap_or_default());
+            }
+        });
+        let mut clock = self.clock.borrow_mut();
+        if any && clock.is_none() {
+            *clock = Some(timer(1.0, true, || {
+                if let Some(p) = TASKS.with_borrow(Weak::upgrade) {
+                    p.paint();
+                }
+            }));
+        } else if !any && let Some(t) = clock.take() {
+            t.invalidate();
+        }
+    }
+
     pub fn new() -> Rc<Self> {
         let intro = para(
             "These tasks still have a real effect on this version of macOS. None of them is needed regularly. Use one when you see the problem it is for.",
@@ -939,6 +1153,7 @@ impl Maintenance {
             right: 20.0,
         });
         let mut rows = Vec::new();
+        let mut lines = Vec::new();
         for t in maintenance::TASKS {
             let icon = mark(t.symbol, 20.0);
             width(&icon, 32.0);
@@ -966,33 +1181,7 @@ impl Maintenance {
             spin.setControlSize(NSControlSize::Small);
             spin.setDisplayedWhenStopped(false);
             let btn = button(t.button, || {});
-            let weak = objc2::rc::Weak::from_retained(&btn);
-            let (s, r) = (spin.clone(), result.clone());
             on(&btn, move || {
-                let Some(b) = weak.load() else { return };
-                let (s, r) = (s.clone(), r.clone());
-                let e = env();
-                let go = move || {
-                    b.setEnabled(false);
-                    // SAFETY: no sender is needed.
-                    unsafe { s.startAnimation(None) };
-                    let (b, s, r, e) = (b.clone(), s.clone(), r.clone(), e.clone());
-                    flow::change(
-                        move || maintenance::run(&e, t.task, &Ctl::default()),
-                        move |o| {
-                            b.setEnabled(true);
-                            // SAFETY: no sender is needed.
-                            unsafe { s.stopAnimation(None) };
-                            let text = match o {
-                                Ok(t) => t,
-                                Err(w) => format!("{} {}.", tr("This did not work."), tr(&w)),
-                            };
-                            set(&r, &text);
-                            r.setHidden(false);
-                            announce(&text);
-                        },
-                    );
-                };
                 if t.key == "snapshots" || t.key == "spotlight" {
                     ask(
                         &format!("{}?", tr(t.title)),
@@ -1001,12 +1190,12 @@ impl Maintenance {
                         t.key == "snapshots",
                         move |i| {
                             if i == 0 {
-                                go();
+                                run_task(t);
                             }
                         },
                     );
                 } else {
-                    go();
+                    run_task(t);
                 }
             });
             btn.setAccessibilityLabel(Some(&ns(&format!("{}: {}", tr(t.button), tr(t.title)))));
@@ -1014,6 +1203,12 @@ impl Maintenance {
             let sp = spacer();
             let r = row(&[&icon, &words, &sp, &spin, &btn], 12.0);
             rows.push(r);
+            lines.push(Line {
+                key: t.key,
+                button: btn,
+                spin,
+                result,
+            });
         }
         let p = cards::grouped(&rows);
         col.addArrangedSubview(&p);
@@ -1025,7 +1220,14 @@ impl Maintenance {
         let scroll = scrolling(&col);
         let view = NSView::new(mtm());
         fill(&scroll, &view, [0.0; 4]);
-        Rc::new(Self { view })
+        let p = Rc::new(Self {
+            view,
+            lines,
+            clock: RefCell::default(),
+        });
+        TASKS.set(Rc::downgrade(&p));
+        p.paint();
+        p
     }
 }
 
@@ -1035,6 +1237,13 @@ impl Page for Maintenance {
     }
     fn refreshes(&self) -> bool {
         false
+    }
+    fn close(&self) {
+        if let Some(t) = self.clock.take() {
+            t.invalidate();
+        }
+        // What was said has been read. What still runs is there when the window opens again.
+        TURNS.with_borrow_mut(|v| v.retain(|_, t| matches!(t, Turn::Since(_))));
     }
 }
 
@@ -1581,6 +1790,8 @@ pub struct History {
     all: RefCell<Vec<(Operation, usize)>>,
     /// The result of an undo is on screen and stays until the user is done with it.
     hold: Cell<bool>,
+    /// The page says that there is nothing.
+    said: Cell<bool>,
     me: Me<Self>,
 }
 
@@ -1614,6 +1825,7 @@ impl History {
             vault,
             all: RefCell::default(),
             hold: Cell::new(false),
+            said: Cell::new(false),
             me: me.clone(),
         });
         *me.borrow_mut() = Rc::downgrade(&p);
@@ -1672,9 +1884,14 @@ impl History {
         }
         let all = self.all.borrow();
         if all.is_empty() {
+            // What is said already is not said again.
+            if self.said.replace(true) {
+                return;
+            }
             self.screen.note(Note { symbol: "clock.arrow.circlepath", title: "Nothing has been removed yet", text: "Everything Owl removes is listed here, and you can put it back while the files still exist.", buttons: vec![], ..Default::default() });
             return;
         }
+        self.said.set(false);
         self.screen.ready();
         let e = env();
         let rows = all
@@ -1842,6 +2059,10 @@ impl Page for History {
         self.screen.view.clone()
     }
     fn shown(&self) {
+        self.load();
+    }
+    /// The Trash may have been emptied meanwhile.
+    fn returned(&self) {
         self.load();
     }
     fn refresh(&self) {

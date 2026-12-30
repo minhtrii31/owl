@@ -370,6 +370,7 @@ impl TopStream {
                 if let Some(stdout) = child.stdout.take() {
                     let mut in_frame = false;
                     let mut frame_rows = HashMap::new();
+                    let mut expected = 0;
                     for line in BufReader::new(stdout).lines() {
                         if s2.load(Relaxed) {
                             break;
@@ -386,11 +387,21 @@ impl TopStream {
                                 ));
                             }
                             in_frame = false;
+                            expected = processes(trimmed);
                         } else if trimmed.starts_with("PID") {
                             in_frame = true;
                             frame_rows.clear();
                         } else if in_frame && let Some((pid, u)) = parse_top_row(&line) {
                             frame_rows.insert(pid, u);
+                            // The list is complete. The next one only begins seconds later.
+                            if frame_rows.len() == expected
+                                && let Ok(mut g) = l2.lock()
+                            {
+                                *g = Some((
+                                    std::time::Instant::now(),
+                                    std::mem::take(&mut frame_rows),
+                                ));
+                            }
                         }
                     }
                     if !s2.load(Relaxed)
@@ -432,6 +443,14 @@ impl Drop for TopStream {
             let _ = w.join();
         }
     }
+}
+
+/// How many processes a list of `top` says it has: "Processes: 512 total, 3 running, ...".
+fn processes(head: &str) -> usize {
+    head.split_whitespace()
+        .nth(1)
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0)
 }
 
 fn parse_top_row(l: &str) -> Option<(i32, Usage)> {
@@ -566,6 +585,20 @@ mod tests {
         assert!(f & P_LP64 != 0, "{f:x}");
         assert!(!translated(std::process::id() as i32));
         assert!(flags(1).is_some(), "of another user");
+    }
+    #[test]
+    fn the_first_list_of_top_does_not_wait_for_the_second() {
+        assert_eq!(
+            processes("Processes: 400 total, 3 running, 2000 threads "),
+            400
+        );
+        assert_eq!(processes("Processes:"), 0);
+        let t = TopStream::start(60);
+        let since = std::time::Instant::now();
+        while t.latest().is_none() && since.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(t.latest().is_some_and(|l| l.1.contains_key(&1)));
     }
     #[test]
     fn reads_top() {

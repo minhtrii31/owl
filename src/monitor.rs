@@ -157,6 +157,9 @@ pub struct Snap {
     /// The connected devices have been read at least once.
     #[serde(skip)]
     pub devices_ok: bool,
+    /// What processes do is known from the second reading on. The first only has their memory.
+    #[serde(skip)]
+    pub groups_ok: bool,
 }
 
 impl Snap {
@@ -292,6 +295,8 @@ pub struct Sampler {
     others: (Option<Instant>, HashMap<i32, proc::Usage>),
     other_cpu: HashMap<i32, f64>,
     ps_prev: (Option<Instant>, HashMap<i32, u64>),
+    /// How often `ps` was asked since processes are wanted.
+    ps_turns: u32,
     top_stream: Option<proc::TopStream>,
     top_at: Option<Instant>,
 }
@@ -461,6 +466,7 @@ impl Sampler {
             others: (None, HashMap::new()),
             other_cpu: HashMap::new(),
             ps_prev: (None, HashMap::new()),
+            ps_turns: 0,
             top_stream: None,
             top_at: None,
         }
@@ -685,6 +691,7 @@ impl Sampler {
             s.watts_soon = s.watts.is_none() && self.energy.is_some();
         }
         if want & PROCS != 0 {
+            s.groups_ok = !self.seen.is_empty();
             s.groups = self.processes(want, s.watts.map_or(0.0, |w| w.gpu));
         } else if !self.known.is_empty() || self.top_stream.is_some() {
             self.gpu_time = None;
@@ -694,6 +701,7 @@ impl Sampler {
             self.others = (None, HashMap::new());
             self.other_cpu = HashMap::new();
             self.ps_prev = (None, HashMap::new());
+            self.ps_turns = 0;
             self.top_stream = None;
             self.top_at = None;
         }
@@ -776,10 +784,14 @@ impl Sampler {
             self.top_at = Some(at);
         }
         // `ps` gives sub-second CPU times for all non-kernel processes at minimal cost.
-        if stale(
-            self.ps_prev.0,
-            if self.other_cpu.len() <= 1 { 2 } else { 6 },
-        ) {
+        // Its first answers follow each other quickly, so that nothing is missing for long.
+        let every = Duration::from_millis(match self.ps_turns {
+            0 | 1 => 400,
+            2 => 2000,
+            _ => 6000,
+        });
+        if self.ps_prev.0.is_none_or(|t| t.elapsed() >= every) {
+            self.ps_turns += 1;
             let now = Instant::now();
             let times = proc::ps_times();
             if let Some(t) = self.ps_prev.0 {
@@ -1022,6 +1034,9 @@ fn end_group(env: &Env, g: &Group, force: bool) -> Result<(), String> {
 
 // ---- history and the sampling thread ----
 
+/// Milliseconds after which the first reading of processes gets one to compare it with.
+const SOON: u64 = 500;
+
 /// Five minutes at the fastest rate.
 const KEEP: usize = 300;
 
@@ -1165,7 +1180,10 @@ impl Monitor {
                         d.serial += 1;
                     }
                     on_tick(&snap);
-                    let ms = u64::from(me.interval_ms.load(Relaxed));
+                    let mut ms = u64::from(me.interval_ms.load(Relaxed));
+                    if want & PROCS != 0 && !snap.groups_ok {
+                        ms = ms.min(SOON);
+                    }
                     if let Ok(g) = me.wake.0.lock()
                         && let Ok((mut g, _)) =
                             me.wake
@@ -1190,6 +1208,14 @@ impl Monitor {
         if (want & !old != 0 || slower)
             && let Ok(mut g) = self.wake.0.lock()
         {
+            *g = true;
+            self.wake.1.notify_all();
+        }
+    }
+
+    /// Measures at once, because something has just changed.
+    pub fn hurry(&self) {
+        if let Ok(mut g) = self.wake.0.lock() {
             *g = true;
             self.wake.1.notify_all();
         }
@@ -1515,6 +1541,19 @@ mod tests {
                 .iter()
                 .any(|p| p.pid == std::process::id() as i32 && p.mem > 0)
         }));
+    }
+
+    #[test]
+    fn what_processes_do_is_known_from_the_second_reading_on() {
+        let mut s = Sampler::new(&Env::real());
+        let first = s.sample(PROCS);
+        assert!(!first.groups_ok && !first.groups.is_empty());
+        assert!(first.groups.iter().all(|g| g.cpu == 0.0 && g.disk == 0));
+        std::thread::sleep(Duration::from_millis(SOON));
+        assert!(s.sample(PROCS).groups_ok);
+        // Nobody wanted them for a while, so there is nothing to compare with again.
+        s.sample(0);
+        assert!(!s.sample(PROCS).groups_ok);
     }
 
     #[test]

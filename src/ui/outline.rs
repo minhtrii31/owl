@@ -109,6 +109,22 @@ impl Row {
         (wrapped(&self.sub, w.max(80.0)) + 31.0).max(46.0)
     }
 
+    /// What the first column shows of it.
+    fn face(&self) -> Self {
+        Self {
+            key: self.key.clone(),
+            title: self.title.clone(),
+            sub: self.sub.clone(),
+            icon: self.icon.clone(),
+            path: self.path.clone(),
+            tip: self.tip.clone(),
+            cols: vec![],
+            order: vec![],
+            kids: vec![],
+            ..*self
+        }
+    }
+
     fn matches(&self, q: &str) -> bool {
         self.title.to_lowercase().contains(q)
             || self.sub.to_lowercase().contains(q)
@@ -139,16 +155,26 @@ impl Item {
 }
 
 struct Parts {
-    check: Retained<NSButton>,
+    /// The three buttons are made for rows that have them. Making a button takes long.
+    check: Lazy,
     big: Flag<bool>,
     image: Retained<NSImageView>,
     /// The colour of the symbol while the row is not selected.
     tint: RefCell<Option<Retained<NSColor>>>,
     title: Retained<NSTextField>,
     sub: Retained<NSTextField>,
-    reveal: Retained<NSButton>,
-    go: Retained<NSButton>,
+    reveal: Lazy,
+    go: Lazy,
     wrap: Flag<bool>,
+    /// What the cell shows now.
+    face: RefCell<Row>,
+}
+
+type Lazy = OnceCell<Retained<NSButton>>;
+
+/// The button, if the row shows it.
+fn shown(b: &Lazy) -> Option<&Retained<NSButton>> {
+    b.get().filter(|b| !b.isHidden())
 }
 
 /// The width of the button that leads on. It is the same in every row, so that they line up.
@@ -183,8 +209,8 @@ define_class!(
             let Some(p) = self.ivars().get() else { return };
             let b = self.bounds().size;
             let mut x = 2.0;
-            if !p.check.isHidden() {
-                p.check.setFrame(rect(x, (b.height - 18.0) / 2.0, 18.0, 18.0));
+            if let Some(c) = shown(&p.check) {
+                c.setFrame(rect(x, (b.height - 18.0) / 2.0, 18.0, 18.0));
                 x += 24.0;
             }
             if !p.image.isHidden() {
@@ -193,14 +219,15 @@ define_class!(
                 x += s + 9.0;
             }
             let mut end = b.width - 4.0;
-            if !p.reveal.isHidden() {
+            if let Some(r) = shown(&p.reveal) {
                 end -= 28.0;
-                p.reveal
-                    .setFrame(rect(end, ((b.height - 28.0) / 2.0).floor(), 28.0, 28.0));
+                r.setFrame(rect(end, ((b.height - 28.0) / 2.0).floor(), 28.0, 28.0));
                 end -= 8.0;
             }
             if p.wrap.get() {
-                p.go.setFrame(rect(end - GO, ((b.height - 24.0) / 2.0).floor(), GO, 24.0));
+                if let Some(g) = shown(&p.go) {
+                    g.setFrame(rect(end - GO, ((b.height - 24.0) / 2.0).floor(), GO, 24.0));
+                }
                 end -= GO + 12.0;
             }
             let w = (end - x).max(10.0);
@@ -224,33 +251,48 @@ impl TitleCell {
         let t: Retained<Self> =
             unsafe { msg_send![super(t), initWithFrame: rect(0.0, 0.0, 200.0, 36.0)] };
         let p = Parts {
-            check: checkbox("", false, |_| {}),
+            check: Lazy::new(),
             big: Flag::new(false),
             image: image_view(None),
             tint: RefCell::default(),
             title: label("", Style::Body),
             sub: label("", Style::Small),
-            reveal: icon_button("folder", "Show in Finder", || {}),
-            go: button("", || {}),
+            reveal: Lazy::new(),
+            go: Lazy::new(),
             wrap: Flag::new(false),
+            face: RefCell::default(),
         };
-        p.check.setAllowsMixedState(true);
         p.title
             .setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
-        for v in [
-            &**p.check as &NSView,
-            &p.image,
-            &p.title,
-            &p.sub,
-            &p.reveal,
-            &p.go,
-        ] {
+        for v in [&*p.image as &NSView, &p.title, &p.sub] {
             t.addSubview(v);
         }
         // SAFETY: outlets of the cell; the views are its subviews.
         unsafe { t.setTextField(Some(&p.title)) };
         let _ = t.ivars().set(p);
         t
+    }
+
+    /// The button, made when a row needs it for the first time and hidden in rows without it.
+    fn need(
+        &self,
+        b: &Lazy,
+        wanted: bool,
+        make: impl FnOnce() -> Retained<NSButton>,
+    ) -> Option<Retained<NSButton>> {
+        if !wanted {
+            if let Some(b) = b.get() {
+                b.setHidden(true);
+            }
+            return None;
+        }
+        let b = b.get_or_init(|| {
+            let b = make();
+            self.addSubview(&b);
+            b
+        });
+        b.setHidden(false);
+        Some(b.clone())
     }
 
     /// Symbols turn white on the selection, like the text beside them.
@@ -264,27 +306,42 @@ impl TitleCell {
         }
     }
 
+    /// The same, unless it is there already.
+    fn renew(&self, r: &Row) {
+        if self
+            .ivars()
+            .get()
+            .is_some_and(|p| *p.face.borrow() != r.face())
+        {
+            self.show(r);
+        }
+    }
+
     fn show(&self, r: &Row) {
         let Some(p) = self.ivars().get() else { return };
-        p.check.setHidden(r.check.is_none());
+        *p.face.borrow_mut() = r.face();
         let place = r.path.clone().filter(|_| r.reveal);
-        p.reveal.setHidden(place.is_none() || r.wrap);
-        if let Some(f) = place.clone() {
-            on(&p.reveal, move || reveal(&f));
+        let show = self.need(&p.reveal, place.is_some() && !r.wrap, || {
+            icon_button("folder", "Show in Finder", || {})
+        });
+        if let (Some(b), Some(f)) = (show, place.clone()) {
+            on(&b, move || reveal(&f));
         }
-        let lead = |title: &str, name: &str| {
-            retitle(&p.go, title);
-            hint(&p.go, name);
-            p.go.setAccessibilityLabel(Some(&ns(&format!("{}, {}", tr(name), r.title))));
-            p.go.setAccessibilityIdentifier(Some(&ns(name)));
-        };
-        p.go.setHidden(r.go.is_none() && !(r.wrap && place.is_some()));
-        if let Some((name, url)) = r.go {
-            lead("Open", name);
-            on(&p.go, move || open_url(url));
-        } else if let Some(f) = place.clone().filter(|_| r.wrap) {
-            lead("Show", "Show in Finder");
-            on(&p.go, move || reveal(&f));
+        let leads = r.go.is_some() || (r.wrap && place.is_some());
+        if let Some(b) = self.need(&p.go, leads, || button("", || {})) {
+            let lead = |title: &str, name: &str| {
+                retitle(&b, title);
+                hint(&b, name);
+                b.setAccessibilityLabel(Some(&ns(&format!("{}, {}", tr(name), r.title))));
+                b.setAccessibilityIdentifier(Some(&ns(name)));
+            };
+            if let Some((name, url)) = r.go {
+                lead("Open", name);
+                on(&b, move || open_url(url));
+            } else if let Some(f) = place {
+                lead("Show", "Show in Finder");
+                on(&b, move || reveal(&f));
+            }
         }
         p.wrap.set(r.wrap && !r.sub.is_empty());
         p.sub
@@ -294,15 +351,16 @@ impl TitleCell {
         } else {
             NSLineBreakMode::ByTruncatingTail
         });
-        if let Some(c) = r.check {
-            p.check.setAllowsMixedState(c == Check::Mixed);
-            p.check.setState(match c {
+        let tick = self.need(&p.check, r.check.is_some(), || checkbox("", false, |_| {}));
+        if let (Some(b), Some(c)) = (tick, r.check) {
+            b.setAllowsMixedState(c == Check::Mixed);
+            b.setState(match c {
                 Check::Off => NSControlStateValueOff,
                 Check::On => NSControlStateValueOn,
                 Check::Mixed => NSControlStateValueMixed,
             });
-            p.check.setEnabled(!r.fixed);
-            p.check.setAccessibilityLabel(Some(&ns(&r.title)));
+            b.setEnabled(!r.fixed);
+            b.setAccessibilityLabel(Some(&ns(&r.title)));
         }
         let (img, tint) = match &r.icon {
             Icon::None => (None, None),
@@ -383,6 +441,8 @@ pub struct State {
     query: RefCell<String>,
     quiet: Flag<bool>,
     sidebar: Flag<bool>,
+    /// The values change every few seconds.
+    live: Flag<bool>,
     sort: Flag<Option<(usize, bool)>>,
     /// The width the rows were last measured for.
     wide: Flag<f64>,
@@ -576,10 +636,10 @@ impl Source {
                     t
                 });
             t.show(&r);
-            if let Some(p) = t.ivars().get() {
+            if let Some(c) = t.ivars().get().and_then(|p| shown(&p.check)) {
                 let (me, it) = (objc2::rc::Weak::from_retained(&retain(self)), retain(i));
-                let b = objc2::rc::Weak::from_retained(&p.check);
-                on(&p.check, move || {
+                let b = objc2::rc::Weak::from_retained(c);
+                on(c, move || {
                     if let (Some(me), Some(b)) = (me.load(), b.load()) {
                         let key = it.ivars().row.borrow().key.clone();
                         me.checked(key, b.state() != NSControlStateValueOff);
@@ -611,13 +671,59 @@ impl Source {
                 t.setIdentifier(Some(&id));
                 t
             });
-        // SAFETY: the outlet was set above.
-        if let Some(l) = unsafe { t.textField() } {
-            let s = r.cols.get(n - 1).map_or("", String::as_str);
-            set_name(&l, s);
-            l.setToolTip(Some(&ns(s)));
-        }
+        value(&t, &r, n);
         Some(Retained::into_super(t))
+    }
+
+    /// Writes new values into the cells that are there.
+    fn renew(&self, v: &Outline) {
+        let r = v.rowsInRect(v.preparedContentRect());
+        for n in r.location..r.location + r.length {
+            let Some(i) = self.at(n) else { continue };
+            let row = i.ivars().row.borrow();
+            for c in 0..v.numberOfColumns() {
+                let cell = v.viewAtColumn_row_makeIfNecessary(c, n as isize, false);
+                match cell.map(|x| x.downcast::<TitleCell>()) {
+                    Some(Ok(t)) => t.renew(&row),
+                    Some(Err(x)) => {
+                        if let Ok(t) = x.downcast::<NSTableCellView>() {
+                            value(&t, &row, c as usize);
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    /// Turns the rows below `parent` from the old into the new order, and leaves alone those that
+    /// stay where they are.
+    fn shift(v: &Outline, parent: Option<&Item>, old: &[Retained<Item>], new: &[Retained<Item>]) {
+        let at = |l: &[Retained<Item>]| l.iter().map(Retained::as_ptr).collect::<Vec<_>>();
+        let parent = parent.map(|p| p as &AnyObject);
+        let none = NSTableViewAnimationOptions::EffectNone;
+        let (gone, steps) = steps(&at(old), &at(new));
+        if !gone.is_empty() {
+            let set = NSMutableIndexSet::new();
+            gone.into_iter().for_each(|n| set.addIndex(n));
+            // SAFETY: the parent belongs to this outline.
+            unsafe { v.removeItemsAtIndexes_inParent_withAnimation(&set, parent, none) };
+        }
+        for s in steps {
+            // SAFETY: as above.
+            unsafe {
+                match s {
+                    Step::Move(a, b) => v.moveItemAtIndex_inParent_toIndex_inParent(
+                        a as isize, parent, b as isize, parent,
+                    ),
+                    Step::Insert(n) => v.insertItemsAtIndexes_inParent_withAnimation(
+                        &NSIndexSet::indexSetWithIndex(n),
+                        parent,
+                        none,
+                    ),
+                }
+            }
+        }
     }
 
     fn view(&self) -> Option<Retained<Outline>> {
@@ -731,11 +837,52 @@ impl Source {
                 .collect()
         }
         let before = s.top.borrow().clone();
+        // Unfolded rows with what was in them, and rows that could not be unfolded.
+        let live = s.live.get() && !before.is_empty();
+        let (mut open, mut flat) = (vec![], vec![]);
+        for i in before.iter().filter(|_| live) {
+            let kids = i.ivars().kids.borrow();
+            if kids.is_empty() {
+                flat.push(i.clone());
+            // SAFETY: the item belongs to this outline.
+            } else if unsafe { v.isItemExpanded(Some(i)) } {
+                open.push((i.clone(), kids.clone()));
+            }
+        }
+        let folds = |i: &Retained<Item>| !i.ivars().kids.borrow().is_empty();
+        let could: Vec<_> = before
+            .iter()
+            .filter(|i| live && folds(i))
+            .cloned()
+            .collect();
         let new = build(rows, &before, &old, &mut same, &mut fresh);
         let picked: Vec<String> = self.rows().into_iter().map(|r| r.key).collect();
-        *s.top.borrow_mut() = new;
+        *s.top.borrow_mut() = new.clone();
         s.quiet.set(true);
-        if same {
+        // Two rows with one key would be one row at two places.
+        let mut once = std::collections::HashSet::new();
+        let live = live && new.iter().all(|i| once.insert(Retained::as_ptr(i)));
+        if live && fresh.is_empty() {
+            if !same {
+                // Rows that slide over each other every few seconds cannot be read.
+                NSAnimationContext::beginGrouping();
+                NSAnimationContext::currentContext().setDuration(0.0);
+                v.beginUpdates();
+                for (i, kids) in &open {
+                    Self::shift(&v, Some(i), kids, &i.ivars().kids.borrow());
+                }
+                Self::shift(&v, None, &before, &new);
+                v.endUpdates();
+                NSAnimationContext::endGrouping();
+                // Only now does the triangle in front come or go.
+                let turned = flat.iter().filter(|i| folds(i));
+                for i in turned.chain(could.iter().filter(|i| !folds(i))) {
+                    // SAFETY: the item belongs to this outline, or is ignored.
+                    unsafe { v.reloadItem_reloadChildren(Some(i), true) };
+                }
+            }
+            self.renew(&v);
+        } else if same {
             // Only values changed: update what is on screen, keep focus and scrolling untouched.
             let r = v.rowsInRect(v.visibleRect());
             let all = NSIndexSet::indexSetWithIndexesInRange(r);
@@ -772,6 +919,79 @@ impl Source {
             }
         }
     }
+}
+
+/// Shows a value in a cell of its column.
+fn value(t: &NSTableCellView, r: &Row, n: usize) {
+    // SAFETY: the outlet is set when the cell is made.
+    if let Some(l) = unsafe { t.textField() } {
+        let s = r.cols.get(n.wrapping_sub(1)).map_or("", String::as_str);
+        if l.stringValue().to_string() != s || l.toolTip().is_none() {
+            l.setStringValue(&ns(s));
+            l.setToolTip(Some(&ns(s)));
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// From a place to the place it has afterwards.
+    Move(usize, usize),
+    Insert(usize),
+}
+
+/// How one order becomes another: what to take out first, and then what to do one after the other.
+/// As many rows as possible stay where they are.
+fn steps<T: Copy + Eq + std::hash::Hash>(old: &[T], new: &[T]) -> (Vec<usize>, Vec<Step>) {
+    let target: HashMap<T, usize> = new.iter().enumerate().map(|(n, k)| (*k, n)).collect();
+    let gone = (0..old.len())
+        .filter(|n| !target.contains_key(&old[*n]))
+        .collect();
+    let mut now: Vec<T> = old
+        .iter()
+        .copied()
+        .filter(|k| target.contains_key(k))
+        .collect();
+    // The longest run of rows that are in the right order already.
+    let places: Vec<usize> = now.iter().map(|k| target[k]).collect();
+    let (mut ends, mut before): (Vec<usize>, Vec<Option<usize>>) = (vec![], vec![]);
+    for (n, p) in places.iter().enumerate() {
+        let len = ends.partition_point(|e| places[*e] < *p);
+        before.push(len.checked_sub(1).map(|l| ends[l]));
+        match ends.get_mut(len) {
+            Some(e) => *e = n,
+            None => ends.push(n),
+        }
+    }
+    let mut stays = std::collections::HashSet::new();
+    let mut n = ends.last().copied();
+    while let Some(x) = n {
+        stays.insert(now[x]);
+        n = before[x];
+    }
+    let here: std::collections::HashSet<T> = now.iter().copied().collect();
+    let mut steps = vec![];
+    // Where the row before this one is.
+    let mut last: Option<T> = None;
+    for k in new {
+        let place = |now: &[T], k: T| now.iter().position(|x| *x == k);
+        if !stays.contains(k) {
+            let from = here.contains(k).then(|| place(&now, *k)).flatten();
+            if let Some(f) = from {
+                now.remove(f);
+            }
+            let to = last.and_then(|l| place(&now, l)).map_or(0, |n| n + 1);
+            now.insert(to, *k);
+            match from {
+                Some(f) if f != to => steps.push(Step::Move(f, to)),
+                Some(_) => {}
+                None => steps.push(Step::Insert(to)),
+            }
+        }
+        last = Some(*k);
+    }
+    debug_assert!(now.iter().eq(new.iter()));
+    (gone, steps)
 }
 
 define_class!(
@@ -989,6 +1209,11 @@ impl List {
         self.src.rebuild();
     }
 
+    /// For values that change every few seconds: only rows that change place are touched.
+    pub fn live(&self) {
+        self.src.ivars().live.set(true);
+    }
+
     pub fn filter(&self, q: &str) {
         let q = q.trim().to_lowercase();
         if *self.src.ivars().query.borrow() != q {
@@ -1060,5 +1285,67 @@ impl List {
     }
     pub fn on_menu(&self, f: impl Fn(&Row) -> Vec<Retained<NSMenuItem>> + 'static) {
         *self.src.ivars().events.menu.borrow_mut() = Some(Rc::new(f));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Does what the steps say.
+    fn walk(old: &[u32], new: &[u32]) -> (Vec<u32>, usize) {
+        let (gone, steps) = steps(old, new);
+        let mut v: Vec<u32> = (0..old.len())
+            .filter(|n| !gone.contains(n))
+            .map(|n| old[n])
+            .collect();
+        let count = steps.len();
+        for s in steps {
+            match s {
+                Step::Move(a, b) => {
+                    let k = v.remove(a);
+                    v.insert(b, k);
+                }
+                Step::Insert(n) => v.insert(n, *new.iter().find(|k| !v.contains(k)).unwrap()),
+            }
+        }
+        (v, count)
+    }
+
+    #[test]
+    fn one_order_becomes_another() {
+        let all: Vec<u32> = (0..60).collect();
+        // One row from the top to the end is one step, not sixty.
+        let mut down = all.clone();
+        let first = down.remove(0);
+        down.push(first);
+        assert_eq!(walk(&all, &down), (down.clone(), 1));
+        assert_eq!(walk(&all, &all), (all.clone(), 0));
+        assert_eq!(walk(&[], &all), (all.clone(), 60));
+        assert_eq!(walk(&all, &[]), (vec![], 0));
+        let mut x = 7u32;
+        let mut order = all;
+        for _ in 0..200 {
+            let mut next = order.clone();
+            for _ in 0..9 {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let (a, b) = (x as usize >> 8, x as usize >> 16);
+                match x >> 5 & 3 {
+                    0 if next.len() > 5 => {
+                        next.remove(a % next.len());
+                    }
+                    1 => next.insert(a % next.len(), x | 1 << 31),
+                    _ => {
+                        let k = next.remove(a % next.len());
+                        next.insert(b % (next.len() + 1), k);
+                    }
+                }
+            }
+            next.dedup();
+            let mut seen = std::collections::HashSet::new();
+            next.retain(|k| seen.insert(*k));
+            assert_eq!(walk(&order, &next).0, next);
+            order = next;
+        }
     }
 }

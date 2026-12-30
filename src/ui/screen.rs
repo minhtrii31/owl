@@ -255,11 +255,6 @@ impl Screen {
         self.progress(title, ctl, true);
     }
 
-    /// The same for something short that cannot be stopped.
-    pub fn wait(&self, title: &str) {
-        self.progress(title, None, false);
-    }
-
     /// The same for work that changes files. Without `ctl` it cannot be stopped.
     pub fn change(&self, title: &str, ctl: Option<&Ctl>) {
         self.progress(title, ctl, false);

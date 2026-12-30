@@ -22,6 +22,11 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - Optimize shows the state of the Mac and its settings at once, and what is running a few seconds later. It goes on measuring while you look at another page. Its last result is there when you come back or open the window again, and is renewed while you read it.
 - Optimize shows how busy the processor is, and says the same about it as the menu bar.
 - Optimize names the part of macOS that works the hardest, also when the Mac is hot.
+- Processes shows what each app uses half a second after you open it. When you come back, the list you left is there until then.
+- Processes follows the Mac without holding up the window, keeps your place in the list, and uses less of the processor itself.
+- Quit in Processes says that the app is quitting. Force Quit stays available meanwhile.
+- Startup and History renew themselves when you come back to them or to Owl.
+- Maintenance says how long a task has been running. A task still shows as running after you closed the window and opened it again, and Owl can quit during a disk check.
 
 ### Fixed
 - Optimize could leave out an app without a window that kept the processor busy, and say that nothing works hard.
@@ -39,6 +44,11 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - Disk forgot which disk or folder to look at when you left it during the first scan, and missed files that changed while it was reading.
 - Looking again in Duplicates forgot which copy you had chosen to keep.
 - A duplicate is only removed when it and the copy that stays were both compared in the scan you see.
+- Processes showed 0% for every app at first, and system processes only seconds later.
+- Search in Processes was forgotten when you changed between Now, Today and 7 Days, and Today and 7 Days had no button to look again.
+- Choosing Processes in the sidebar did not lead back from the page of an app.
+- The top of Processes moved when you changed between Now, Today and 7 Days.
+- Maintenance kept showing the last result of a task while it ran again.
 
 ## [1.4.0] - 2026-12-30
 
