@@ -4,14 +4,15 @@ use super::flow::{self, RemoveButton};
 use super::items::{group_check, item_row};
 use super::kit::*;
 use super::outline::{Check, Icon, List, Row, col};
-use super::screen::{self, Note, Screen};
+use super::screen::{self, FRESH, Note, Screen};
 use super::{Page, app, env};
 use crate::fsutil::{self, Ctl, human};
 use crate::i18n::tr;
 use crate::identity::{self, App};
 use crate::item::Item;
 use crate::journal::Mode;
-use crate::uninstall::{self, Left, Outcome, Plan};
+use crate::ops::Report;
+use crate::uninstall::{self, After, Left, Outcome, Picks, Plan};
 use objc2::rc::Retained;
 use objc2::{MainThreadOnly, msg_send};
 use objc2_app_kit::*;
@@ -20,13 +21,22 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+/// So many apps are shown at once when they are chosen again.
+const KEPT: usize = 4;
 
 pub struct Apps {
     view: View,
     list: List,
     apps: RefCell<Vec<App>>,
-    sizes: RefCell<HashMap<PathBuf, u64>>,
-    fresh: Cell<bool>,
+    /// Each with the version it was measured for.
+    sizes: RefCell<HashMap<PathBuf, (String, u64)>>,
+    /// Counts the times the list was read. What an earlier one found is not shown any more.
+    turn: Cell<u64>,
+    /// The list changes, and with it what is chosen, though nobody chose anything.
+    filling: Cell<bool>,
     wait: RefCell<Option<Retained<NSTimer>>>,
     pub pane: Rc<Pane>,
     me: RefCell<std::rc::Weak<Self>>,
@@ -47,10 +57,44 @@ pub struct Pane {
     remove: RemoveButton,
     paths: RefCell<Vec<PathBuf>>,
     pub plans: RefCell<Vec<Plan>>,
+    /// What the user selected by hand in these plans.
+    picks: RefCell<Picks>,
+    /// The apps looked at before, the last one first.
+    kept: RefCell<Vec<Kept>>,
     serial: Cell<u64>,
+    /// The search that runs now.
+    ctl: RefCell<Ctl>,
+    /// The page says that it looks for the apps, and the search has yet to start.
+    begun: Cell<bool>,
+    /// The plans on the page are looked at once more.
+    renewing: Cell<bool>,
+    /// Remove was pressed meanwhile.
+    wish: Cell<Option<Mode>>,
+    at: Cell<Option<Instant>>,
+    /// The result of a removal is on the page.
+    result: Cell<bool>,
+    /// The check for what is left, while the result can be read already.
+    check: RefCell<Option<Running>>,
+    /// Told when the list of apps is out of date.
+    moved: Slot<dyn Fn()>,
     /// Told when apps were removed or put back.
     after: Slot<dyn Fn()>,
     me: RefCell<std::rc::Weak<Self>>,
+}
+
+struct Kept {
+    paths: Vec<PathBuf>,
+    reset: bool,
+    plans: Vec<Plan>,
+    picks: Picks,
+}
+
+#[derive(Clone)]
+struct Running {
+    skip: Ctl,
+    hold: flow::Hold,
+    /// Undo was pressed: what to put back as soon as the check has ended.
+    undo: Rc<RefCell<Option<Vec<u64>>>>,
 }
 
 impl Apps {
@@ -82,7 +126,8 @@ impl Apps {
             list,
             apps: RefCell::default(),
             sizes: RefCell::default(),
-            fresh: Cell::new(false),
+            turn: Cell::new(0),
+            filling: Cell::new(false),
             wait: RefCell::default(),
             pane,
             me: RefCell::default(),
@@ -91,22 +136,36 @@ impl Apps {
         let w = Rc::downgrade(&p);
         p.list.on_select(move |k| {
             let Some(p) = w.upgrade() else { return };
-            // Moving through the list with the arrow keys should not start a search for every app passed.
-            if let Some(t) = p.wait.borrow_mut().take() {
-                t.invalidate();
-            }
             let pane = p.pane.clone();
-            // The result of a removal must be seen first; "Done" then opens what is chosen here.
             if pane.screen.is_changing() {
                 return;
             }
-            let k: Vec<PathBuf> = k.into_iter().map(PathBuf::from).collect();
-            if k == *pane.paths.borrow() {
+            // A result stays until the user is done with it or chooses another app.
+            if pane.result.get() && (p.filling.get() || k.is_empty()) {
                 return;
             }
-            let t = later(0.25, move || pane.open(k.clone()));
+            let k: Vec<PathBuf> = k.into_iter().map(PathBuf::from).collect();
+            if k == *pane.paths.borrow() && !pane.result.get() {
+                return;
+            }
+            if let Some(t) = p.wait.borrow_mut().take() {
+                t.invalidate();
+            }
+            pane.turn_to(k.clone(), &p.apps.borrow());
+            // Moving through the list with the arrow keys should not start a search for every app passed.
+            let t = later(0.12, move || {
+                if *pane.paths.borrow() == k && !pane.result.get() {
+                    pane.scan();
+                }
+            });
             *p.wait.borrow_mut() = Some(t);
         });
+        let w = Rc::downgrade(&p);
+        *p.pane.moved.borrow_mut() = Some(Rc::new(move || {
+            if let Some(p) = w.upgrade() {
+                p.load(false);
+            }
+        }));
         let w = Rc::downgrade(&p);
         *p.pane.after.borrow_mut() = Some(Rc::new(move || {
             if let Some(p) = w.upgrade() {
@@ -119,30 +178,45 @@ impl Apps {
                     .collect();
                 v.retain(|a| fsutil::exists(a));
                 p.pane.open(v);
-                p.load();
+                p.load(false);
             }
         }));
         p.pane.open(vec![]);
         p
     }
 
-    fn load(&self) {
-        self.fresh.set(true);
+    /// Reads which apps there are. The list stays as it is meanwhile. With `all` every app is
+    /// measured again, not only what is new.
+    fn load(&self, all: bool) {
         let Some(me) = self.me.borrow().upgrade() else {
             return;
         };
+        let turn = self.turn.get() + 1;
+        self.turn.set(turn);
         let e = env();
         spawn(
             move || identity::installed(&e),
             move |v| {
-                *me.apps.borrow_mut() = v.clone();
+                if me.turn.get() != turn {
+                    return;
+                }
+                me.apps.borrow_mut().clone_from(&v);
                 me.draw();
-                let known = me.sizes.borrow().clone();
+                let new: Vec<App> = {
+                    let known = me.sizes.borrow();
+                    let same = |a: &App| known.get(&a.path).is_some_and(|s| s.0 == a.version);
+                    v.into_iter().filter(|a| all || !same(a)).collect()
+                };
+                if new.is_empty() {
+                    return;
+                }
                 spawn(
                     move || {
-                        v.into_iter()
-                            .filter(|a| !known.contains_key(&a.path))
-                            .map(|a| (a.path.clone(), fsutil::size(&a.path)))
+                        new.into_iter()
+                            .map(|a| {
+                                let size = fsutil::size(&a.path);
+                                (a.path, (a.version, size))
+                            })
                             .collect::<Vec<_>>()
                     },
                     move |s| {
@@ -156,27 +230,30 @@ impl Apps {
 
     fn draw(&self) {
         let sizes = self.sizes.borrow();
-        self.list.set(
-            self.apps
-                .borrow()
-                .iter()
-                .map(|a| {
-                    let s = sizes.get(&a.path).copied();
-                    Row {
-                        sub: if a.version.is_empty() {
-                            a.id.clone()
-                        } else {
-                            format!("Version {}", a.version)
-                        },
-                        icon: Icon::File(a.path.clone()),
-                        cols: vec![s.map_or_else(|| "…".into(), human)],
-                        order: vec![0.0, s.unwrap_or(0) as f64],
-                        path: Some(a.path.clone()),
-                        ..Row::new(a.path.to_string_lossy(), a.name.clone())
-                    }
-                })
-                .collect(),
-        );
+        let rows = self
+            .apps
+            .borrow()
+            .iter()
+            .map(|a| {
+                let s = sizes.get(&a.path).map(|s| s.1);
+                Row {
+                    sub: if a.version.is_empty() {
+                        a.id.clone()
+                    } else {
+                        format!("Version {}", a.version)
+                    },
+                    icon: Icon::File(a.path.clone()),
+                    cols: vec![s.map_or_else(|| "…".into(), human)],
+                    order: vec![0.0, s.unwrap_or(0) as f64],
+                    path: Some(a.path.clone()),
+                    ..Row::new(a.path.to_string_lossy(), a.name.clone())
+                }
+            })
+            .collect();
+        drop(sizes);
+        self.filling.set(true);
+        self.list.set(rows);
+        self.filling.set(false);
     }
 
     /// Shows what belongs to apps that were dropped or opened with Owl.
@@ -193,21 +270,22 @@ impl Page for Apps {
         self.view.clone()
     }
     fn shown(&self) {
-        if !self.fresh.get() {
-            self.load();
-        }
+        self.load(false);
+        self.pane.renew();
+    }
+    fn returned(&self) {
+        self.shown();
     }
     fn refresh(&self) {
-        self.sizes.borrow_mut().clear();
-        self.load();
-        let p = self.pane.paths.borrow().clone();
-        if !self.pane.screen.is_busy() {
-            self.pane.paths.borrow_mut().clear();
-            self.pane.open(p);
+        self.load(true);
+        if !self.pane.screen.is_busy() && !self.pane.result.get() {
+            self.pane.scan();
         }
     }
-    fn stale(&self) {
-        self.fresh.set(false);
+    fn close(&self) {
+        if !self.pane.screen.is_changing() {
+            self.pane.leave();
+        }
     }
     fn search(&self, q: &str) {
         self.list.filter(q);
@@ -267,6 +345,8 @@ impl Pane {
         let s = slot.clone();
         on(&pick, move || {
             if let Some(p) = s.borrow().upgrade() {
+                p.put_away();
+                p.show_kept();
                 p.scan();
             }
         });
@@ -320,7 +400,17 @@ impl Pane {
             remove,
             paths: RefCell::default(),
             plans: RefCell::default(),
+            picks: RefCell::default(),
+            kept: RefCell::default(),
             serial: Cell::new(0),
+            ctl: RefCell::default(),
+            begun: Cell::new(false),
+            renewing: Cell::new(false),
+            wish: Cell::new(None),
+            at: Cell::new(None),
+            result: Cell::new(false),
+            check: RefCell::default(),
+            moved: RefCell::default(),
             after: RefCell::default(),
             me: RefCell::default(),
         });
@@ -339,22 +429,127 @@ impl Pane {
         if self.screen.is_changing() {
             return;
         }
-        self.screen.cancel();
+        self.turn_to(paths, &[]);
+        self.scan();
+    }
+
+    /// Shows at once which apps are chosen, and what is known about them from before.
+    fn turn_to(&self, paths: Vec<PathBuf>, known: &[App]) {
+        self.leave();
         if *self.paths.borrow() != paths {
             // A choice made for one app must not carry over to the next.
             self.pick.setSelectedSegment(0);
         }
         *self.paths.borrow_mut() = paths;
-        self.scan();
+        if self.show_kept() {
+            return;
+        }
+        let paths = self.paths.borrow();
+        let Some(first) = paths.first() else { return };
+        let app = known.iter().find(|a| a.path == *first);
+        self.icon.setImage(Some(&*file_icon(first, 64.0)));
+        if paths.len() == 1 {
+            let name = app.map_or_else(|| fsutil::app_name(first), |a| a.name.clone());
+            set_name(&self.name, &name);
+        } else {
+            set(&self.name, &fsutil::count(paths.len(), "app"));
+        }
+        match app.filter(|_| paths.len() == 1) {
+            Some(a) => set(&self.about, &format!("Version {}  ·  {}", a.version, a.id)),
+            None => set_name(&self.about, " "),
+        }
+        self.vendor.setHidden(true);
+        self.facts.setHidden(true);
+        let ctl = Ctl::default();
+        self.ctl.replace(ctl.clone());
+        self.screen.look(&self.looking(), Some(&ctl));
+        self.begun.set(true);
+    }
+
+    fn looking(&self) -> String {
+        let paths = self.paths.borrow();
+        let what = if let [one] = &paths[..] {
+            fsutil::app_name(one)
+        } else {
+            fsutil::count(paths.len(), "app")
+        };
+        format!("Looking for everything that belongs to {what}")
+    }
+
+    /// Ends what still runs for the apps on the page and puts what is known about them away.
+    fn leave(&self) {
+        self.serial.set(self.serial.get() + 1);
+        self.begun.set(false);
+        self.ctl.borrow().stop();
+        if let Some(c) = self.check.take() {
+            c.skip.stop();
+        }
+        self.result.set(false);
+        self.put_away();
+    }
+
+    fn put_away(&self) {
+        self.renewing.set(false);
+        self.wish.set(None);
+        let (plans, picks) = (self.plans.take(), self.picks.take());
+        let Some(first) = plans.first() else { return };
+        let (paths, reset) = (
+            plans.iter().map(|p| p.identity.app.path.clone()).collect(),
+            first.reset,
+        );
+        let mut kept = self.kept.borrow_mut();
+        kept.retain(|k| k.paths != paths || k.reset != reset);
+        kept.insert(
+            0,
+            Kept {
+                paths,
+                reset,
+                plans,
+                picks,
+            },
+        );
+        kept.truncate(KEPT);
+    }
+
+    /// Shows what an earlier look at the same apps found. It still has to be renewed.
+    fn show_kept(&self) -> bool {
+        let found = {
+            let mut kept = self.kept.borrow_mut();
+            let (paths, reset) = (self.paths.borrow(), self.reset());
+            let same = |k: &Kept| k.paths == *paths && k.reset == reset;
+            kept.iter().position(same).map(|n| kept.remove(n))
+        };
+        let Some(k) = found else { return false };
+        *self.plans.borrow_mut() = k.plans;
+        *self.picks.borrow_mut() = k.picks;
+        self.screen.ready();
+        self.draw();
+        self.renewing.set(true);
+        set(&self.text, "Checking again");
+        true
     }
 
     fn reset(&self) -> bool {
         self.pick.selectedSegment() == 1
     }
 
+    /// Looks again when what the page shows is no longer new.
+    fn renew(&self) {
+        let old = self.at.get().is_none_or(|t| t.elapsed() > FRESH);
+        if old && self.screen.is_ready() && !self.plans.borrow().is_empty() {
+            self.scan();
+        }
+    }
+
+    /// Looks for everything that belongs to the apps. What is on the page stays there meanwhile.
     fn scan(&self) {
-        self.serial.set(self.serial.get() + 1);
-        self.screen.cancel();
+        let turn = self.serial.get() + 1;
+        self.serial.set(turn);
+        // The page may show already that it looks for these apps.
+        let begun = self.screen.is_busy() && self.begun.take();
+        if !begun {
+            self.ctl.borrow().stop();
+        }
         let paths = self.paths.borrow().clone();
         let Some(me) = self.me.borrow().upgrade() else {
             return;
@@ -369,17 +564,21 @@ impl Pane {
                 ..Default::default() });
             return;
         }
-        let ctl = Ctl::default();
-        let what = if paths.len() == 1 {
-            fsutil::name(&paths[0]).trim_end_matches(".app").to_owned()
+        let ctl = if begun {
+            self.ctl.borrow().clone()
         } else {
-            fsutil::count(paths.len(), "app")
+            Ctl::default()
         };
-        self.screen.work(
-            &format!("Looking for everything that belongs to {what}"),
-            &ctl,
-        );
-        let (e, reset, n, c) = (env(), self.reset(), self.serial.get(), ctl.clone());
+        self.ctl.replace(ctl.clone());
+        let known = self.screen.is_ready() && !self.plans.borrow().is_empty();
+        self.renewing.set(known);
+        if known {
+            set(&self.text, "Checking again");
+        } else if !begun {
+            self.plans.borrow_mut().clear();
+            self.screen.look(&self.looking(), Some(&ctl));
+        }
+        let (e, reset, c, all) = (env(), self.reset(), ctl.clone(), paths.clone());
         spawn(
             move || {
                 if reset {
@@ -392,16 +591,34 @@ impl Pane {
                 }
             },
             move |r| {
-                if me.serial.get() != n {
+                if me.serial.get() != turn {
                     return;
                 }
+                me.renewing.set(false);
+                let wish = me.wish.take();
                 match r {
-                    Ok(p) => {
+                    Ok(mut p) => {
+                        me.picks.borrow().apply(&mut p);
                         *me.plans.borrow_mut() = p;
-                        me.screen.ready();
+                        me.at.set(Some(Instant::now()));
+                        if !me.screen.is_ready() {
+                            me.screen.ready();
+                        }
                         me.draw();
+                        if let Some(mode) = wish {
+                            me.go(mode);
+                        }
+                    }
+                    // Something else removed it. The list is read again, and it is gone there too.
+                    Err(_) if !ctl.stopped() && !all.iter().all(|p| fsutil::exists(p)) => {
+                        me.plans.borrow_mut().clear();
+                        let f = me.after.borrow().clone();
+                        if let Some(f) = f {
+                            f();
+                        }
                     }
                     Err(why) => {
+                        me.plans.borrow_mut().clear();
                         let m = me.clone();
                         let again = button("Look Again", move || m.scan());
                         let (symbol, title, text) = if ctl.stopped() {
@@ -673,32 +890,22 @@ impl Pane {
 
     fn check(&self, key: &str, on: bool) {
         let mut plans = self.plans.borrow_mut();
-        if let Some((n, k)) = key.split_once('/')
-            && let Some(p) = n.parse::<usize>().ok().and_then(|n| plans.get_mut(n))
-        {
-            if k == "files" {
-                p.items.iter_mut().for_each(|i| i.select_with_all(on));
-            } else if k == "regs" {
-                // Keychain items hold secrets and cannot come back, so each is chosen by hand.
-                p.regs
-                    .iter_mut()
-                    .filter(|r| !on || !r.is_keychain())
-                    .for_each(|r| r.selected = on && r.blocked.is_none());
-            } else if let Some(x) = k.strip_prefix('r').and_then(|x| x.parse::<usize>().ok()) {
-                if let Some(r) = p.regs.get_mut(x) {
-                    r.selected = on && r.blocked.is_none();
-                }
-            } else if let Some(x) = k.strip_prefix('i')
-                && let Some(i) = p.items.iter_mut().find(|i| i.path.to_string_lossy() == x)
-            {
-                i.selected = on && i.blocked.is_none();
-            }
-        }
+        self.picks
+            .borrow_mut()
+            .change(&mut plans, |plans| select(plans, key, on));
         drop(plans);
         self.draw();
+        if self.renewing.get() {
+            set(&self.text, "Checking again");
+        }
     }
 
     fn go(&self, mode: Mode) {
+        // The question names the apps that will quit, so it needs to know what is open now.
+        if self.renewing.get() {
+            self.wish.set(Some(mode));
+            return;
+        }
         let mut plans = self.plans.borrow().clone();
         if !plans.iter().any(Plan::stays) || plans.iter().all(Plan::stays) {
             return self.confirm(plans, mode);
@@ -707,7 +914,7 @@ impl Pane {
             return;
         };
         let ctl = Ctl::default();
-        self.screen.work("Checking what the apps share", &ctl);
+        self.screen.look("Checking what the apps share", Some(&ctl));
         let (e, n, c) = (env(), self.serial.get(), ctl.clone());
         spawn(
             move || {
@@ -814,15 +1021,123 @@ impl Pane {
         };
         let ctl = Ctl::default();
         self.screen.change("Removing", Some(&ctl));
-        self.serial.set(self.serial.get() + 1);
-        let (e, p) = (env(), plans.clone());
-        flow::change(
-            move || uninstall::run(&e, &p, mode, force, &ctl),
-            move |o| me.finished(plans, mode, o),
+        let turn = self.serial.get() + 1;
+        self.serial.set(turn);
+        let check = Running {
+            skip: Ctl::default(),
+            hold: flow::Hold::default(),
+            undo: Rc::default(),
+        };
+        // An app that stays needs no check, and its data comes back when it is opened.
+        let reset = plans.iter().any(|p| p.reset);
+        if reset {
+            check.skip.stop();
+        }
+        *self.check.borrow_mut() = Some(check.clone());
+        let report: Arc<Mutex<Option<Report>>> = Arc::default();
+        let told = Rc::new(Cell::new(false));
+        let show = {
+            let (me, check, told, report) =
+                (me.clone(), check.clone(), told.clone(), report.clone());
+            move || {
+                let r = report.lock().ok().and_then(|mut r| r.take());
+                if let Some(r) = r {
+                    told.set(true);
+                    me.removed(&r, mode, &check, reset);
+                }
+            }
+        };
+        let show = Rc::new(show);
+        let s = show.clone();
+        let peek = timer(0.05, true, move || s());
+        let (e, p, skip) = (env(), plans.clone(), check.skip.clone());
+        flow::change_held(
+            &check.hold.clone(),
+            move || {
+                let after = After {
+                    told: &|r| {
+                        if let Ok(mut to) = report.lock() {
+                            *to = Some(r.clone());
+                        }
+                    },
+                    skip: &skip,
+                };
+                uninstall::run_telling(&e, &p, mode, force, &ctl, &after)
+            },
+            move |o| {
+                peek.invalidate();
+                show();
+                if let Some(ids) = check.undo.take() {
+                    let after = me.after.borrow().clone();
+                    me.check.take();
+                    me.result.set(true);
+                    flow::undo(&me.screen, ids, after.unwrap_or_else(|| Rc::new(|| {})));
+                } else if me.serial.get() == turn {
+                    me.check.take();
+                    if !(told.get() && reset) {
+                        me.finished(plans, mode, o, told.get());
+                    }
+                }
+            },
         );
     }
 
-    fn finished(&self, plans: Vec<Plan>, mode: Mode, o: Outcome) {
+    /// Everything is removed. Only the check for what is left still runs, and nobody has to wait for it.
+    fn removed(&self, r: &Report, mode: Mode, check: &Running, reset: bool) {
+        let Some(me) = self.me.borrow().upgrade() else {
+            return;
+        };
+        self.result.set(true);
+        self.plans.borrow_mut().clear();
+        self.picks.take();
+        self.kept.borrow_mut().clear();
+        let after = (self.after.borrow().clone()).unwrap_or_else(|| Rc::new(|| {}));
+        if reset {
+            flow::done(&self.screen, r, mode, after);
+        } else {
+            flow::changed();
+            let a = after.clone();
+            let mut buttons = vec![main_button("Done", move || a())];
+            if mode == Mode::Recoverable && !r.ids.is_empty() {
+                let (ids, check) = (r.ids.clone(), check.clone());
+                buttons.insert(
+                    0,
+                    button("Undo", move || {
+                        check.skip.stop();
+                        check.hold.take();
+                        *check.undo.borrow_mut() = Some(ids.clone());
+                        me.screen.change("Putting everything back", None);
+                    }),
+                );
+            }
+            let bad = fsutil::count(r.failed.len(), "item");
+            let text = if r.cancelled {
+                "You stopped before everything was done.".into()
+            } else if r.failed.is_empty() {
+                String::new()
+            } else {
+                format!("{bad} could not be removed.")
+            };
+            let (symbol, tint) = flow::sign(r.failed.is_empty() && !r.cancelled);
+            self.screen.note(Note {
+                symbol,
+                tint: Some(tint),
+                title: &flow::sum(r, mode),
+                text: &text,
+                working: Some("Checking whether anything is left"),
+                buttons,
+                ..Default::default()
+            });
+        }
+        let f = self.moved.borrow().clone();
+        if let Some(f) = f {
+            f();
+        }
+        check.hold.let_go();
+    }
+
+    /// `told`: the result is on the page already, and other pages know about it.
+    fn finished(&self, plans: Vec<Plan>, mode: Mode, o: Outcome, told: bool) {
         let Some(me) = self.me.borrow().upgrade() else {
             return;
         };
@@ -848,11 +1163,14 @@ impl Pane {
             .borrow()
             .clone()
             .unwrap_or_else(|| Rc::new(|| {}));
+        self.result.set(true);
         if o.residue.is_empty() || plans.iter().any(|p| p.reset) {
             flow::done(&self.screen, &o.report, mode, after);
             return;
         }
-        flow::changed();
+        if !told {
+            flow::changed();
+        }
         let r = &o.report;
         let clean = o
             .residue
@@ -966,7 +1284,33 @@ impl Pane {
             text: &text,
             buttons,
             list,
+            ..Default::default()
         });
+    }
+}
+
+/// Selects or deselects what this row of the list stands for.
+fn select(plans: &mut [Plan], key: &str, on: bool) {
+    if let Some((n, k)) = key.split_once('/')
+        && let Some(p) = n.parse::<usize>().ok().and_then(|n| plans.get_mut(n))
+    {
+        if k == "files" {
+            p.items.iter_mut().for_each(|i| i.select_with_all(on));
+        } else if k == "regs" {
+            // Keychain items hold secrets and cannot come back, so each is chosen by hand.
+            p.regs
+                .iter_mut()
+                .filter(|r| !on || !r.is_keychain())
+                .for_each(|r| r.selected = on && r.blocked.is_none());
+        } else if let Some(x) = k.strip_prefix('r').and_then(|x| x.parse::<usize>().ok()) {
+            if let Some(r) = p.regs.get_mut(x) {
+                r.selected = on && r.blocked.is_none();
+            }
+        } else if let Some(x) = k.strip_prefix('i')
+            && let Some(i) = p.items.iter_mut().find(|i| i.path.to_string_lossy() == x)
+        {
+            i.selected = on && i.blocked.is_none();
+        }
     }
 }
 
@@ -1111,7 +1455,7 @@ impl Trace {
         };
         let e = env();
         if crate::trace::pending(&e).is_none() {
-            self.screen.wait("Recording what is on the Mac now");
+            self.screen.look("Recording what is on the Mac now", None);
             spawn(
                 move || crate::trace::begin(&e).map(|_| ()),
                 move |r| {
@@ -1124,7 +1468,7 @@ impl Trace {
             );
             return;
         }
-        self.screen.wait("Comparing with the state before");
+        self.screen.look("Comparing with the state before", None);
         spawn(
             move || crate::trace::finish(&e),
             move |r| {
@@ -1252,6 +1596,9 @@ impl Page for Trace {
         if !self.screen.is_busy() {
             self.draw();
         }
+    }
+    fn returned(&self) {
+        self.shown();
     }
     fn refresh(&self) {
         self.shown();

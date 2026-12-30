@@ -186,6 +186,7 @@ What is left of {} is listed with the other apps. → Phần còn lại của {}
 {c} of {} are left, and Owl could not check {c}. → Còn {} của {}, và có {} Owl không kiểm tra được.
 Checking what the apps share → Đang xem các ứng dụng dùng chung những gì
 Checking what macOS remembers about the app → Đang xem macOS ghi nhớ gì về ứng dụng
+Checking whether anything is left → Đang kiểm tra xem còn sót gì không
 Checking what is left of {} → Đang kiểm tra xem {} còn sót gì
 This is Owl. Use Settings > Uninstall Owl, or: owl self-uninstall → Đây là Owl. Hãy dùng Cài đặt > Gỡ cài đặt Owl
 This app is part of macOS and cannot be removed → Ứng dụng này là một phần của macOS nên không thể xóa
@@ -942,6 +943,7 @@ Everything is up to date → Mọi thứ đều là phiên bản mới nhất
 No updates found → Không có bản cập nhật
 {c} available → Có {}
 {c} could not be checked → Không kiểm tra được {}
+{c} not checked → {} chưa được kiểm tra
 Open App to Update → Mở ứng dụng để cập nhật
 Homebrew downloads version {} and replaces the app. → Homebrew sẽ tải phiên bản {} và thay thế ứng dụng.
 Homebrew downloads version {} and replaces the app. Quit {} first. → Homebrew sẽ tải phiên bản {} và thay thế ứng dụng. Hãy thoát {} trước.

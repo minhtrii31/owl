@@ -565,6 +565,17 @@ pub fn appear(v: &NSView) {
     l.addAnimation_forKey(&a, Some(&ns("appear")));
 }
 
+/// A small sign that something goes on.
+pub fn spinner() -> Retained<NSProgressIndicator> {
+    let s = NSProgressIndicator::new(mtm());
+    s.setStyle(NSProgressIndicatorStyle::Spinning);
+    s.setControlSize(NSControlSize::Small);
+    s.setDisplayedWhenStopped(false);
+    // SAFETY: no sender is needed.
+    unsafe { s.startAnimation(None) };
+    s
+}
+
 // ---- layout ----
 
 fn stack(

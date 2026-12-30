@@ -288,6 +288,56 @@ pub fn plan_reset(env: &Env, app: &Path, ctl: &Ctl) -> Result<Plan, String> {
     Ok(p)
 }
 
+/// What the user selected or deselected by hand. It holds when the same apps are looked at again.
+#[derive(Clone, Debug, Default)]
+pub struct Picks(HashMap<(PathBuf, String), bool>);
+
+impl Picks {
+    /// Every item and entry of a plan by a name that a later plan uses as well.
+    fn all(p: &mut Plan) -> Vec<(String, &mut bool, bool)> {
+        let items = (p.items.iter_mut()).map(|i| {
+            let name = i.path.to_string_lossy().into_owned();
+            (name, &mut i.selected, i.blocked.is_some())
+        });
+        let regs = (p.regs.iter_mut()).map(|r| {
+            let name = serde_json::to_string(&r.step).unwrap_or_default();
+            (name, &mut r.selected, r.blocked.is_some())
+        });
+        items.chain(regs).collect()
+    }
+
+    /// Makes a change to the selection and remembers what it did.
+    pub fn change(&mut self, plans: &mut [Plan], change: impl FnOnce(&mut [Plan])) {
+        let now = |plans: &mut [Plan]| -> Vec<((PathBuf, String), bool)> {
+            (plans.iter_mut())
+                .flat_map(|p| {
+                    let app = p.identity.app.path.clone();
+                    let all = Self::all(p).into_iter();
+                    all.map(move |(k, on, _)| ((app.clone(), k), *on))
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        };
+        let before = now(plans);
+        change(plans);
+        let after = now(plans).into_iter().zip(before);
+        self.0.extend(after.filter(|(a, b)| a != b).map(|(a, _)| a));
+    }
+
+    /// Selects in new plans what was selected by hand in earlier ones. What has to stay by now
+    /// stays, and an app that cannot go keeps everything.
+    pub fn apply(&self, plans: &mut [Plan]) {
+        for p in plans.iter_mut().filter(|p| !p.stays()) {
+            let app = p.identity.app.path.clone();
+            for (k, on, blocked) in Self::all(p) {
+                if let Some(want) = self.0.get(&(app.clone(), k)) {
+                    *on = *want && !blocked;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Left {
     pub what: String,
@@ -843,6 +893,29 @@ fn quit_all(
 }
 
 pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Outcome {
+    let after = After {
+        told: &|_| {},
+        skip: &Ctl::default(),
+    };
+    run_telling(env, plans, mode, force, ctl, &after)
+}
+
+/// What happens once everything is removed and only the check for what is left remains.
+pub struct After<'a> {
+    /// Gets the result before the check, which can take a while. Not called when nothing was changed.
+    pub told: &'a dyn Fn(&Report),
+    /// Ends the check. The removal itself is not affected.
+    pub skip: &'a Ctl,
+}
+
+pub fn run_telling(
+    env: &Env,
+    plans: &[Plan],
+    mode: Mode,
+    force: bool,
+    ctl: &Ctl,
+    after: &After,
+) -> Outcome {
     let mut out = Outcome {
         report: Report::default(),
         residue: vec![],
@@ -1088,10 +1161,13 @@ pub fn run(env: &Env, plans: &[Plan], mode: Mode, force: bool, ctl: &Ctl) -> Out
     }
     tidy(&fresh_env, &guard, &gone, &others);
     drop(op_lock);
-    let listed = regs::forget_emptied(env, &gone);
     out.report.failed.extend(paused.resume(env));
+    if !changed.is_empty() {
+        (after.told)(&out.report);
+    }
+    let listed = regs::forget_emptied(env, &gone);
     // Only now, when no app that leaves can count as one that still needs something.
-    check_residue(env, plans, &changed, &listed, &mut out, ctl);
+    check_residue(env, plans, &changed, &listed, &mut out, (ctl, after.skip));
     out
 }
 
@@ -1102,13 +1178,16 @@ fn check_residue(
     changed: &[&Plan],
     listed: &regs::Bundles,
     out: &mut Outcome,
-    ctl: &Ctl,
+    (ctl, skip): (&Ctl, &Ctl),
 ) {
     let reviewed: Vec<&Plan> = plans.iter().collect();
     for p in changed {
         let app = &p.identity.app;
         ctl.say(format!("Checking what is left of {}", app.name));
-        let mut left = verify_with(env, p, &reviewed, &out.report, listed);
+        let left = (!skip.stopped())
+            .then(|| verify_with(env, p, &reviewed, &out.report, listed, skip))
+            // Half a check would say that less is left than there is.
+            .filter(|_| !skip.stopped());
         // What two apps used is said once.
         let said = |l: &Left| {
             l.what.contains('/')
@@ -1117,10 +1196,12 @@ fn check_residue(
                     .iter()
                     .any(|(_, r)| r.left.iter().any(|x| x.what == l.what))
         };
-        let all = left.left.len();
-        left.left.retain(|l| !said(l));
-        left.elsewhere += all - left.left.len();
-        out.residue.push((app.name.clone(), left));
+        if let Some(mut left) = left {
+            let all = left.left.len();
+            left.left.retain(|l| !said(l));
+            left.elsewhere += all - left.left.len();
+            out.residue.push((app.name.clone(), left));
+        }
         // The history keeps the record for an undo. Another copy of the app still needs it.
         let copy = || {
             identity::others(env, std::slice::from_ref(&app.path))
@@ -1277,7 +1358,7 @@ fn unplanned(dir: &Path, planned: &[&Item]) -> Vec<PathBuf> {
 /// Searches again from scratch, with the identity taken before the removal. `all` are the plans
 /// that were carried out together, this one among them.
 pub fn verify(env: &Env, p: &Plan, all: &[&Plan], rep: &Report) -> Residue {
-    verify_with(env, p, all, rep, &regs::Bundles::default())
+    verify_with(env, p, all, rep, &regs::Bundles::default(), &Ctl::default())
 }
 
 /// The same with a list of bundles that was read after the removal.
@@ -1287,12 +1368,12 @@ fn verify_with(
     all: &[&Plan],
     rep: &Report,
     listed: &regs::Bundles,
+    ctl: &Ctl,
 ) -> Residue {
     let id = &p.identity;
-    let ctl = Ctl::default();
     let others = identity::others(env, std::slice::from_ref(&id.app.path));
     let mut r = Residue::default();
-    let found = find::search(env, id, &others, &ctl);
+    let found = find::search(env, id, &others, ctl);
     let planned: Vec<&Item> = all.iter().flat_map(|p| &p.items).collect();
     for i in found.items {
         if p.reset && !p.items.iter().any(|x| x.path == i.path) {

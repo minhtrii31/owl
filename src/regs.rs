@@ -1819,7 +1819,8 @@ pub fn forget_emptied(env: &Env, places: &[PathBuf]) -> Bundles {
         return listed;
     }
     let gone = listed.in_emptied(places);
-    for p in &gone {
+    // Reading the list takes a while, and something may be back by now.
+    for p in gone.iter().filter(|p| !fsutil::exists(p)) {
         let _ = tool(LSREGISTER, &["-u", &p.to_string_lossy()]);
     }
     if gone.is_empty() {

@@ -10,6 +10,10 @@ use objc2_foundation::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
+use std::time::{Duration, Instant};
+
+/// What a page shows is read again when the user comes back to it after this time.
+pub const FRESH: Duration = Duration::from_secs(10);
 
 pub struct Screen {
     pub view: View,
@@ -33,6 +37,8 @@ pub struct Note<'a> {
     pub tint: Option<Retained<NSColor>>,
     pub title: &'a str,
     pub text: &'a str,
+    /// What still goes on while the message can be read.
+    pub working: Option<&'a str>,
     pub buttons: Vec<Retained<NSButton>>,
     /// Details below the text.
     pub list: Option<List>,
@@ -95,6 +101,7 @@ impl Screen {
         })
     }
 
+    /// `keep` leaves the controls above the body in place.
     fn cover(&self, v: Option<View>, keep: bool) {
         self.changing.set(false);
         if let Some((_, t)) = self.busy.borrow_mut().take() {
@@ -105,7 +112,8 @@ impl Screen {
         if let Some(o) = old {
             o.removeFromSuperview();
         }
-        let head = self.head.as_ref().filter(|_| keep && self.keep_head.get());
+        let head = self.head.as_ref().filter(|_| keep);
+        let hidden = self.body.isHidden();
         self.body.setHidden(v.is_some() && head.is_none());
         self.rest.iter().for_each(|r| r.setHidden(v.is_some()));
         match v {
@@ -131,7 +139,11 @@ impl Screen {
             }
             None if had => {
                 self.rest.iter().for_each(|r| appear(r));
-                if let Some(h) = self.head.as_ref().filter(|_| !self.keep_head.get()) {
+                if let Some(h) = self
+                    .head
+                    .as_ref()
+                    .filter(|_| hidden && !self.keep_head.get())
+                {
                     appear(h);
                 }
             }
@@ -164,7 +176,10 @@ impl Screen {
     }
 
     pub fn note(&self, n: Note) {
-        announce(n.title);
+        // A page that is not in the window has nothing to say.
+        if self.view.window().is_some() {
+            announce(n.title);
+        }
         let icon = match &n.tint {
             Some(c) => {
                 let i = image_view(symbol_sized(n.symbol, 36.0).as_deref());
@@ -212,12 +227,16 @@ impl Screen {
                     .with(750.0),
             ]);
         }
+        if let Some(w) = n.working {
+            after(14.0);
+            col.addArrangedSubview(&row(&[&spinner(), &label(w, Style::Small)], 8.0));
+        }
         if !n.buttons.is_empty() {
             after(18.0);
             let b: Vec<&NSView> = n.buttons.iter().map(|b| &***b as &NSView).collect();
             col.addArrangedSubview(&row(&b, 10.0));
         }
-        self.cover(Some(v), true);
+        self.cover(Some(v), self.keep_head.get());
     }
 
     /// Shows a page of its own in place of the body.
@@ -227,23 +246,30 @@ impl Screen {
 
     /// Shows progress with a Cancel button until the next call of `ready` or `note`.
     pub fn work(&self, title: &str, ctl: &Ctl) {
-        self.progress(title, Some(ctl));
+        self.progress(title, Some(ctl), false);
+    }
+
+    /// The same for a look that is mostly over at once: the progress only appears when it is not,
+    /// and the controls above the body stay.
+    pub fn look(&self, title: &str, ctl: Option<&Ctl>) {
+        self.progress(title, ctl, true);
     }
 
     /// The same for something short that cannot be stopped.
     pub fn wait(&self, title: &str) {
-        self.progress(title, None);
+        self.progress(title, None, false);
     }
 
     /// The same for work that changes files. Without `ctl` it cannot be stopped.
     pub fn change(&self, title: &str, ctl: Option<&Ctl>) {
-        self.progress(title, ctl);
+        self.progress(title, ctl, false);
         self.changing.set(true);
     }
 
-    fn progress(&self, title: &str, ctl: Option<&Ctl>) {
+    fn progress(&self, title: &str, ctl: Option<&Ctl>, late: bool) {
         let fixed = ctl.is_none();
         let ctl = &ctl.cloned().unwrap_or_default();
+        let name = title.to_owned();
         let t = label(title, Style::Title);
         let bar = NSProgressIndicator::new(mtm());
         bar.setStyle(NSProgressIndicatorStyle::Bar);
@@ -265,9 +291,16 @@ impl Screen {
         col.setCustomSpacing_afterView(18.0, &d);
         let v = NSView::new(mtm());
         center(&col, &v);
-        self.cover(Some(v), false);
+        self.cover(Some(v), late);
+        col.setHidden(late);
         let c = ctl.clone();
+        let since = Instant::now();
         let tm = timer(0.2, true, move || {
+            if col.isHidden() && since.elapsed().as_secs_f64() > 0.35 {
+                col.setHidden(false);
+                appear(&col);
+                announce(&name);
+            }
             let n = c.seen.load(Relaxed);
             let mut s = c.note.lock().map(|n| tr(&n)).unwrap_or_default();
             if n > 0 {
@@ -285,7 +318,9 @@ impl Screen {
             set_name(&d, &s);
         });
         *self.busy.borrow_mut() = Some((ctl.clone(), tm));
-        announce(title);
+        if !late {
+            announce(title);
+        }
     }
 }
 

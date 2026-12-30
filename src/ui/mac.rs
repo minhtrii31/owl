@@ -4,7 +4,7 @@ use super::detail::Detail;
 use super::flow::{self, RemoveButton};
 use super::kit::*;
 use super::outline::{Icon, List, Row, col};
-use super::screen::{self, Note, Screen};
+use super::screen::{self, FRESH, Note, Screen};
 use super::{Page, app, env};
 use crate::fsutil::{self, Ctl, human, human_mem};
 use crate::i18n::tr;
@@ -21,6 +21,7 @@ use objc2_foundation::*;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::time::Instant;
 
 type Me<T> = Rc<RefCell<Weak<T>>>;
 
@@ -1059,7 +1060,13 @@ pub struct Updates {
     skip: Retained<NSButton>,
     can: RefCell<Vec<Candidate>>,
     found: RefCell<Vec<Update>>,
-    asked: Cell<bool>,
+    /// Counts the times the apps were read.
+    turn: Cell<u64>,
+    /// When they were read last, unless something has changed since.
+    at: Cell<Option<Instant>>,
+    /// The check that runs now.
+    asking: RefCell<Option<Ctl>>,
+    spin: Retained<NSProgressIndicator>,
     me: Me<Self>,
 }
 
@@ -1084,7 +1091,9 @@ impl Updates {
             "What is contacted",
             act(&me, |p| p.explain()),
         );
-        let bar = screen::bar(&text, &[&about, &ask, &skip, &install]);
+        let spin = spinner();
+        spin.setHidden(true);
+        let bar = screen::bar(&text, &[&spin, &about, &ask, &skip, &install]);
         let screen = Screen::new(None, &list.scroll, Some(&bar));
         let p = Rc::new(Self {
             screen,
@@ -1095,7 +1104,10 @@ impl Updates {
             skip,
             can: RefCell::default(),
             found: RefCell::default(),
-            asked: Cell::new(false),
+            turn: Cell::new(0),
+            at: Cell::new(None),
+            asking: RefCell::default(),
+            spin,
             me: me.clone(),
         });
         *me.borrow_mut() = Rc::downgrade(&p);
@@ -1103,30 +1115,58 @@ impl Updates {
         p
     }
 
+    /// Reads which apps there are. What is known about them stays on the page.
     fn start(&self) {
         let Some(me) = self.me.borrow().upgrade() else {
             return;
         };
-        self.asked.set(true);
-        self.screen.wait("Reading which apps can be checked");
+        if self.screen.is_changing() {
+            return;
+        }
+        let turn = self.turn.get() + 1;
+        self.turn.set(turn);
+        self.at.set(Some(Instant::now()));
+        if self.screen.is_ready() && self.can.borrow().is_empty() {
+            self.screen.look("Reading which apps can be checked", None);
+        }
         let e = env();
-        spawn(move || updates::candidates(&e), move |c| me.offer(c));
+        spawn(
+            move || updates::candidates(&e),
+            move |c| {
+                if me.turn.get() == turn && !me.screen.is_changing() {
+                    me.offer(c);
+                }
+            },
+        );
+    }
+
+    /// Reads them again if that was some time ago, or something has changed.
+    fn wake(&self) {
+        if self.at.get().is_none_or(|t| t.elapsed() > FRESH) {
+            self.start();
+        }
     }
 
     fn offer(&self, c: Vec<Candidate>) {
-        if c.is_empty() {
-            self.screen.note(Note {
-                symbol: "arrow.down.app",
-                title: "No apps to check",
-                text: "The apps of macOS are updated together with macOS.",
-                buttons: vec![],
-                ..Default::default()
-            });
+        let found = updates::renewed(self.found.take(), &self.can.borrow(), &c);
+        *self.found.borrow_mut() = found;
+        let none = c.is_empty();
+        *self.can.borrow_mut() = c;
+        if none {
+            // What is said already is not said again.
+            if self.screen.is_ready() || self.screen.is_busy() {
+                self.screen.note(Note {
+                    symbol: "arrow.down.app",
+                    title: "No apps to check",
+                    text: "The apps of macOS are updated together with macOS.",
+                    ..Default::default()
+                });
+            }
             return;
         }
-        *self.can.borrow_mut() = c;
-        self.found.borrow_mut().clear();
-        self.screen.ready();
+        if !self.screen.is_ready() {
+            self.screen.ready();
+        }
         self.draw();
     }
 
@@ -1169,26 +1209,62 @@ impl Updates {
         let Some(me) = self.me.borrow().upgrade() else {
             return;
         };
+        // While it asks, the button says Cancel.
+        if let Some(c) = &*self.asking.borrow() {
+            c.stop();
+            self.ask.setEnabled(false);
+            set(&self.text, "Stopping");
+            return;
+        }
         let c = self.wanted();
         if c.is_empty() {
             return;
         }
         let ctl = Ctl::default();
+        *self.asking.borrow_mut() = Some(ctl.clone());
         let e = env();
-        self.screen.work("Asking for the latest versions", &ctl);
-        spawn(
+        let started = spawn(
             move || {
                 let u = updates::check(&e, &c, &ctl);
-                (u, ctl.stopped())
+                (u, c, ctl.stopped())
             },
-            move |(u, stopped)| {
-                me.screen.ready();
+            move |(u, c, stopped)| {
+                me.asking.take();
                 if !stopped {
+                    // The apps may have been read again meanwhile.
+                    let u = updates::renewed(u, &c, &me.can.borrow());
                     *me.found.borrow_mut() = u;
                 }
                 me.draw();
             },
         );
+        if !started {
+            self.asking.take();
+        }
+        self.draw();
+        if started {
+            announce("Asking for the latest versions");
+        }
+    }
+
+    /// The bar while the servers are asked. The list can be used meanwhile.
+    fn progress(&self) {
+        let asking = self.asking.borrow();
+        self.spin.setHidden(asking.is_none());
+        let Some(c) = &*asking else { return };
+        let stops = c.stopped();
+        set(
+            &self.text,
+            if stops {
+                "Stopping"
+            } else {
+                "Asking for the latest versions"
+            },
+        );
+        retitle(&self.ask, "Cancel");
+        self.ask.setEnabled(!stops);
+        self.ask.setKeyEquivalent(&ns("\u{1b}"));
+        self.ask.setBezelColor(None);
     }
 
     fn row(c: &App, sub: String, available: &str) -> Row {
@@ -1232,6 +1308,7 @@ impl Updates {
         self.ask.setKeyEquivalent(&ns("\r"));
         prime(&self.ask);
         self.enable();
+        self.progress();
     }
 
     /// The apps the user does not want to hear about, at the end of the list.
@@ -1250,6 +1327,7 @@ impl Updates {
             return self.waiting();
         }
         retitle(&self.ask, "Check Again");
+        self.ask.setEnabled(true);
         self.ask.setKeyEquivalent(&ns(""));
         self.ask.setBezelColor(None);
         let set_now = settings();
@@ -1277,20 +1355,34 @@ impl Updates {
                 Self::row(&u.app, sub, &v)
             })
             .collect();
+        // Apps that came or changed after the check.
+        let more: Vec<Candidate> = (self.wanted().into_iter())
+            .filter(|c| f.iter().all(|u| u.app.path != c.app.path))
+            .collect();
+        let can = |c: &Candidate| c.source.host().is_some();
+        rows.extend(more.iter().map(|c| {
+            let v = if can(c) { "Not checked" } else { UNKNOWN };
+            Self::row(&c.app, c.source.about(), v)
+        }));
         rows.extend(self.left_out());
         self.list.set(rows);
         let n = new().count();
         let bad = shown().filter(|u| u.error.is_some()).count();
         let dark = shown()
             .filter(|u| matches!(u.source, Source::Unknown(_)))
-            .count();
+            .count()
+            + more.iter().filter(|c| !can(c)).count();
+        let open = more.iter().filter(|c| can(c)).count();
         let mut t = match n {
-            0 if bad + dark == 0 => "Everything is up to date".into(),
+            0 if bad + dark + open == 0 => "Everything is up to date".into(),
             0 => "No updates found".into(),
             n => format!("{} available", fsutil::count(n, "update")),
         };
         if bad > 0 {
             t += &format!("  ·  {} could not be checked", fsutil::count(bad, "app"));
+        }
+        if open > 0 {
+            t += &format!("  ·  {} not checked", fsutil::count(open, "app"));
         }
         if dark > 0 {
             t += &format!("  ·  {} without a source", fsutil::count(dark, "app"));
@@ -1298,6 +1390,7 @@ impl Updates {
         set(&self.text, &t);
         drop(f);
         self.enable();
+        self.progress();
     }
 
     fn chosen(&self) -> Option<Update> {
@@ -1439,6 +1532,7 @@ impl Updates {
                             Err(w) => tell("The update did not work", &w),
                         }
                         me.draw();
+                        me.start();
                     },
                 );
             },
@@ -1451,14 +1545,21 @@ impl Page for Updates {
         self.screen.view.clone()
     }
     fn shown(&self) {
-        if !self.asked.get() {
-            self.start();
+        self.wake();
+    }
+    fn returned(&self) {
+        self.wake();
+    }
+    fn stale(&self) {
+        self.at.set(None);
+    }
+    fn close(&self) {
+        if let Some(c) = &*self.asking.borrow() {
+            c.stop();
         }
     }
     fn refresh(&self) {
-        if !self.screen.is_busy() {
-            self.start();
-        }
+        self.start();
     }
     fn search(&self, q: &str) {
         self.list.filter(q);

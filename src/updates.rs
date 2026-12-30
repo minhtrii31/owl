@@ -88,6 +88,33 @@ pub fn skipped(set: &Settings, app: &App, version: Option<&str>) -> bool {
         .is_some_and(|v| v == ALWAYS || Some(v.as_str()) == version)
 }
 
+/// What is still true of the results of a check, now that the apps were read again. An app that has
+/// become the version that was found is up to date; one that changed in another way was not checked.
+pub fn renewed(found: Vec<Update>, before: &[Candidate], now: &[Candidate]) -> Vec<Update> {
+    let of = |all: &[Candidate], u: &Update| {
+        let same = |c: &&Candidate| c.app.path == u.app.path && c.app.id == u.app.id;
+        all.iter().find(same).cloned()
+    };
+    let keep = |mut u: Update| {
+        let c = of(now, &u)?;
+        let other = c.app.version != u.app.version;
+        if other && u.newer.as_ref() == Some(&c.app.version) {
+            u.newer = None;
+            u.error = None;
+            u.page = None;
+        } else if other
+            || u.newer.is_some()
+                && of(before, &u)
+                    .is_some_and(|b| (b.build, b.record) != (c.build, c.record.clone()))
+        {
+            return None;
+        }
+        u.app = c.app;
+        Some(u)
+    };
+    found.into_iter().filter_map(keep).collect()
+}
+
 /// Shown instead of a guess.
 const UNLIKE: &str =
     "its version numbers cannot be compared, so Owl cannot tell whether there is a newer one";

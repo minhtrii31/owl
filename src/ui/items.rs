@@ -3,7 +3,7 @@
 use super::flow::{self, Job, RemoveButton, Vet};
 use super::kit::*;
 use super::outline::{Check, Icon, List, Row, RowMenu, col};
-use super::screen::{self, Note, Screen};
+use super::screen::{self, FRESH, Note, Screen};
 use super::{Page, env};
 use crate::env::Env;
 use crate::fsutil::{self, Ctl, human};
@@ -11,10 +11,16 @@ use crate::item::{self, Item};
 use crate::journal::Mode;
 use objc2::rc::Retained;
 use objc2_app_kit::*;
+use objc2_foundation::NSTimer;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
+
+/// A scan of a calm page goes on for so many seconds after the user left it.
+const AWAY: f64 = 20.0;
 
 #[derive(Clone, Default)]
 pub struct Group {
@@ -64,6 +70,23 @@ pub struct Items {
     rest: RefCell<Option<Scan>>,
     /// Shown instead of scanning when there is no `scan` yet.
     pub start: Slot<dyn Fn()>,
+    /// Set where looking again is quick: the page then renews itself, and what it shows stays
+    /// there meanwhile.
+    calm: Option<Calm>,
+}
+
+#[derive(Default)]
+struct Calm {
+    /// The scan that runs now.
+    ctl: RefCell<Option<Ctl>>,
+    /// When the last one ended, unless something has changed since.
+    at: Cell<Option<Instant>>,
+    /// The page says that there is nothing.
+    none: Cell<bool>,
+    /// What the user selected or deselected by hand.
+    ticks: RefCell<HashMap<PathBuf, bool>>,
+    /// Ends the scan when nobody comes back.
+    away: RefCell<Option<Retained<NSTimer>>>,
 }
 
 pub fn title_of(e: &Env, i: &Item) -> (String, String) {
@@ -113,6 +136,10 @@ pub fn group_check(i: &[Item]) -> Check {
 
 impl Items {
     pub fn new(name: &str, spec: Spec, head: Option<&NSView>) -> Rc<Self> {
+        Self::build(name, spec, head, None)
+    }
+
+    fn build(name: &str, spec: Spec, head: Option<&NSView>, calm: Option<Calm>) -> Rc<Self> {
         let list = List::new(
             name,
             "Name",
@@ -162,6 +189,7 @@ impl Items {
             extra: RefCell::default(),
             rest: RefCell::default(),
             start: RefCell::default(),
+            calm,
         });
         *slot.borrow_mut() = Rc::downgrade(&p);
         *p.me.borrow_mut() = Rc::downgrade(&p);
@@ -193,6 +221,9 @@ impl Items {
     }
 
     fn look(&self, scan: Option<Scan>) {
+        if let Some(c) = &self.calm {
+            return self.renew(c, false);
+        }
         self.screen.cancel();
         let Some(me) = self.rc() else { return };
         let Some(scan) = scan else {
@@ -217,8 +248,97 @@ impl Items {
         );
     }
 
+    /// Looks again on a calm page. A list stays there meanwhile, and what the page says does too
+    /// if nobody asked (`quiet`).
+    fn renew(&self, calm: &Calm, quiet: bool) {
+        let (Some(me), Some(scan)) = (self.rc(), self.scan.borrow().clone()) else {
+            return;
+        };
+        self.stop(calm);
+        let turn = self.turn.get();
+        let ctl = Ctl::default();
+        *calm.ctl.borrow_mut() = Some(ctl.clone());
+        let list = self.screen.is_ready() && !self.groups.borrow().is_empty();
+        let stays = list || quiet && calm.none.get();
+        if list {
+            set(&self.text, "Checking again");
+        } else if !stays {
+            calm.none.set(false);
+            self.screen.look(self.spec.busy, Some(&ctl));
+        }
+        let (e, c) = (env(), ctl.clone());
+        spawn(
+            move || scan(&e, &c),
+            move |mut g| {
+                let Some(calm) = me.calm.as_ref().filter(|_| me.turn.get() == turn) else {
+                    return;
+                };
+                calm.ctl.take();
+                if me.held() {
+                    return;
+                }
+                calm.at.set(Some(Instant::now()));
+                let mut ticks = calm.ticks.borrow_mut();
+                let mut seen = HashMap::new();
+                for i in g.iter_mut().flat_map(|g| &mut g.items) {
+                    if let Some(on) = ticks.remove(&i.path) {
+                        i.selected = on && i.blocked.is_none();
+                        seen.insert(i.path.clone(), on);
+                    }
+                }
+                *ticks = seen;
+                drop(ticks);
+                // What is said already is not said again.
+                let same =
+                    stays && !list && g.iter().all(|g| g.items.is_empty() && g.about.is_empty());
+                if !same {
+                    me.found(g, ctl.stopped());
+                }
+            },
+        );
+    }
+
+    /// A removal goes on, or its result can be read, or the user stopped the scan. That stays until
+    /// the user is done with it.
+    fn held(&self) -> bool {
+        let none = self.calm.as_ref().is_some_and(|c| c.none.get());
+        self.screen.is_changing() || !(self.screen.is_ready() || self.screen.is_busy() || none)
+    }
+
+    /// Ends the scan of a calm page. What it found is not shown any more.
+    fn stop(&self, calm: &Calm) {
+        if let Some(t) = calm.away.take() {
+            t.invalidate();
+        }
+        if let Some(c) = calm.ctl.take() {
+            c.stop();
+            calm.at.set(None);
+        }
+        self.turn.set(self.turn.get() + 1);
+    }
+
+    /// Looks again quietly if what the page shows is no longer new.
+    fn wake(&self, calm: &Calm) {
+        if let Some(t) = calm.away.take() {
+            t.invalidate();
+        }
+        let old = calm.at.get().is_none_or(|t| t.elapsed() > FRESH);
+        if old && calm.ctl.borrow().is_none() && !self.held() {
+            self.renew(calm, true);
+        }
+    }
+
     /// Ends a scan that nobody waits for any more. It starts again when the page is shown.
     fn leave(&self) {
+        if let Some(c) = &self.calm {
+            if c.ctl.borrow().is_some() {
+                self.stop(c);
+                if self.screen.is_busy() && !self.screen.is_changing() {
+                    self.screen.ready();
+                }
+            }
+            return;
+        }
         if self.screen.is_busy() && !self.screen.is_changing() {
             self.screen.cancel();
             self.turn.set(self.turn.get() + 1);
@@ -249,6 +369,9 @@ impl Items {
     pub fn show(&self, g: Vec<Group>) {
         let any = g.iter().any(|g| !g.items.is_empty() || !g.about.is_empty());
         *self.groups.borrow_mut() = g;
+        if let Some(c) = &self.calm {
+            c.none.set(!any);
+        }
         if !any {
             let (symbol, title, text) = self.spec.none;
             let me = self.rc();
@@ -436,6 +559,9 @@ impl Items {
     fn check(&self, key: &str, on: bool) {
         {
             let mut g = self.groups.borrow_mut();
+            let before: Vec<bool> = (g.iter().flat_map(|g| &g.items))
+                .map(|i| i.selected)
+                .collect();
             let mut erase = None;
             if let Some(n) = key
                 .strip_prefix("group ")
@@ -463,12 +589,29 @@ impl Items {
                     .flat_map(|g| &mut g.items)
                     .for_each(|i| i.selected = false);
             }
+            if let Some(c) = &self.calm {
+                let changed = (g.iter().flat_map(|g| &g.items))
+                    .zip(before)
+                    .filter(|(i, b)| i.selected != *b)
+                    .map(|(i, _)| (i.path.clone(), i.selected));
+                c.ticks.borrow_mut().extend(changed);
+            }
         }
         self.draw();
+        if (self.calm.as_ref()).is_some_and(|c| c.ctl.borrow().is_some()) {
+            set(&self.text, "Checking again");
+        }
     }
 
     fn go(&self, mode: Mode) {
         let Some(me) = self.rc() else { return };
+        // The list must not change any more while the user is asked about it.
+        if let Some(c) = &self.calm
+            && c.ctl.borrow().is_some()
+        {
+            self.stop(c);
+            self.draw();
+        }
         // Cleaning without them is the answer to the offer.
         let open = self.offers().into_iter().map(|a| a.0);
         self.left.borrow_mut().extend(open);
@@ -498,23 +641,49 @@ impl Page for Items {
         self.screen.view.clone()
     }
     fn shown(&self) {
-        if !self.fresh.get() && !self.screen.is_busy() {
+        if let Some(c) = &self.calm {
+            self.wake(c);
+        } else if !self.fresh.get() && !self.screen.is_busy() {
             self.rescan();
         }
     }
+    fn returned(&self) {
+        if let Some(c) = &self.calm {
+            self.wake(c);
+        }
+    }
     fn hidden(&self) {
-        self.leave();
+        let Some(c) = &self.calm else {
+            return self.leave();
+        };
+        if c.ctl.borrow().is_some() {
+            let me = self.me.borrow().clone();
+            let t = later(AWAY, move || {
+                if let Some(p) = me.upgrade() {
+                    p.leave();
+                }
+            });
+            *c.away.borrow_mut() = Some(t);
+        }
     }
     fn close(&self) {
         self.leave();
     }
     fn refresh(&self) {
-        if !self.screen.is_busy() {
+        // The result of a removal and its Undo stay until the user is done with them.
+        let done = self.calm.is_some() && self.held();
+        if !self.screen.is_busy() && !done {
             self.rescan();
         }
     }
     fn stale(&self) {
-        if self.screen.is_ready() {
+        if let Some(c) = &self.calm {
+            // What a scan has seen so far may be wrong by now.
+            if c.ctl.borrow().is_some() {
+                self.leave();
+            }
+            c.at.set(None);
+        } else if self.screen.is_ready() {
             self.fresh.set(false);
         }
     }
@@ -600,7 +769,7 @@ pub(crate) fn listed(e: &Env, title: &str, items: Vec<Item>, unread: &[PathBuf])
 }
 
 pub fn leftovers() -> Rc<Items> {
-    let p = Items::new(
+    let p = Items::build(
         "Leftovers of removed apps",
         Spec {
             title: "Remove leftovers",
@@ -615,6 +784,7 @@ pub fn leftovers() -> Rc<Items> {
             keep: None,
         },
         None,
+        Some(Calm::default()),
     );
     *p.scan.borrow_mut() = Some(Arc::new(|e, c| {
         let f = crate::find::leftovers(e, c);

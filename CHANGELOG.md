@@ -9,7 +9,11 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 
 ### Changed
 - Duplicates reads files that share their storage only once, reads fewer files at the same time, and shows how much it has compared.
-- Leaving Duplicates, Large Files, Projects, Clean or Leftovers, or closing the window, ends a scan that is still running. It starts again when you come back.
+- Leaving Duplicates, Large Files, Projects or Clean, or closing the window, ends a scan that is still running. It starts again when you come back.
+- After an uninstall the result is there as soon as everything is removed, with Undo. Owl checks for what is left meanwhile, and you can go on with another app.
+- An app you choose in the Uninstaller appears at once. One you looked at before is there with all it had, and is checked again while you read it.
+- The Uninstaller, Leftovers and Updates renew themselves when you come back to them or to Owl, and keep showing their lists while they look again.
+- Updates can be used while it asks for new versions, and says which apps came or changed after the check.
 - After duplicates were removed, the list shows what is left at once instead of comparing everything again.
 - Optimize shows the state of the Mac and its settings at once, and what is running a few seconds later. It goes on measuring while you look at another page. Its last result is there when you come back or open the window again, and is renewed while you read it.
 - Optimize shows how busy the processor is, and says the same about it as the menu bar.
@@ -21,6 +25,11 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - Optimize called an app unused that you had used a moment ago, that was loading or saving something, or about which nothing was recorded.
 - Optimize spoke of undoing the removal of a login item that it does not remove, and did not try again when the state of the battery could not be read.
 - The check after an uninstall took very long for an app that contains many others.
+- An app that was removed could stay in the list of the Uninstaller and in Updates, and choosing it showed an error.
+- What you had selected or deselected for an app was lost when you chose another app, looked again, or changed something elsewhere. This also holds for Leftovers.
+- Looking again threw away the result of an uninstall with its Undo, and what Updates had found.
+- Apps installed or removed outside of Owl did not appear or disappear until you looked again.
+- Leftovers could go on saying that there are none after an app was removed.
 - A duplicate is only removed when it and the copy that stays were both compared in the scan you see.
 
 ## [1.4.0] - 2026-12-30

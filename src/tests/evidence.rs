@@ -2957,3 +2957,120 @@ fn a_line_goes_from_its_place_when_the_app_before_it_could_not() {
     assert!(foo.exists());
     assert_eq!(fs::read_to_string(&zshrc).unwrap(), ". ~/.foo/env\nA=1\n");
 }
+
+#[test]
+fn the_result_is_told_before_the_check_and_once() {
+    use std::cell::RefCell;
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let data = f.h("Library/Application Support/com.acme.Foo/x");
+    let p = plan(&f, &app);
+    let seen = RefCell::new(vec![]);
+    let told = |r: &ops::Report| {
+        seen.borrow_mut()
+            .push((r.done, app.exists(), data.exists()))
+    };
+    let after = uninstall::After {
+        told: &told,
+        skip: &ctl(),
+    };
+    let mode = Mode::Recoverable;
+    let o = uninstall::run_telling(&f.env, &[p], mode, false, &ctl(), &after);
+    assert_eq!(*seen.borrow(), [(o.report.done, false, false)]);
+    assert_eq!(o.residue.len(), 1);
+}
+
+#[test]
+fn a_check_that_was_skipped_says_nothing_and_still_ends_the_record() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let data = f.h("Library/Application Support/Zebra/x");
+    let dir = data.parent().unwrap();
+    let found = [(dir, trace::How::Observed)];
+    record(&f, app.clone(), fsutil::now(), &found);
+    assert_eq!(trace::all(&f.env).len(), 1);
+    let p = plan(&f, &app);
+    let skip = ctl();
+    skip.stop();
+    let after = uninstall::After {
+        told: &|_| {},
+        skip: &skip,
+    };
+    let mode = Mode::Recoverable;
+    let o = uninstall::run_telling(&f.env, &[p], mode, false, &ctl(), &after);
+    assert!(!app.exists() && o.report.failed.is_empty());
+    assert!(o.residue.is_empty() && trace::all(&f.env).is_empty());
+}
+
+#[test]
+fn a_selection_by_hand_holds_when_the_app_is_looked_at_again() {
+    let f = Fx::new();
+    let app = f.app("Foo", "com.acme.Foo");
+    let cache = f.h("Library/Caches/com.acme.Foo/x");
+    let cache = cache.parent().unwrap();
+    let data = f.h("Library/Application Support/com.acme.Foo/x");
+    let data = data.parent().unwrap();
+    let mut plans = vec![plan(&f, &app)];
+    let on = |p: &uninstall::Plan, at: &Path| find_item(p, at).is_some_and(|i| i.selected);
+    assert!(on(&plans[0], cache) && on(&plans[0], data));
+    let mut picks = uninstall::Picks::default();
+    picks.change(&mut plans, |p| {
+        let i = p[0].items.iter_mut().find(|i| i.path == cache);
+        i.unwrap().selected = false;
+    });
+    let mut again = vec![plan(&f, &app)];
+    picks.apply(&mut again);
+    assert!(!on(&again[0], cache) && on(&again[0], data));
+    // Selected by hand once more, but by now it has to stay.
+    picks.change(&mut again, |p| {
+        let i = p[0].items.iter_mut().find(|i| i.path == cache);
+        i.unwrap().selected = true;
+    });
+    let mut last = vec![plan(&f, &app)];
+    let i = last[0].items.iter_mut().find(|i| i.path == cache).unwrap();
+    (i.selected, i.blocked) = (false, Some("another app uses it".into()));
+    picks.apply(&mut last);
+    assert!(!on(&last[0], cache));
+}
+
+#[test]
+fn results_of_a_check_hold_until_the_app_changes() {
+    use crate::updates::{Candidate, Source, Update, renewed};
+    let f = Fx::new();
+    let of = |name: &str, version: &str| {
+        let path = f.app(name, &format!("com.acme.{name}"));
+        let mut app = identity::app_at(&path).unwrap();
+        app.version = version.into();
+        Candidate {
+            app,
+            build: version.into(),
+            record: None,
+            source: Source::Unknown("no source".into()),
+        }
+    };
+    let found = |c: &Candidate, newer: Option<&str>| Update {
+        app: c.app.clone(),
+        source: c.source.clone(),
+        newer: newer.map(Into::into),
+        error: None,
+        page: None,
+    };
+    let old = [
+        of("Same", "1"),
+        of("New", "1"),
+        of("Other", "1"),
+        of("Gone", "1"),
+    ];
+    let all = old.iter().map(|c| found(c, Some("2"))).collect();
+    let now = [
+        of("Same", "1"),
+        of("New", "2"),
+        of("Other", "3"),
+        of("Added", "1"),
+    ];
+    let r = renewed(all, &old, &now);
+    let r: Vec<_> = (r.iter())
+        .map(|u| (&*u.app.name, &*u.app.version, u.newer.as_deref()))
+        .collect();
+    assert_eq!(r, [("Same", "1", Some("2")), ("New", "2", None)]);
+}

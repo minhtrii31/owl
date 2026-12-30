@@ -211,18 +211,23 @@ pub fn sign(well: bool) -> (&'static str, Retained<NSColor>) {
     }
 }
 
-pub fn done(s: &Rc<Screen>, r: &Report, mode: Mode, after: Rc<dyn Fn()>) {
-    changed();
-    crate::log::ended(r);
+/// What was done, in one line.
+pub fn sum(r: &Report, mode: Mode) -> String {
     let verb = if mode == Mode::Erase {
         "Erased"
     } else {
         "Removed"
     };
+    format!("{verb} {}", fsutil::items(r.done, r.bytes))
+}
+
+pub fn done(s: &Rc<Screen>, r: &Report, mode: Mode, after: Rc<dyn Fn()>) {
+    changed();
+    crate::log::ended(r);
     let (well, title) = match (r.done, r.failed.is_empty()) {
         (0, true) => (true, "Nothing was changed".into()),
         (0, false) => (false, "Nothing was removed".to_owned()),
-        (n, ok) => (ok, format!("{verb} {}", fsutil::items(n, r.bytes))),
+        (_, ok) => (ok, sum(r, mode)),
     };
     let mut text = String::new();
     if r.cancelled {
@@ -258,6 +263,7 @@ pub fn done(s: &Rc<Screen>, r: &Report, mode: Mode, after: Rc<dyn Fn()>) {
         text: &text,
         buttons,
         list: failures(&r.failed),
+        ..Default::default()
     });
 }
 
@@ -304,6 +310,7 @@ pub fn undo(s: &Rc<Screen>, ids: Vec<u64>, after: Rc<dyn Fn()>) {
                 text: &text,
                 buttons: vec![main_button("Done", move || a())],
                 list: problems("Check these", &shown),
+                ..Default::default()
             });
         },
     );
@@ -318,17 +325,57 @@ pub fn busy() -> bool {
     BUSY.get() > 0
 }
 
+/// Keeps Owl from quitting while files are changed, until the work is done or `let_go` is called.
+#[derive(Clone, Default)]
+pub struct Hold(Rc<std::cell::Cell<bool>>);
+
+impl Hold {
+    pub fn take(&self) {
+        if !self.0.replace(true) {
+            BUSY.set(BUSY.get() + 1);
+        }
+    }
+
+    fn end(&self) -> bool {
+        let held = self.0.replace(false);
+        if held {
+            BUSY.set(BUSY.get().saturating_sub(1));
+        }
+        held
+    }
+
+    /// Nothing is changed any more, though the work goes on.
+    pub fn let_go(&self) {
+        // The windows may have been closed while it worked.
+        if self.end()
+            && let Some(a) = app()
+        {
+            a.finished();
+        }
+    }
+}
+
 /// Runs work that changes files. Owl does not quit before it is done.
 pub fn change<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     done: impl FnOnce(T) + 'static,
 ) {
-    BUSY.set(BUSY.get() + 1);
+    change_held(&Hold::default(), work, done);
+}
+
+/// The same for work that only looks at the end, which nothing has to wait for.
+pub fn change_held<T: Send + 'static>(
+    hold: &Hold,
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(T) + 'static,
+) {
+    hold.take();
+    let h = hold.clone();
     // A crash of the task is caught here, so the count is always right.
     let started = spawn(
         move || std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok(),
         move |r| {
-            BUSY.set(BUSY.get().saturating_sub(1));
+            h.end();
             match r {
                 Some(r) => done(r),
                 None => {
@@ -349,7 +396,7 @@ pub fn change<T: Send + 'static>(
         },
     );
     if !started {
-        BUSY.set(BUSY.get().saturating_sub(1));
+        hold.end();
     }
 }
 
