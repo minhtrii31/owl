@@ -11,7 +11,7 @@ use crate::i18n::tr;
 use crate::item::Item;
 use crate::journal::Mode;
 use crate::safety::Scope;
-use crate::sys::fsevents::{Event, MUST_SCAN, Watcher};
+use crate::sys::fsevents::{self, Event, HISTORY_DONE, MUST_SCAN, Watcher};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send};
@@ -21,6 +21,9 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
+
+/// A scan goes on for so many seconds after the user left the page.
+const AWAY: f64 = 20.0;
 
 // ---- the map ----
 
@@ -611,6 +614,11 @@ pub struct Disk {
     /// Grows with everything that is shown, so that a late answer does not replace it.
     turn: Cell<u64>,
     query: RefCell<String>,
+    /// The scan that runs now.
+    ctl: RefCell<Option<Ctl>>,
+    /// Where a scan ended because the user was away for long. It starts again when they come back.
+    wanted: RefCell<Option<PathBuf>>,
+    away: RefCell<Option<Retained<NSTimer>>>,
     watch: RefCell<Option<Watcher>>,
     me: RefCell<std::rc::Weak<Self>>,
 }
@@ -686,6 +694,9 @@ impl Disk {
             disks: RefCell::default(),
             turn: Cell::new(0),
             query: RefCell::default(),
+            ctl: RefCell::default(),
+            wanted: RefCell::default(),
+            away: RefCell::default(),
             watch: RefCell::default(),
             me: RefCell::default(),
         });
@@ -740,12 +751,11 @@ impl Disk {
 
     /// Asks what to look at.
     fn start(&self) {
-        self.screen.cancel();
         let Some(me) = self.me.borrow().upgrade() else {
             return;
         };
-        let turn = self.turn.get() + 1;
-        self.turn.set(turn);
+        self.stop();
+        let turn = self.turn.get();
         self.offer(&me);
         let e = env();
         spawn(
@@ -845,32 +855,67 @@ impl Disk {
     }
 
     pub fn scan(&self, root: PathBuf) {
+        let known = self.root().is_some_and(|r| r == root) && self.watch.borrow().is_some();
+        if known {
+            // It was kept up to date all the time.
+            self.stop();
+            *self.here.borrow_mut() = PathBuf::new();
+            self.screen.ready();
+            self.draw();
+            return;
+        }
+        self.look(root, false);
+    }
+
+    /// Reads a folder. With `stays` the one that is shown can be used until the new picture is there.
+    fn look(&self, root: PathBuf, stays: bool) {
         let Some(me) = self.me.borrow().upgrade() else {
             return;
         };
-        self.screen.cancel();
-        self.turn.set(self.turn.get() + 1);
-        *self.watch.borrow_mut() = None;
+        self.stop();
+        let turn = self.turn.get();
         let ctl = Ctl::default();
+        *self.ctl.borrow_mut() = Some(ctl.clone());
         let e = env();
-        self.screen
-            .work(&format!("Looking inside {}", e.pretty(&root)), &ctl);
+        if stays {
+            set(&self.text, "Checking again");
+        } else {
+            self.screen
+                .work(&format!("Looking inside {}", e.pretty(&root)), &ctl);
+        }
+        *self.wanted.borrow_mut() = (!stays).then(|| root.clone());
         let c = ctl.clone();
         spawn(
-            move || disk::scan(&e, &root, &c).map_err(|e| e.to_string()),
+            move || {
+                // What changes while Owl reads is read once more.
+                let since = fsevents::now();
+                disk::scan(&e, &root, &c)
+                    .map(|t| (t, since))
+                    .map_err(|e| e.to_string())
+            },
             move |r| {
+                if me.turn.get() != turn {
+                    return;
+                }
+                me.ctl.take();
+                me.wanted.take();
                 if ctl.stopped() {
                     me.start();
                     return;
                 }
                 match r {
-                    Ok(t) => {
-                        me.follow(&t.root);
+                    Ok((t, since)) => {
+                        me.follow(&t.root, since);
                         me.root.borrow_mut().clone_from(&t.root);
-                        me.missed.set(false);
-                        *me.tree.borrow_mut() = Some(Arc::new(Mutex::new(t)));
-                        *me.here.borrow_mut() = PathBuf::new();
-                        me.screen.ready();
+                        if !stays {
+                            *me.here.borrow_mut() = PathBuf::new();
+                        }
+                        let old = me.tree.borrow_mut().replace(Arc::new(Mutex::new(t)));
+                        // The picture of a whole disk takes a moment to let go of.
+                        std::thread::spawn(move || drop(old));
+                        if !stays {
+                            me.screen.ready();
+                        }
                         me.draw();
                     }
                     Err(why) => {
@@ -888,9 +933,39 @@ impl Disk {
         );
     }
 
+    /// Ends the scan. What it found is not shown any more.
+    fn stop(&self) {
+        if let Some(t) = self.away.take() {
+            t.invalidate();
+        }
+        if let Some(c) = self.ctl.take() {
+            c.stop();
+        }
+        self.wanted.take();
+        self.turn.set(self.turn.get() + 1);
+    }
+
+    /// Ends a scan that nobody waits for any more.
+    fn leave(&self) {
+        if self.ctl.borrow().is_none() {
+            return;
+        }
+        let wanted = self.wanted.borrow().clone();
+        self.stop();
+        if wanted.is_some() {
+            self.screen.ready();
+        }
+        *self.wanted.borrow_mut() = wanted;
+        self.missed.set(true);
+    }
+
     /// Keeps the picture current while files change.
-    fn follow(&self, root: &Path) {
-        let w = Watcher::new(&[root], None, 1.5, true, |ev| {
+    fn follow(&self, root: &Path, since: u64) {
+        let w = Watcher::new(&[root], Some(since), 1.5, true, |mut ev| {
+            ev.retain(|e| e.flags & HISTORY_DONE == 0);
+            if ev.is_empty() {
+                return;
+            }
             on_main(move || {
                 if let Some(a) = super::app() {
                     a.disk_changed(ev);
@@ -936,6 +1011,11 @@ impl Disk {
         let Some(t) = self.tree.borrow().clone() else {
             return;
         };
+        // Nobody sees it. It is drawn when the page is shown.
+        if self.screen.view.window().is_none() {
+            self.missed.set(true);
+            return;
+        }
         // A refresh in the background holds the tree for a moment; it draws again when it ends.
         let Ok(t) = t.try_lock() else {
             self.missed.set(true);
@@ -1019,6 +1099,9 @@ impl Disk {
                 "  ·  {} could not be read",
                 fsutil::count(hidden as usize, "folder")
             );
+        }
+        if self.ctl.borrow().is_some() {
+            s = "Checking again".into();
         }
         set(&self.text, &s);
         drop(t);
@@ -1117,6 +1200,11 @@ impl Disk {
         let Some(me) = self.me.borrow().upgrade() else {
             return;
         };
+        // What it has read already may be wrong once something is removed.
+        if self.ctl.borrow().is_some() {
+            self.stop();
+            self.draw();
+        }
         let e = env();
         let mut v: Vec<Item> = self
             .list
@@ -1269,24 +1357,42 @@ impl Page for Disk {
         self.screen.view.clone()
     }
     fn shown(&self) {
-        if self.tree.borrow().is_none() && !self.screen.is_busy() {
-            self.start();
+        if let Some(t) = self.away.take() {
+            t.invalidate();
+        }
+        if self.ctl.borrow().is_none() {
+            let wanted = self.wanted.take();
+            if let Some(r) = wanted {
+                return self.look(r, false);
+            }
+            if self.tree.borrow().is_none() {
+                return self.start();
+            }
+        }
+        if self.missed.get() {
+            self.draw();
         }
     }
     fn refresh(&self) {
         match self.root() {
-            Some(r) if !self.screen.is_busy() => self.scan(r),
+            Some(r) if self.screen.is_ready() => self.look(r, true),
             _ => {}
         }
     }
     fn hidden(&self) {
-        if self.tree.borrow().is_none() {
-            self.screen.cancel();
+        if self.ctl.borrow().is_some() {
+            let me = self.me.borrow().clone();
+            let t = later(AWAY, move || {
+                if let Some(p) = me.upgrade() {
+                    p.leave();
+                }
+            });
+            *self.away.borrow_mut() = Some(t);
         }
     }
     fn search(&self, q: &str) {
-        *self.query.borrow_mut() = q.to_owned();
-        if self.screen.is_ready() {
+        let old = self.query.replace(q.to_owned());
+        if old != q && self.screen.is_ready() {
             self.draw();
         }
     }
@@ -1295,7 +1401,7 @@ impl Page for Disk {
     }
     fn close(&self) {
         // A tree of a whole disk is the one big thing in memory; it is read again when needed.
-        self.screen.cancel();
+        self.stop();
         *self.watch.borrow_mut() = None;
         *self.tree.borrow_mut() = None;
         self.list.set(vec![]);

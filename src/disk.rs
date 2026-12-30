@@ -660,8 +660,13 @@ pub fn duplicates_checked(
             .filter_map(|b| {
                 let stop = || ctl.stopped();
                 // Another of them may be readable where the first is not.
-                let d =
-                    (b.paths.iter()).find_map(|p| hash::file_telling(p, limit, &stop, read).ok());
+                let d = (b.paths.iter()).find_map(|p| {
+                    match limit {
+                        None => whole(p, &stop, read),
+                        _ => hash::file_telling(p, limit, &stop, read),
+                    }
+                    .ok()
+                });
                 if d.is_none()
                     && let Ok(mut u) = unread.lock()
                 {
@@ -677,7 +682,7 @@ pub fn duplicates_checked(
     };
     const START: u64 = 64 * 1024;
     // What begins alike is compared as a whole.
-    let whole: Vec<Vec<Body>> = by_size
+    let alike: Vec<Vec<Body>> = by_size
         .into_inner()
         .unwrap_or_default()
         .into_par_iter()
@@ -685,7 +690,7 @@ pub fn duplicates_checked(
         .flat_map_iter(|(size, v)| split(bodies(size, v), Some(START), &|_| ()).into_values())
         .filter(|v| v.len() > 1 || v[0].paths.len() > 1)
         .collect();
-    let all: u64 = whole.iter().flatten().map(|b| b.size).sum();
+    let all: u64 = alike.iter().flatten().map(|b| b.size).sum();
     let done = std::sync::atomic::AtomicU64::new(0);
     let read = |n: u64| {
         const STEP: u64 = 32 << 20;
@@ -700,7 +705,7 @@ pub fn duplicates_checked(
     };
     let paths = |v: Vec<Body>| v.into_iter().flat_map(|b| b.paths).collect::<Vec<_>>();
     let full = || -> Vec<(u64, hash::Digest, Vec<PathBuf>)> {
-        whole
+        alike
             .into_par_iter()
             .flat_map_iter(|v| {
                 let size = v[0].size;
@@ -924,6 +929,47 @@ fn unchanged(f: &Copy, digest: &str, again: bool) -> bool {
         r.get_or_insert_default().insert(f.id, (before, d));
     }
     same
+}
+
+/// What files read completely had in them. A file that does not look changed is not read again
+/// to show duplicates, only before one is removed.
+static KNOWN: Mutex<Option<HashMap<FileId, (Stamp, hash::Digest)>>> = Mutex::new(None);
+/// More than so many are not kept in memory.
+const KNOWN_MAX: usize = 50_000;
+
+/// The digest of a whole file. Says how much of it is done.
+fn whole(p: &Path, stop: &dyn Fn() -> bool, read: &dyn Fn(u64)) -> std::io::Result<hash::Digest> {
+    let now = || {
+        std::fs::symlink_metadata(p).map(|m| {
+            (
+                FileId {
+                    dev: m.dev(),
+                    ino: m.ino(),
+                },
+                stamp(&m),
+            )
+        })
+    };
+    let (id, before) = now()?;
+    let known = KNOWN
+        .lock()
+        .ok()
+        .and_then(|k| k.as_ref()?.get(&id).copied());
+    if let Some((_, d)) = known.filter(|(at, _)| *at == before) {
+        read(before.0);
+        return Ok(d);
+    }
+    let d = hash::file_telling(p, None, stop, read)?;
+    if now().is_ok_and(|n| n == (id, before))
+        && let Ok(mut k) = KNOWN.lock()
+    {
+        let k = k.get_or_insert_default();
+        if k.len() >= KNOWN_MAX {
+            k.clear();
+        }
+        k.insert(id, (before, d));
+    }
+    Ok(d)
 }
 
 /// Do two files share all their data at this moment, so that one needs no reading when the other
@@ -1199,6 +1245,29 @@ mod tests {
     fn the_role_of_a_volume_can_be_read() {
         assert_eq!(roles(Path::new("/System/Volumes/VM")), ["VM"]);
         assert!(!is_backup(Path::new("/")));
+    }
+
+    #[test]
+    fn a_file_is_read_again_only_after_it_changed() {
+        let f = crate::tests::fx::Fx::new();
+        let p = f.file(f.env.h("a.mov"), &"a".repeat(5000));
+        let read = std::cell::Cell::new(0);
+        let look =
+            |stop: bool| whole(&p, &|| stop, &|n| read.set(read.get() + n)).map_err(|e| e.kind());
+        let first = look(false).unwrap();
+        // Stopped at once, so an answer cannot come from the disk.
+        assert_eq!(look(true).unwrap(), first);
+        assert_eq!(read.get(), 10_000);
+        // The same length and the same date, but other content.
+        let date = std::fs::metadata(&p).unwrap().modified().unwrap();
+        std::fs::write(&p, "b".repeat(5000)).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&p)
+            .and_then(|x| x.set_modified(date))
+            .unwrap();
+        assert!(look(true).is_err());
+        assert_ne!(look(false).unwrap(), first);
     }
 
     #[test]

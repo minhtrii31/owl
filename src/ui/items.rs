@@ -5,8 +5,10 @@ use super::kit::*;
 use super::outline::{Check, Icon, List, Row, RowMenu, col};
 use super::screen::{self, FRESH, Note, Screen};
 use super::{Page, env};
+use crate::disk::Dupes;
 use crate::env::Env;
 use crate::fsutil::{self, Ctl, human};
+use crate::i18n::tr;
 use crate::item::{self, Item};
 use crate::journal::Mode;
 use objc2::rc::Retained;
@@ -16,10 +18,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-/// A scan of a calm page goes on for so many seconds after the user left it.
+/// What takes longer to find is looked for again less often.
+const SLOW: Duration = Duration::from_secs(60);
+
+/// A scan goes on for so many seconds after the user left it.
 const AWAY: f64 = 20.0;
 
 #[derive(Clone, Default)]
@@ -32,6 +37,17 @@ pub struct Group {
     pub open: bool,
     /// The title is in Owl's own words, not the name of a file.
     pub words: bool,
+    /// The duplicates it lists.
+    set: Option<Dupes>,
+}
+
+impl Group {
+    /// Names it in the list, also when others before it come or go.
+    fn key(&self) -> String {
+        // Files can have the same name; the one that stays is another in every set.
+        let more = if self.words { "" } else { &self.about };
+        format!("group {}\n{more}", self.title)
+    }
 }
 
 pub type Scan = Arc<dyn Fn(&Env, &Ctl) -> Vec<Group> + Send + Sync>;
@@ -44,8 +60,13 @@ pub struct Spec {
     /// Symbol, title and text when nothing was found.
     pub none: (&'static str, &'static str, &'static str),
     pub vet: Option<Vet>,
-    pub keep: Option<Arc<dyn Fn() -> Vec<crate::disk::Dupes> + Send + Sync>>,
+    /// After this time the page looks again when the user comes back to it.
+    pub fresh: Duration,
+    /// The duplicates the page shows. A removal is checked against them.
+    sets: Sets,
 }
+
+type Sets = Arc<Mutex<Vec<Dupes>>>;
 
 pub struct Items {
     pub screen: Rc<Screen>,
@@ -60,21 +81,19 @@ pub struct Items {
     apps: Retained<NSPopUpButton>,
     /// Apps that did not quit, or that the user left open. They are not offered again.
     left: RefCell<Vec<PathBuf>>,
-    fresh: Cell<bool>,
     /// Counts the scans. What an earlier one found is not shown any more.
     turn: Cell<u64>,
     me: RefCell<std::rc::Weak<Self>>,
     /// Adds to the context menu.
     pub extra: Slot<RowMenu>,
-    /// Lists what is left after a removal, where a whole scan would take long.
+    /// Lists what is left of what was found, where a whole scan would take long.
     rest: RefCell<Option<Scan>>,
     /// Shown instead of scanning when there is no `scan` yet.
     pub start: Slot<dyn Fn()>,
-    /// Set where looking again is quick: the page then renews itself, and what it shows stays
-    /// there meanwhile.
-    calm: Option<Calm>,
+    calm: Calm,
 }
 
+/// The page renews itself, and what it shows stays there meanwhile.
 #[derive(Default)]
 struct Calm {
     /// The scan that runs now.
@@ -83,10 +102,22 @@ struct Calm {
     at: Cell<Option<Instant>>,
     /// The page says that there is nothing.
     none: Cell<bool>,
+    /// The page says that the user stopped the scan.
+    halted: Cell<bool>,
     /// What the user selected or deselected by hand.
     ticks: RefCell<HashMap<PathBuf, bool>>,
+    /// Says how far the scan is while the list stays.
+    says: RefCell<Option<Retained<NSTimer>>>,
     /// Ends the scan when nobody comes back.
     away: RefCell<Option<Retained<NSTimer>>>,
+}
+
+impl Calm {
+    fn quiet(&self) {
+        if let Some(t) = self.says.take() {
+            t.invalidate();
+        }
+    }
 }
 
 pub fn title_of(e: &Env, i: &Item) -> (String, String) {
@@ -134,12 +165,21 @@ pub fn group_check(i: &[Item]) -> Check {
     }
 }
 
+fn gone(p: &std::path::Path) -> bool {
+    let there = std::fs::symlink_metadata(p);
+    there.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Things in the Trash and things on their way there are separate operations.
+fn only(g: &mut [Group], erase: bool) {
+    g.iter_mut()
+        .filter(|g| g.erase_only != erase)
+        .flat_map(|g| &mut g.items)
+        .for_each(|i| i.selected = false);
+}
+
 impl Items {
     pub fn new(name: &str, spec: Spec, head: Option<&NSView>) -> Rc<Self> {
-        Self::build(name, spec, head, None)
-    }
-
-    fn build(name: &str, spec: Spec, head: Option<&NSView>, calm: Option<Calm>) -> Rc<Self> {
         let list = List::new(
             name,
             "Name",
@@ -183,13 +223,12 @@ impl Items {
             quit,
             apps,
             left: RefCell::default(),
-            fresh: Cell::new(false),
             turn: Cell::new(0),
             me: RefCell::default(),
             extra: RefCell::default(),
             rest: RefCell::default(),
             start: RefCell::default(),
-            calm,
+            calm: Calm::default(),
         });
         *slot.borrow_mut() = Rc::downgrade(&p);
         *p.me.borrow_mut() = Rc::downgrade(&p);
@@ -213,55 +252,49 @@ impl Items {
         self.me.borrow().upgrade()
     }
 
-    /// Looks again, throwing away the current list.
+    /// Looks again. A list stays there meanwhile.
     pub fn rescan(&self) {
-        // Not in one line: the first scan of a page sets `scan`, which may not be borrowed then.
-        let scan = self.scan.borrow().clone();
-        self.look(scan);
+        self.renew(false);
     }
 
-    fn look(&self, scan: Option<Scan>) {
-        if let Some(c) = &self.calm {
-            return self.renew(c, false);
-        }
-        self.screen.cancel();
+    /// Looks somewhere else, so what the page shows has nothing to do with it.
+    fn begin(&self) {
+        self.groups.borrow_mut().clear();
+        self.renew(false);
+    }
+
+    /// What the page says stays there too if nobody asked (`quiet`).
+    fn renew(&self, quiet: bool) {
         let Some(me) = self.rc() else { return };
+        let calm = &self.calm;
+        // Not in one line: the first scan of a page sets `scan`, which may not be borrowed then.
+        let scan = self.scan.borrow().clone();
         let Some(scan) = scan else {
-            if let Some(f) = self.start.borrow().clone() {
+            let start = self.start.borrow().clone();
+            if let Some(f) = start {
                 f();
             }
             return;
         };
-        self.fresh.set(true);
-        let ctl = Ctl::default();
-        self.screen.work(self.spec.busy, &ctl);
-        let (e, c) = (env(), ctl.clone());
-        let turn = self.turn.get() + 1;
-        self.turn.set(turn);
-        spawn(
-            move || scan(&e, &c),
-            move |g| {
-                if me.turn.get() == turn {
-                    me.found(g, ctl.stopped());
-                }
-            },
-        );
-    }
-
-    /// Looks again on a calm page. A list stays there meanwhile, and what the page says does too
-    /// if nobody asked (`quiet`).
-    fn renew(&self, calm: &Calm, quiet: bool) {
-        let (Some(me), Some(scan)) = (self.rc(), self.scan.borrow().clone()) else {
-            return;
-        };
-        self.stop(calm);
+        self.stop();
         let turn = self.turn.get();
         let ctl = Ctl::default();
         *calm.ctl.borrow_mut() = Some(ctl.clone());
         let list = self.screen.is_ready() && !self.groups.borrow().is_empty();
         let stays = list || quiet && calm.none.get();
+        let rest = self.rest.borrow().clone().filter(|_| quiet && stays);
+        let whole = rest.is_none();
+        let scan = rest.unwrap_or(scan);
         if list {
             set(&self.text, "Checking again");
+            let (w, c) = (self.me.borrow().clone(), ctl.clone());
+            let t = timer(0.5, true, move || {
+                let note = c.note.lock().map(|n| tr(&n)).unwrap_or_default();
+                if let Some(p) = w.upgrade().filter(|_| !note.is_empty()) {
+                    set_name(&p.text, &format!("{}  ·  {note}", tr("Checking again")));
+                }
+            });
+            *calm.says.borrow_mut() = Some(t);
         } else if !stays {
             calm.none.set(false);
             self.screen.look(self.spec.busy, Some(&ctl));
@@ -270,24 +303,19 @@ impl Items {
         spawn(
             move || scan(&e, &c),
             move |mut g| {
-                let Some(calm) = me.calm.as_ref().filter(|_| me.turn.get() == turn) else {
+                if me.turn.get() != turn {
                     return;
-                };
-                calm.ctl.take();
+                }
+                me.calm.ctl.take();
+                me.calm.quiet();
                 if me.held() {
                     return;
                 }
-                calm.at.set(Some(Instant::now()));
-                let mut ticks = calm.ticks.borrow_mut();
-                let mut seen = HashMap::new();
-                for i in g.iter_mut().flat_map(|g| &mut g.items) {
-                    if let Some(on) = ticks.remove(&i.path) {
-                        i.selected = on && i.blocked.is_none();
-                        seen.insert(i.path.clone(), on);
-                    }
+                me.calm.at.set(Some(Instant::now()));
+                me.pick_again(&mut g);
+                if whole {
+                    me.know(&mut g);
                 }
-                *ticks = seen;
-                drop(ticks);
                 // What is said already is not said again.
                 let same =
                     stays && !list && g.iter().all(|g| g.items.is_empty() && g.about.is_empty());
@@ -298,57 +326,121 @@ impl Items {
         );
     }
 
+    /// Selects what the user selected before, and nothing they deselected.
+    fn pick_again(&self, g: &mut [Group]) {
+        let mut ticks = self.calm.ticks.borrow_mut();
+        let mut seen = HashMap::new();
+        for i in g.iter_mut().flat_map(|g| &mut g.items) {
+            if let Some(on) = ticks.remove(&i.path) {
+                i.selected = on && i.blocked.is_none();
+                seen.insert(i.path.clone(), on);
+            }
+        }
+        *ticks = seen;
+        drop(ticks);
+        // What is new may be selected by itself, but never together with the Trash.
+        if g.iter()
+            .any(|g| g.erase_only && g.items.iter().any(Item::active))
+        {
+            only(g, true);
+        }
+    }
+
+    /// From now on a removal is checked against these sets.
+    fn know(&self, g: &mut [Group]) {
+        if let Ok(mut s) = self.spec.sets.lock() {
+            *s = g.iter_mut().filter_map(|g| g.set.take()).collect();
+        }
+    }
+
+    /// After a removal or its undo: what is gone leaves the list at once, and the rest is looked at
+    /// again while it can be read.
+    fn settle(&self) {
+        let Some(me) = self.rc() else { return };
+        self.stop();
+        let turn = self.turn.get();
+        let rest = self.rest.borrow().clone();
+        let whole = rest.is_none();
+        let (e, mut g) = (env(), self.groups.borrow().clone());
+        spawn(
+            move || match rest {
+                Some(rest) => rest(&e, &Ctl::default()),
+                None => {
+                    g.retain_mut(|g| {
+                        let any = !g.items.is_empty();
+                        g.items.retain(|i| !gone(&i.path));
+                        !any || !g.items.is_empty()
+                    });
+                    g
+                }
+            },
+            move |mut g| {
+                if me.turn.get() != turn {
+                    return;
+                }
+                me.pick_again(&mut g);
+                me.show(g);
+                if whole {
+                    me.renew(true);
+                } else {
+                    me.calm.at.set(Some(Instant::now()));
+                }
+            },
+        );
+    }
+
     /// A removal goes on, or its result can be read, or the user stopped the scan. That stays until
     /// the user is done with it.
     fn held(&self) -> bool {
-        let none = self.calm.as_ref().is_some_and(|c| c.none.get());
+        let none = self.calm.none.get();
         self.screen.is_changing() || !(self.screen.is_ready() || self.screen.is_busy() || none)
     }
 
-    /// Ends the scan of a calm page. What it found is not shown any more.
-    fn stop(&self, calm: &Calm) {
+    /// Is there a scan that has not ended?
+    fn looks(&self) -> bool {
+        self.calm.ctl.borrow().is_some()
+    }
+
+    /// Ends the scan. What it found is not shown any more.
+    fn stop(&self) {
+        let calm = &self.calm;
         if let Some(t) = calm.away.take() {
             t.invalidate();
         }
+        calm.quiet();
         if let Some(c) = calm.ctl.take() {
             c.stop();
             calm.at.set(None);
         }
+        calm.halted.set(false);
         self.turn.set(self.turn.get() + 1);
     }
 
     /// Looks again quietly if what the page shows is no longer new.
-    fn wake(&self, calm: &Calm) {
+    fn wake(&self) {
+        let calm = &self.calm;
         if let Some(t) = calm.away.take() {
             t.invalidate();
         }
-        let old = calm.at.get().is_none_or(|t| t.elapsed() > FRESH);
-        if old && calm.ctl.borrow().is_none() && !self.held() {
-            self.renew(calm, true);
+        let old = calm.at.get().is_none_or(|t| t.elapsed() > self.spec.fresh);
+        if old && !self.looks() && !self.held() {
+            self.renew(true);
         }
     }
 
     /// Ends a scan that nobody waits for any more. It starts again when the page is shown.
     fn leave(&self) {
-        if let Some(c) = &self.calm {
-            if c.ctl.borrow().is_some() {
-                self.stop(c);
-                if self.screen.is_busy() && !self.screen.is_changing() {
-                    self.screen.ready();
-                }
+        if self.looks() {
+            self.stop();
+            if self.screen.is_busy() && !self.screen.is_changing() {
+                self.screen.ready();
             }
-            return;
-        }
-        if self.screen.is_busy() && !self.screen.is_changing() {
-            self.screen.cancel();
-            self.turn.set(self.turn.get() + 1);
-            self.fresh.set(false);
-            self.screen.ready();
         }
     }
 
     fn found(&self, g: Vec<Group>, stopped: bool) {
         if stopped && g.iter().all(|g| g.items.is_empty()) {
+            self.calm.halted.set(true);
             let me = self.rc();
             let again = button("Look Again", move || {
                 if let Some(m) = &me {
@@ -369,9 +461,7 @@ impl Items {
     pub fn show(&self, g: Vec<Group>) {
         let any = g.iter().any(|g| !g.items.is_empty() || !g.about.is_empty());
         *self.groups.borrow_mut() = g;
-        if let Some(c) = &self.calm {
-            c.none.set(!any);
-        }
+        self.calm.none.set(!any);
         if !any {
             let (symbol, title, text) = self.spec.none;
             let me = self.rc();
@@ -413,11 +503,12 @@ impl Items {
         let g = self.groups.borrow();
         let one = g.len() == 1 && g[0].title.is_empty();
         let mut rows = Vec::new();
-        for (n, g) in g.iter().enumerate() {
+        for g in g.iter() {
+            let key = g.key();
             let kids: Vec<Row> = g
                 .items
                 .iter()
-                .map(|i| item_row(&e, i, format!("{n}/{}", i.path.display())))
+                .map(|i| item_row(&e, i, format!("{key}\n{}", i.path.display())))
                 .collect();
             if one {
                 rows = kids;
@@ -447,7 +538,7 @@ impl Items {
                 ],
                 order: vec![0.0, g.items.len() as f64, bytes as f64],
                 kids,
-                ..Row::new(format!("group {n}"), g.title.clone())
+                ..Row::new(key, g.title.clone())
             });
         }
         self.list.set(rows);
@@ -462,6 +553,9 @@ impl Items {
             .any(|g| g.erase_only && g.items.iter().any(Item::active));
         self.remove.show(on.len(), chosen, only);
         drop(g);
+        if self.looks() {
+            set(&self.text, "Checking again");
+        }
         self.offer();
     }
 
@@ -547,6 +641,10 @@ impl Items {
                         true
                     });
                 }
+                if me.looks() {
+                    // That scan may have seen the app while it was open.
+                    me.renew(true);
+                }
                 me.draw();
             },
         );
@@ -563,53 +661,44 @@ impl Items {
                 .map(|i| i.selected)
                 .collect();
             let mut erase = None;
-            if let Some(n) = key
-                .strip_prefix("group ")
-                .and_then(|n| n.parse::<usize>().ok())
-            {
-                if let Some(g) = g.get_mut(n) {
+            for g in g.iter_mut() {
+                let name = g.key();
+                let Some(p) = key.strip_prefix(&name) else {
+                    continue;
+                };
+                if p.is_empty() {
                     g.items
                         .iter_mut()
                         // What asks for a look of its own is not picked with all the others.
                         .filter(|i| i.blocked.is_none() && !(on && i.by_hand))
                         .for_each(|i| i.selected = on);
-                    erase = Some(g.erase_only);
+                } else if let Some(i) = (p.strip_prefix('\n'))
+                    .and_then(|p| (g.items.iter_mut()).find(|i| i.path.to_string_lossy() == p))
+                {
+                    i.selected = on && i.blocked.is_none();
+                } else {
+                    continue;
                 }
-            } else if let Some((n, p)) = key.split_once('/')
-                && let Some(g) = n.parse::<usize>().ok().and_then(|n| g.get_mut(n))
-                && let Some(i) = g.items.iter_mut().find(|i| i.path.to_string_lossy() == p)
-            {
-                i.selected = on && i.blocked.is_none();
                 erase = Some(g.erase_only);
+                break;
             }
             if on && let Some(e) = erase {
-                // Things in the Trash and things on their way there are separate operations.
-                g.iter_mut()
-                    .filter(|g| g.erase_only != e)
-                    .flat_map(|g| &mut g.items)
-                    .for_each(|i| i.selected = false);
+                only(&mut g, e);
             }
-            if let Some(c) = &self.calm {
-                let changed = (g.iter().flat_map(|g| &g.items))
-                    .zip(before)
-                    .filter(|(i, b)| i.selected != *b)
-                    .map(|(i, _)| (i.path.clone(), i.selected));
-                c.ticks.borrow_mut().extend(changed);
-            }
+            let changed = (g.iter().flat_map(|g| &g.items))
+                .zip(before)
+                .filter(|(i, b)| i.selected != *b)
+                .map(|(i, _)| (i.path.clone(), i.selected));
+            self.calm.ticks.borrow_mut().extend(changed);
         }
         self.draw();
-        if (self.calm.as_ref()).is_some_and(|c| c.ctl.borrow().is_some()) {
-            set(&self.text, "Checking again");
-        }
     }
 
     fn go(&self, mode: Mode) {
         let Some(me) = self.rc() else { return };
         // The list must not change any more while the user is asked about it.
-        if let Some(c) = &self.calm
-            && c.ctl.borrow().is_some()
-        {
-            self.stop(c);
+        if self.looks() {
+            self.stop();
             self.draw();
         }
         // Cleaning without them is the answer to the offer.
@@ -626,12 +715,9 @@ impl Items {
             kind: self.spec.kind,
             items,
             vet: self.spec.vet.clone(),
-            keep_groups: self.spec.keep.as_ref().map_or_else(Vec::new, |k| k()),
+            keep_groups: self.spec.sets.lock().map(|s| s.clone()).unwrap_or_default(),
         };
-        let after = move || {
-            let rest = me.rest.borrow().clone();
-            me.look(rest.or_else(|| me.scan.borrow().clone()));
-        };
+        let after = move || me.settle();
         flow::remove(&self.screen, job, mode, Rc::new(after));
     }
 }
@@ -641,29 +727,20 @@ impl Page for Items {
         self.screen.view.clone()
     }
     fn shown(&self) {
-        if let Some(c) = &self.calm {
-            self.wake(c);
-        } else if !self.fresh.get() && !self.screen.is_busy() {
-            self.rescan();
-        }
+        self.wake();
     }
     fn returned(&self) {
-        if let Some(c) = &self.calm {
-            self.wake(c);
-        }
+        self.wake();
     }
     fn hidden(&self) {
-        let Some(c) = &self.calm else {
-            return self.leave();
-        };
-        if c.ctl.borrow().is_some() {
+        if self.looks() {
             let me = self.me.borrow().clone();
             let t = later(AWAY, move || {
                 if let Some(p) = me.upgrade() {
                     p.leave();
                 }
             });
-            *c.away.borrow_mut() = Some(t);
+            *self.calm.away.borrow_mut() = Some(t);
         }
     }
     fn close(&self) {
@@ -671,21 +748,15 @@ impl Page for Items {
     }
     fn refresh(&self) {
         // The result of a removal and its Undo stay until the user is done with them.
-        let done = self.calm.is_some() && self.held();
+        let done = self.held() && !self.calm.halted.get();
         if !self.screen.is_busy() && !done {
             self.rescan();
         }
     }
     fn stale(&self) {
-        if let Some(c) = &self.calm {
-            // What a scan has seen so far may be wrong by now.
-            if c.ctl.borrow().is_some() {
-                self.leave();
-            }
-            c.at.set(None);
-        } else if self.screen.is_ready() {
-            self.fresh.set(false);
-        }
+        // What a scan has seen so far may be wrong by now.
+        self.leave();
+        self.calm.at.set(None);
     }
     fn search(&self, q: &str) {
         self.list.filter(q);
@@ -710,7 +781,8 @@ pub fn clean() -> Rc<Items> {
                 "Caches and logs will come back as you use your apps.",
             ),
             vet: None,
-            keep: None,
+            fresh: FRESH,
+            sets: Sets::default(),
         },
         None,
     );
@@ -733,8 +805,8 @@ pub fn clean() -> Rc<Items> {
                 symbol: g.symbol.into(),
                 items: g.items,
                 erase_only: g.erase_only,
-                open: false,
                 words: true,
+                ..Default::default()
             })
             .collect()
     }));
@@ -769,7 +841,7 @@ pub(crate) fn listed(e: &Env, title: &str, items: Vec<Item>, unread: &[PathBuf])
 }
 
 pub fn leftovers() -> Rc<Items> {
-    let p = Items::build(
+    let p = Items::new(
         "Leftovers of removed apps",
         Spec {
             title: "Remove leftovers",
@@ -781,10 +853,10 @@ pub fn leftovers() -> Rc<Items> {
                 "Owl found no data that clearly belongs to an app that is gone.",
             ),
             vet: None,
-            keep: None,
+            fresh: FRESH,
+            sets: Sets::default(),
         },
         None,
-        Some(Calm::default()),
     );
     *p.scan.borrow_mut() = Some(Arc::new(|e, c| {
         let f = crate::find::leftovers(e, c);
@@ -867,7 +939,8 @@ pub fn projects() -> Rc<Items> {
                 "Owl lists folders such as node_modules or target only when the project can make them again.",
             ),
             vet: None,
-            keep: None,
+            fresh: SLOW,
+            sets: Sets::default(),
         },
         Some(&head),
     );
@@ -882,7 +955,7 @@ pub fn projects() -> Rc<Items> {
     *up.borrow_mut() = Some(Rc::new(move || {
         if let Some(p) = w.upgrade() {
             *p.scan.borrow_mut() = Some(scan(folder.path.borrow().clone()));
-            p.rescan();
+            p.begin();
         }
     }));
     p
@@ -933,7 +1006,8 @@ pub fn large() -> Rc<Items> {
             c();
         },
     );
-    let (head, folder) = folder_head("Your home folder", &[&size, &age], call(&run));
+    let place: Rc<Slot<dyn Fn()>> = Rc::default();
+    let (head, folder) = folder_head("Your home folder", &[&size, &age], call(&place));
     let p = Items::new(
         "Large files",
         Spec {
@@ -946,12 +1020,13 @@ pub fn large() -> Rc<Items> {
                 "Try a smaller size or another folder.",
             ),
             vet: None,
-            keep: None,
+            fresh: SLOW,
+            sets: Sets::default(),
         },
         Some(&head),
     );
     let w = Rc::downgrade(&p);
-    let go: Rc<dyn Fn()> = Rc::new(move || {
+    let set = move || {
         let Some(p) = w.upgrade() else { return };
         let (s, a) = picked.get();
         let (min, days, dir) = (SIZES[s].1, AGES[a].1, folder.path.borrow().clone());
@@ -971,18 +1046,27 @@ pub fn large() -> Rc<Items> {
             item::measure(e, &mut items, c);
             listed(e, "Large files", items, &unread)
         }));
-        p.rescan();
-    });
+    };
+    let set = Rc::new(set);
+    let after = |f: fn(&Items)| -> Rc<dyn Fn()> {
+        let (w, set) = (Rc::downgrade(&p), set.clone());
+        Rc::new(move || {
+            set();
+            if let Some(p) = w.upgrade() {
+                f(&p);
+            }
+        })
+    };
+    let go = after(Items::rescan);
+    *place.borrow_mut() = Some(after(Items::begin));
     *run.borrow_mut() = Some(go.clone());
     *p.start.borrow_mut() = Some(go);
     p
 }
 
 pub fn duplicates() -> Rc<Items> {
-    use crate::disk::{self, Dupes};
-    use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
-    let found: Arc<Mutex<Vec<Dupes>>> = Arc::default();
+    use crate::disk;
+    let found = Sets::default();
     let run: Rc<Slot<dyn Fn()>> = Rc::default();
     let r = run.clone();
     let (head, folder) = folder_head("No folder chosen", &[], move || {
@@ -996,8 +1080,6 @@ pub fn duplicates() -> Rc<Items> {
         let sets = f.lock().map(|d| d.clone()).unwrap_or_default();
         disk::vet(&env(), &sets, items)
     });
-    let f2 = found.clone();
-    let keep = Arc::new(move || f2.lock().map(|d| d.clone()).unwrap_or_default());
     let p = Items::new(
         "Duplicate files",
         Spec {
@@ -1010,37 +1092,43 @@ pub fn duplicates() -> Rc<Items> {
                 "No two files of 1 MB or more in this folder have the same content.",
             ),
             vet: Some(vet),
-            keep: Some(keep),
+            fresh: FRESH,
+            sets: found.clone(),
         },
         Some(&head),
     );
     let (w, fnd) = (Rc::downgrade(&p), found.clone());
     let (path, text) = (folder.path.clone(), folder.text.clone());
-    let latest = Arc::new(AtomicU64::new(0));
     let go: Rc<dyn Fn()> = Rc::new(move || {
         let (Some(p), Some(d)) = (w.upgrade(), path.borrow().clone()) else {
             return;
         };
-        let (fnd, latest) = (fnd.clone(), latest.clone());
+        let fnd = fnd.clone();
         *p.scan.borrow_mut() = Some(Arc::new(move |e, c| {
-            let turn = latest.fetch_add(1, SeqCst) + 1;
             let (mut v, unread) =
                 disk::duplicates_checked(e, std::slice::from_ref(&d), 1_000_000, c);
             v.truncate(2000);
+            // The copies that stay are the same as before, also where the user chose them.
+            let before: HashMap<String, PathBuf> = fnd.lock().map_or_else(
+                |_| HashMap::new(),
+                |f| {
+                    (f.iter()
+                        .map(|d| (d.digest.clone(), d.files[0].path.clone())))
+                    .collect()
+                },
+            );
+            for d in &mut v {
+                if let Some(p) = before.get(&d.digest) {
+                    d.keep(p);
+                }
+            }
             let mut g: Vec<Group> = v.iter().map(|d| copies(e, d)).collect();
             if !unread.is_empty() {
                 g.extend(listed(e, "Places not compared", vec![], &unread));
             }
-            // What a removal is checked against has to be what the page shows, not what an
-            // earlier scan found that ended late.
-            if let Ok(mut f) = fnd.lock()
-                && latest.load(SeqCst) == turn
-            {
-                *f = v;
-            }
             g
         }));
-        p.rescan();
+        p.begin();
     });
     *run.borrow_mut() = Some(go.clone());
     // The other files need not be read again. The sets stay whole, as an undo brings files back.
@@ -1096,5 +1184,66 @@ fn copies(e: &Env, d: &crate::disk::Dupes) -> Group {
         erase_only: false,
         open: true,
         words: false,
+        set: Some(d.clone()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::safety::Scope;
+
+    fn group(title: &str, about: &str, words: bool, erase_only: bool) -> Group {
+        let mut i = Item::new(format!("/x/{title}").into(), "File", "", Scope::Manual);
+        i.selected = true;
+        Group {
+            title: title.into(),
+            about: about.into(),
+            items: vec![i],
+            erase_only,
+            words,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn groups_keep_their_names_when_others_come_or_go() {
+        // What is said about a group of Owl's own changes; two sets can have files of one name.
+        let (a, b) = (
+            group("Logs", "x", true, false),
+            group("Logs", "y", true, false),
+        );
+        assert_eq!(a.key(), b.key());
+        let (a, b) = (
+            group("a.mov", "x", false, false),
+            group("a.mov", "y", false, false),
+        );
+        assert_ne!(a.key(), b.key());
+    }
+
+    #[test]
+    fn the_trash_is_never_selected_with_other_things() {
+        let on = |g: &[Group]| g.iter().map(|g| g.items[0].selected).collect::<Vec<_>>();
+        let new = || {
+            [
+                group("Logs", "", true, false),
+                group("Trash", "", true, true),
+            ]
+        };
+        let mut g = new();
+        only(&mut g, true);
+        assert_eq!(on(&g), [false, true]);
+        let mut g = new();
+        only(&mut g, false);
+        assert_eq!(on(&g), [true, false]);
+    }
+
+    #[test]
+    fn only_what_is_not_there_is_gone() {
+        let f = crate::tests::fx::Fx::new();
+        let p = f.file(f.env.h("a"), "a");
+        let link = f.env.h("link");
+        std::os::unix::fs::symlink(f.env.h("nowhere"), &link).unwrap();
+        assert!(!gone(&p) && !gone(&link) && gone(&f.env.h("b")));
     }
 }

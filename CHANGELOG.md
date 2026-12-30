@@ -9,7 +9,11 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 
 ### Changed
 - Duplicates reads files that share their storage only once, reads fewer files at the same time, and shows how much it has compared.
-- Leaving Duplicates, Large Files, Projects or Clean, or closing the window, ends a scan that is still running. It starts again when you come back.
+- Clean, Large Files, Duplicates and Projects keep their lists, and what you selected in them, while they look again. They renew themselves when you come back to them or to Owl; Duplicates then only leaves out what is gone.
+- Disk stays in the folder you are in while it looks again, and can be used meanwhile. Choosing the same disk or folder once more shows it at once.
+- After a removal or an undo in Clean, Large Files or Projects the list is there at once, without what was removed.
+- Duplicates does not read files again that did not change since it compared them. Before one is removed, it is still read again.
+- A scan in Clean, Disk, Large Files, Duplicates or Projects goes on for 20 seconds when you open another page, and then ends. It starts again when you come back. Closing the window ends it at once.
 - After an uninstall the result is there as soon as everything is removed, with Undo. Owl checks for what is left meanwhile, and you can go on with another app.
 - An app you choose in the Uninstaller appears at once. One you looked at before is there with all it had, and is checked again while you read it.
 - The Uninstaller, Leftovers and Updates renew themselves when you come back to them or to Owl, and keep showing their lists while they look again.
@@ -31,6 +35,9 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - Apps installed or removed outside of Owl did not appear or disappear until you looked again.
 - The Uninstaller left out what macOS remembers about an app when it said how many items there are, so the button could name more.
 - Leftovers could go on saying that there are none after an app was removed.
+- A removal on one page made Clean, Large Files, Duplicates and Projects forget their lists and what you had selected.
+- Disk forgot which disk or folder to look at when you left it during the first scan, and missed files that changed while it was reading.
+- Looking again in Duplicates forgot which copy you had chosen to keep.
 - A duplicate is only removed when it and the copy that stays were both compared in the scan you see.
 
 ## [1.4.0] - 2026-12-30
