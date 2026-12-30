@@ -2,9 +2,9 @@
 //! wrong, and the output for scripts.
 use super::classify::Classifier;
 use super::model::{
-    AppDay, BuildDay, BuildKey, COMPARED, Finding, HeatPeriod, Impact, ImpactReport, MacDay,
-    Metrics, Observation, PEAK_WINDOW_SECS, RunRecord, SCHEMA_VERSION, States, TimelinePoint,
-    impact,
+    AppDay, BuildDay, BuildKey, COMPARED, Finding, HeatPeriod, Impact, ImpactReport, MAC_KEY,
+    MacDay, Metrics, Observation, PEAK_WINDOW_SECS, RunRecord, SCHEMA_VERSION, States,
+    TimelinePoint, impact,
 };
 use super::state::{dimension_of, state_label};
 use super::{engine::RawProc, store};
@@ -118,6 +118,8 @@ pub enum Source {
 #[derive(Clone, Debug, Default)]
 pub struct PeriodReport {
     pub source: Source,
+    /// Put together from runs and graphs, which keep less than whole days do.
+    pub since: bool,
     pub cores: usize,
     pub mac: MacDay,
     /// Those with the most impact first.
@@ -557,6 +559,7 @@ fn report(source: Source, mac: MacDay, apps: Vec<AppDay>, days: u32) -> PeriodRe
     });
     PeriodReport {
         source,
+        since: false,
         cores: cores(),
         mac,
         apps,
@@ -586,7 +589,7 @@ pub fn since_report(env: &Env, from: i64) -> PeriodReport {
     let now = fsutil::now();
     let days = ((now - from).max(0) / 86_400 + 2) as u32;
     let first = store::first_day(now, days);
-    let (mac, mut apps) = store::merge_days(store::load_days(env, Some(&first)));
+    let (mut mac, mut apps) = store::merge_days(store::load_days(env, Some(&first)));
     let (mut runs, points) = store::load_detail(env, Some(&first), |_| true);
     runs.extend(apps.iter().filter_map(|a| a.run.as_deref().cloned()));
     runs.retain(|r| r.started_at >= from);
@@ -636,7 +639,38 @@ pub fn since_report(env: &Env, from: i64) -> PeriodReport {
         battery_wh: mac.battery_wh,
         ..Default::default()
     };
-    report(Source::Recorded, period, apps, 1)
+    let mut r = report(Source::Recorded, period, apps, 1);
+    r.since = true;
+    mac.hot_periods.retain(|h| h.ended_at >= from);
+    r.mac = mac_since(&mac, graphs.get(MAC_KEY).map_or(&[], Vec::as_slice));
+    r
+}
+
+/// The whole Mac for a part of the recorded time, from its graph. What the graph does not hold
+/// stays unknown.
+fn mac_since(all: &MacDay, graph: &[&TimelinePoint]) -> MacDay {
+    let mut m = MacDay {
+        cores: all.cores,
+        battery_wh: all.battery_wh,
+        hot_periods: all.hot_periods.clone(),
+        ..Default::default()
+    };
+    for p in graph {
+        m.secs += p.dt_secs;
+        m.samples += 1;
+        m.cpu_total_ns += (p.cpu_pct * m.cores.max(1) as f64 * p.dt_secs * 1e7) as u64;
+        if let Some(g) = p.gpu_pct {
+            m.gpu_pct_secs += g * p.dt_secs;
+            m.gpu_secs += p.dt_secs;
+        }
+    }
+    let hot = m.hot_periods.iter().map(|h| h.peak_c);
+    m.temp_max_c = graph
+        .iter()
+        .filter_map(|p| p.temp_c)
+        .chain(hot)
+        .reduce(f64::max);
+    m
 }
 
 /// What macOS counted since each app of this user was started. With `wait`, the figures are
@@ -747,6 +781,11 @@ pub fn since_start(wait: Option<Duration>) -> PeriodReport {
 }
 
 impl PeriodReport {
+    /// Whether the highest use of this app is known, and not only its mean over longer steps.
+    pub fn peaks_known(&self, a: &AppSummary) -> bool {
+        self.source == Source::Recorded && !(self.since && a.app.states.is_empty())
+    }
+
     /// The app with this key, or the one at this path as `app:<path>` or `bin:<path>`.
     pub fn take(&mut self, key: &str) -> Option<AppSummary> {
         let path = key.split_once(':').map(|k| k.1);
@@ -814,7 +853,11 @@ pub fn figures(m: &Metrics, cores: usize, battery_wh: Option<f64>, spread: bool)
 
 /// The figures of a single run, for which less is kept.
 fn run_figures(m: &Metrics, cores: usize, battery_wh: Option<f64>) -> Value {
-    let mut v = figures(m, cores, battery_wh, true);
+    fewer_figures(m, cores, battery_wh, true)
+}
+
+fn fewer_figures(m: &Metrics, cores: usize, battery_wh: Option<f64>, spread: bool) -> Value {
+    let mut v = figures(m, cores, battery_wh, spread);
     for k in [
         "cpu_peak_duration_secs",
         "cpu_performance_cores_percent_of_core",
@@ -855,6 +898,7 @@ fn run_json(r: &RunRecord, cores: usize, battery_wh: Option<f64>) -> Value {
 }
 
 fn head(a: &AppSummary, r: &PeriodReport) -> Value {
+    let figures = if r.since { fewer_figures } else { figures };
     json!({
         "app_key": a.app.key,
         "name": a.app.name,
@@ -868,7 +912,7 @@ fn head(a: &AppSummary, r: &PeriodReport) -> Value {
         "impact_factors": a.impact.factors,
         "summary": a.ranked.summary,
         "runs": a.app.runs(),
-        "metrics": figures(&a.app.total, r.cores, r.mac.battery_wh, r.source == Source::Recorded),
+        "metrics": figures(&a.app.total, r.cores, r.mac.battery_wh, r.peaks_known(a)),
     })
 }
 
@@ -896,7 +940,11 @@ pub fn app_to_json(a: &AppSummary, r: &PeriodReport, runs: &[RunRecord], compare
     v["top_state_dimension"] = json!(a.ranked.top_dimension);
     v["states"] = json!(state_figures(
         &a.ranked.rows,
-        |m, c, b| figures(m, c, b, true),
+        if r.since {
+            run_figures
+        } else {
+            |m, c, b| figures(m, c, b, true)
+        },
         r.cores,
         battery
     ));
@@ -958,7 +1006,7 @@ pub fn report_to_json(r: &PeriodReport, all: bool, compare: bool) -> Value {
             "cpu_percent_of_mac": m.cpu_of_mac(),
             "cpu_percent_of_core": m.cpu_of_core(),
             "cpu_not_attributed_percent_of_total": m.unattributed_share().map(|s| s * 100.0),
-            "cpu_of_short_programs_secs": m.child_recovered_cpu_ns as f64 / 1e9,
+            "cpu_of_short_programs_secs": (!r.since).then_some(m.child_recovered_cpu_ns as f64 / 1e9),
             "gpu_percent": m.gpu_avg(),
             "energy_mj": (m.energy_total_nj > 0).then_some(m.energy_total_nj as f64 / 1e6),
             "battery_wh": m.battery_wh,
@@ -1219,6 +1267,110 @@ mod tests {
         assert!(v.get("mac").is_none() && v.get("apps").is_none());
         assert!(report_to_json(&r, false, false).get("mac").is_none());
         assert!(report_to_json(&r, true, false).get("mac").is_some());
+    }
+
+    #[test]
+    fn a_part_of_the_time_tells_what_the_mac_did_and_leaves_out_what_is_not_kept() {
+        let f = crate::tests::fx::Fx::new();
+        let now = fsutil::now();
+        let from = now - 600;
+        let day = store::day_key(now);
+        let hot = |at: i64, peak_c: f64| HeatPeriod {
+            started_at: at,
+            ended_at: at + 20,
+            peak_c,
+            ..Default::default()
+        };
+        let mac = MacDay {
+            secs: 5000.0,
+            cores: 8,
+            cpu_total_ns: 9_000_000_000_000,
+            attributed_cpu_ns: 8_000_000_000_000,
+            child_recovered_cpu_ns: 1_000_000_000,
+            energy_total_nj: 5_000_000,
+            hot_periods: vec![hot(now - 3000, 95.0), hot(now - 300, 84.5)],
+            ..Default::default()
+        };
+        let named = |key: &str| AppDay {
+            key: key.into(),
+            name: key.into(),
+            first_seen: now - 4000,
+            last_seen: now,
+            ..Default::default()
+        };
+        let mut began = named("began");
+        began.build(&BuildKey::default(), now);
+        let mut before = began.clone();
+        (before.key, before.name) = ("before".into(), "before".into());
+        before.builds[0].total = used(100.0, 5.0);
+        store::save_day(&f.env, &day, 1, &mac, &[&began, &before]).unwrap();
+        let point = |at: i64, cpu_pct: f64| TimelinePoint {
+            at,
+            dt_secs: 60.0,
+            cpu_pct,
+            gpu_pct: Some(cpu_pct * 2.0),
+            temp_c: Some(cpu_pct + 50.0),
+            state: "mac:display_on",
+            ..Default::default()
+        };
+        let mut run = RunRecord {
+            app_key: "began".into(),
+            started_at: now - 500,
+            ended_at: now - 100,
+            metrics: Metrics {
+                gpu_secs: 400.0,
+                gpu_total_ns: 80_000_000_000,
+                cpu_peak: 150.0,
+                io_secs: 400.0,
+                ..used(400.0, 30.0)
+            },
+            ..Default::default()
+        };
+        *run.states.at("app:front") = run.metrics.clone();
+        store::save_detail(
+            &f.env,
+            &day,
+            &[
+                (MAC_KEY.into(), point(now - 2000, 90.0)),
+                (MAC_KEY.into(), point(now - 400, 10.0)),
+                (MAC_KEY.into(), point(now - 340, 20.0)),
+                ("before".into(), point(now - 400, 12.0)),
+            ],
+            &[run],
+        )
+        .unwrap();
+
+        let r = since_report(&f.env, from);
+        let v = report_to_json(&r, true, false);
+        let m = &v["mac"];
+        assert_eq!(m["duration_secs"], 120.0);
+        assert_eq!(m["cpu_percent_of_mac"], 15.0);
+        assert_eq!(m["cpu_percent_of_core"], 120.0);
+        assert_eq!(m["gpu_percent"], 30.0);
+        assert_eq!(m["temp_max_c"], 84.5);
+        assert_eq!(m["hot_periods"].as_array().unwrap().len(), 1);
+        for k in [
+            "energy_mj",
+            "cpu_not_attributed_percent_of_total",
+            "cpu_of_short_programs_secs",
+        ] {
+            assert!(m[k].is_null(), "{k}");
+        }
+        let of = |name: &str| r.apps.iter().find(|a| a.app.name == name).unwrap();
+        let v = app_to_json(of("began"), &r, &[], false);
+        for x in [&v["metrics"], &v["states"][0]] {
+            assert_eq!(x["cpu_peak_percent_of_core"], 150.0);
+            assert_eq!(x["gpu_percent"], 20.0);
+            assert!(x["gpu_peak_percent"].is_null());
+            assert!(x["cpu_performance_cores_percent_of_core"].is_null());
+        }
+        let v = app_to_json(of("before"), &r, &[], false);
+        assert!(v["metrics"]["cpu_percent_of_core"].is_number());
+        assert!(v["metrics"]["cpu_peak_percent_of_core"].is_null());
+
+        // Nothing in the graph yet: unknown, not 0.
+        let v = report_to_json(&since_report(&f.env, now - 200), true, false);
+        assert!(v["mac"]["cpu_percent_of_mac"].is_null() && v["mac"]["gpu_percent"].is_null());
     }
 
     #[test]

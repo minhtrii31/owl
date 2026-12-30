@@ -1100,9 +1100,9 @@ impl MacDay {
     }
 
     /// Processor time that no app can be named for: the kernel, and programs that came and went
-    /// unseen. As a share of everything the Mac did.
+    /// unseen. As a share of everything the Mac did, or `None` when nothing was booked.
     pub fn unattributed_share(&self) -> Option<f64> {
-        (self.cpu_total_ns > 0).then(|| {
+        (self.cpu_total_ns > 0 && self.attributed_cpu_ns > 0).then(|| {
             self.cpu_total_ns.saturating_sub(self.attributed_cpu_ns) as f64
                 / self.cpu_total_ns as f64
         })

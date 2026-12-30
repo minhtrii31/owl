@@ -1130,6 +1130,12 @@ impl Engine {
                 self.points.push((a.day.key.clone(), p));
             }
         }
+        // Other apps go on without Owl, but its own run is over.
+        if let Some(p) = self.procs.get(&self.own_pid) {
+            let a = &mut self.apps[p.app];
+            self.runs.extend(a.end_run(self.now));
+            a.procs = 0;
+        }
     }
 
     #[cfg(test)]
@@ -1796,6 +1802,29 @@ mod tests {
         let a = p.app("Owl.app");
         assert_eq!(a.total.cpu_total_ns, 70 * MS);
         assert!(a.states.get("owl:window_closed").is_some());
+    }
+
+    #[test]
+    fn the_run_of_owl_ends_when_it_quits_and_others_go_on() {
+        let f = crate::tests::fx::Fx::new();
+        let mut p = Play::new();
+        p.run(10, 1, "/Applications/Owl.app/Contents/MacOS/Owl", false);
+        p.run(100, 1, PAINT, false);
+        p.look();
+        for _ in 0..20 {
+            p.step(1.0, &[(10, 5.0), (100, 10.0)]);
+        }
+        p.eng.finish();
+        p.eng.save(&f.env, Save::All);
+        let (_, d) = store::resume_day(&f.env, "2027-01-15");
+        let of = |end: &str| d.apps.values().find(|a| a.key.ends_with(end)).unwrap();
+        assert!(of("Owl.app").run.is_none());
+        assert_eq!(of("Owl.app").runs(), 1);
+        assert!(of("Paint.app").run.as_ref().unwrap().ongoing);
+        let (runs, _) = store::load_detail(&f.env, None, |_| true);
+        assert_eq!(runs.len(), 1);
+        assert!(!runs[0].ongoing && runs[0].app_key.ends_with("Owl.app"));
+        assert_eq!(runs[0].ended_at, T0 + 20);
     }
 
     #[test]

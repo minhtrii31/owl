@@ -2,6 +2,13 @@
 
 All notable changes to Owl. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Fixed
+- `owl usage --since … --all` shows what the whole Mac did in that time. It said 0 for the processor and nothing about graphics and temperature.
+- `owl usage --since` no longer gives a mean as the highest use, or 0 for what is not known.
+- The last run of Owl itself ends when Owl quits. It was shown as still going on, and was missing from its list of runs later.
+
 ## [1.4.1] - 2026-12-30
 
 ### Added

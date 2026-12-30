@@ -1233,11 +1233,14 @@ fn print_usage_report(r: &crate::usage::analysis::PeriodReport, whole: bool) {
     if whole && recorded {
         let m = &r.mac;
         out!(
-            "Whole Mac, recorded for {}: CPU {} of all cores, GPU {}, {} of the CPU use not attributed",
+            "Whole Mac, recorded for {}: CPU {} of all cores, GPU {}{}",
             span(m.secs),
             percent(m.cpu_of_mac()),
             percent(m.gpu_avg()),
-            percent(m.unattributed_share().map(|s| s * 100.0)),
+            m.unattributed_share().map_or(String::new(), |s| format!(
+                ", {} of the CPU use not attributed",
+                percent(Some(s * 100.0))
+            )),
         );
         for h in &m.hot_periods {
             let names: Vec<&str> = h.top.iter().map(|c| c.name.as_str()).collect();
@@ -1259,7 +1262,7 @@ fn print_usage_report(r: &crate::usage::analysis::PeriodReport, whole: bool) {
             "{:<7} {:>8} {:>8} {:>11} {:>10}  {}",
             a.impact.level.label(),
             percent(m.cpu_avg()),
-            percent(m.cpu_max().filter(|_| recorded)),
+            percent(m.cpu_max().filter(|_| r.peaks_known(a))),
             percent(hidden),
             m.mem_typical().or(m.mem_last).map_or("-".into(), human_mem),
             a.app.name
@@ -1325,15 +1328,14 @@ fn print_app_usage(
     compare: bool,
     sample: Option<&crate::usage::analysis::AppSummary>,
 ) {
-    use crate::usage::analysis::{Source, Verdict, span};
-    let recorded = r.source == Source::Recorded;
+    use crate::usage::analysis::{Verdict, span};
     out!(
         "{}  ({} impact)",
         a.app.name,
         a.impact.level.label().to_lowercase()
     );
     out!("{}\n", a.ranked.summary);
-    print_usage_figures(&a.app.total, r.cores, recorded);
+    print_usage_figures(&a.app.total, r.cores, r.peaks_known(a));
     if let Some(e) = a.app.total.energy_mj() {
         let share = a.app.total.battery_percent(r.mac.battery_wh);
         out!(

@@ -75,7 +75,7 @@ owl usage mark --pid <pid> exporting
 owl usage mark --pid <pid> --end
 ```
 
-With `--json`, `schema_version` is 1 and the names of fields carry the unit, such as `cpu_percent_of_core`, `energy_mj`, `memory_peak_bytes` or `duration_secs`. Every group of figures says how long it was measured and from how many samples. What is not known is `null`, never 0. One app does not bring along others; the whole Mac is only there with `--all`.
+With `--json`, `schema_version` is 1 and the names of fields carry the unit, such as `cpu_percent_of_core`, `energy_mj`, `memory_peak_bytes` or `duration_secs`. Every group of figures says how long it was measured and from how many samples. What is not known is `null`, never 0; with `--since`, less is known than for whole days. `ongoing` says whether a run still went on when Owl last looked. One app does not bring along others; the whole Mac is only there with `--all`.
 
 ## In scripts
 
