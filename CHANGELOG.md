@@ -2,7 +2,7 @@
 
 All notable changes to Owl. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.4.3] - 2026-12-31
 
 ### Added
 - Keep Awake goes on when Owl updates itself, for the time that was left.
@@ -245,6 +245,7 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 
 First version.
 
+[1.4.3]: https://github.com/minhtrii31/owl/releases/tag/v1.4.3
 [1.4.2]: https://github.com/minhtrii31/owl/releases/tag/v1.4.2
 [1.4.1]: https://github.com/minhtrii31/owl/releases/tag/v1.4.1
 [1.4.0]: https://github.com/minhtrii31/owl/releases/tag/v1.4.0

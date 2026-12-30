@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "owl"
-version = "1.4.2"
+version = "1.4.3"
 dependencies = [
  "block2",
  "dispatch2",
