@@ -2,7 +2,7 @@
 
 All notable changes to Owl. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.4.2] - 2026-12-30
 
 ### Fixed
 - `owl usage --since … --all` shows what the whole Mac did in that time. It said 0 for the processor and nothing about graphics and temperature.
@@ -229,6 +229,7 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 
 First version.
 
+[1.4.2]: https://github.com/minhtrii31/owl/releases/tag/v1.4.2
 [1.4.1]: https://github.com/minhtrii31/owl/releases/tag/v1.4.1
 [1.4.0]: https://github.com/minhtrii31/owl/releases/tag/v1.4.0
 [1.3.0]: https://github.com/minhtrii31/owl/releases/tag/v1.3.0
