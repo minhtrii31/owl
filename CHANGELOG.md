@@ -2,7 +2,7 @@
 
 All notable changes to Owl. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.4.1] - 2026-12-30
 
 ### Added
 - The uninstaller also shows sounds in `~/Library/Sounds` that carry the name of the app or of its program, and a hidden folder in your home folder with exactly the name of the program. Both are only shown and never selected, as another program may use them.
@@ -29,6 +29,7 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - Maintenance says how long a task has been running. A task still shows as running after you closed the window and opened it again, and Owl can quit during a disk check.
 
 ### Fixed
+- A panel in the menu bar stayed open when you clicked its item again. It closes now, and a click on another figure turns the panel to that one.
 - Optimize could leave out an app without a window that kept the processor busy, and say that nothing works hard.
 - Optimize counted tools you run yourself, such as Python or a compiler, as work of macOS.
 - Optimize called an app unused that you had used a moment ago, that was loading or saving something, or about which nothing was recorded.
@@ -221,6 +222,7 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 
 First version.
 
+[1.4.1]: https://github.com/minhtrii31/owl/releases/tag/v1.4.1
 [1.4.0]: https://github.com/minhtrii31/owl/releases/tag/v1.4.0
 [1.3.0]: https://github.com/minhtrii31/owl/releases/tag/v1.3.0
 [1.2.0]: https://github.com/minhtrii31/owl/releases/tag/v1.2.0
