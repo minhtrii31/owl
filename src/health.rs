@@ -54,6 +54,10 @@ const DISK_LOW: u64 = 10_000_000_000;
 const LARGE_APP: u64 = 500 << 20;
 /// An app that was in front this many seconds ago is still in use.
 const LATELY: i64 = 600;
+/// Bytes per second over the network, and to and from the disk. An app that moves this much is
+/// loading or saving something, however little it computes.
+const LOADS: u64 = 100_000;
+const SAVES: u64 = 1_000_000;
 /// More rows than these are easier to read in Processes.
 const ROWS: usize = 14;
 
@@ -73,8 +77,10 @@ pub enum Role {
     Awake,
     /// Behind other apps, and hard at work.
     Busy,
-    /// Open, and nobody used it for these seconds, if that is known.
+    /// Open, and nobody used it for these seconds, or never while Owl recorded.
     Idle(Option<i64>),
+    /// Open, and nothing was recorded that says when it was used last.
+    Open,
     /// The app is closed, but a part of it still runs.
     Closed,
     /// Made to run without a window.
@@ -100,6 +106,11 @@ pub struct Program {
 pub struct Facts {
     /// When it was measured.
     pub at: i64,
+    /// The measurement still goes on; what is missing here is not known yet.
+    #[serde(skip)]
+    pub partial: bool,
+    /// Percent of the whole processor.
+    pub cpu: Option<f64>,
     pub memory: Option<Memory>,
     /// Bytes per second between memory and disk.
     pub swapping: u64,
@@ -168,6 +179,8 @@ pub struct Tile {
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Verdict {
+    #[serde(skip)]
+    pub partial: bool,
     pub tiles: Vec<Tile>,
     pub findings: Vec<Finding>,
     pub unchecked: Vec<String>,
@@ -176,6 +189,7 @@ pub struct Verdict {
 impl Verdict {
     pub fn title(&self) -> String {
         match &*self.findings {
+            [] if self.partial => "No trouble found so far".into(),
             [] if self.tiles.iter().any(|t| t.state == State::Unknown) => {
                 "Nothing wrong was found, but not everything could be checked".into()
             }
@@ -228,17 +242,26 @@ pub struct Setting {
 /// Changes nothing.
 /// Returns nothing when it was stopped.
 pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
+    gather_with(env, ctl, &|_| {})
+}
+
+/// The same for someone who waits: `early` gets what is known so far, first without the programs
+/// and, when something is busy, once more with them.
+pub fn gather_with(env: &Env, ctl: &Ctl, early: &dyn Fn(Facts)) -> Option<Facts> {
     let mut f = Facts {
         at: fsutil::now(),
         ..Default::default()
     };
     ctl.say("Watching what the Mac is doing");
     let mut s = Sampler::new(env);
+    let want = monitor::PROCS | monitor::APPS_NET;
     let (mut swapped, mut drawn) = (None, None);
     if env.live {
         // Asking makes macOS start telling; the answer is read again at the end.
         f.heat = host::heat();
-        s.sample(monitor::PROCS);
+        let n = s.sample(want);
+        f.memory = n.memory_ok.then_some(n.memory);
+        f.uptime = n.uptime;
         swapped = host::swapped();
         drawn = usage::gpu_usage();
     }
@@ -270,7 +293,14 @@ pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
     });
     f.worn = f.battery.as_ref().and_then(|_| battery::worn());
     f.settings = read_settings(env);
-    let fronts = fronts(env);
+    f.heat = f.heat.max(host::heat());
+    let so_far = |f: &Facts| {
+        early(Facts {
+            partial: true,
+            ..f.clone()
+        });
+    };
+    so_far(&f);
     let wait = |from: Instant, time: Duration| {
         while from.elapsed() < time {
             if ctl.stopped() {
@@ -284,23 +314,32 @@ pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
         return None;
     }
     let me = std::process::id() as i32;
-    let mut n = s.sample(monitor::PROCS);
-    let mut drew = shares(&drawn, began);
-    if at_work(&n, drew.as_ref(), me) {
+    let n = s.sample(want);
+    let drew = shares(&drawn, began);
+    let busy = at_work(&n, drew.as_ref(), me);
+    seen(env, &mut f, n, drew.as_ref());
+    if busy {
         ctl.say("Something is busy. Watching it a little longer");
+        so_far(&f);
         let again = Instant::now();
         drawn = usage::gpu_usage();
         if !wait(again, WATCH) {
             return None;
         }
-        n = s.sample(monitor::PROCS);
-        drew = shares(&drawn, again);
+        let n = s.sample(want);
+        seen(env, &mut f, n, shares(&drawn, again).as_ref());
     }
     let secs = began.elapsed().as_secs_f64();
     if let (Some(a), Some(b)) = (swapped, host::swapped()) {
         f.swapping = (b.saturating_sub(a) as f64 / secs) as u64;
     }
-    let drawn = drew;
+    Some(f)
+}
+
+/// Writes down what was measured, and what each program is to the user.
+fn seen(env: &Env, f: &mut Facts, n: monitor::Snap, drawn: Option<&HashMap<i32, f64>>) {
+    let me = std::process::id() as i32;
+    f.cpu = n.cpu_ok.then_some(n.cpu);
     f.memory = n.memory_ok.then_some(n.memory);
     f.uptime = n.uptime;
     f.heat = f.heat.max(host::heat());
@@ -313,9 +352,9 @@ pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
         awake: usage::assertion_pids()
             .unwrap_or_default()
             .into_iter()
-            .filter(|p| *p != std::process::id() as i32)
+            .filter(|p| *p != me)
             .collect(),
-        fronts,
+        fronts: fronts(env),
         // What starts by itself is meant to run.
         starts: f
             .startup
@@ -329,7 +368,7 @@ pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
         .into_iter()
         .filter(|g| !g.procs.iter().any(|p| p.pid == me))
         .map(|g| {
-            let gpu = drawn.as_ref().map(|d| {
+            let gpu = drawn.map(|d| {
                 g.procs
                     .iter()
                     .filter_map(|p| d.get(&p.pid))
@@ -340,13 +379,12 @@ pub fn gather(env: &Env, ctl: &Ctl) -> Option<Facts> {
                 role: now.role(&g, gpu),
                 hidden: now.main(&g).is_some_and(|o| o.hidden),
                 gpu,
-                system: is_system(&g),
+                system: is_system(&g) && !called(&g),
                 translated: g.app.is_some() && g.procs.iter().any(|p| proc::translated(p.pid)),
                 group: g,
             }
         })
         .collect();
-    Some(f)
 }
 
 /// Percent of the graphics chip that each process took since these readings.
@@ -376,14 +414,44 @@ fn at_work(s: &monitor::Snap, drawn: Option<&HashMap<i32, f64>>, me: i32) -> boo
 
 /// When each app was last in front, as far as it was recorded.
 fn fronts(env: &Env) -> HashMap<PathBuf, i64> {
-    use crate::usage::store;
+    use crate::usage::{latest, store};
     let first = store::first_day(fsutil::now(), DAYS as u32);
-    store::merge_days(store::load_days(env, Some(&first)))
+    let mut v: HashMap<PathBuf, i64> = store::merge_days(store::load_days(env, Some(&first)))
         .1
         .into_iter()
         .filter(|a| a.last_front > 0)
         .filter_map(|a| Some((a.app_path?.into(), a.last_front)))
-        .collect()
+        .collect();
+    // The files are written once a minute. The app used just before Owl is not in them yet.
+    for (app, at) in latest::all() {
+        let t = v.entry(app).or_default();
+        *t = (*t).max(at);
+    }
+    v
+}
+
+/// Tools that came with macOS or Xcode but run because the user, an app or a script called them.
+/// What macOS starts for itself lies elsewhere or runs as root.
+fn called(g: &Group) -> bool {
+    let p = g
+        .app
+        .as_deref()
+        .or_else(|| g.procs.first().and_then(|p| p.path.as_deref()));
+    p.is_some_and(|p| {
+        ["/usr/bin", "/bin", "/Library/Developer"]
+            .iter()
+            .any(|d| p.starts_with(d))
+    }) && g.procs.iter().all(|p| p.uid != 0)
+}
+
+/// Does it compute or draw so much that it may have to be named?
+fn hard(g: &Group, gpu: Option<f64>) -> bool {
+    g.cpu >= WORKING || gpu.is_some_and(|g| g >= DRAWS)
+}
+
+/// Is it loading or saving something?
+fn moves(g: &Group) -> bool {
+    g.net.down + g.net.up >= LOADS || g.disk >= SAVES
 }
 
 /// What macOS says about the open apps at the end of the measurement.
@@ -408,14 +476,21 @@ impl Now {
             .copied()
     }
 
+    /// Does Owl know which apps were in front lately? Without that, nothing can be called unused.
+    fn recorded(&self) -> bool {
+        (self.fronts.values()).any(|t| (self.at - t).abs() < LATELY)
+    }
+
     fn role(&self, g: &Group, gpu: Option<f64>) -> Role {
+        let works = hard(g, gpu) || moves(g);
         let any = |v: &HashSet<i32>| g.procs.iter().any(|p| v.contains(&p.pid));
         let Some(app) = &g.app else {
             return Role::Quiet;
         };
         let Some(o) = self.main(g).filter(|o| o.regular) else {
             let own = |d: &str| app.starts_with(d);
-            let closed = self.main(g).is_none()
+            let closed = !works
+                && self.main(g).is_none()
                 && (own("/Applications") || own("/Users"))
                 && !self.starts.contains(app)
                 && self.fronts.contains_key(app);
@@ -428,10 +503,12 @@ impl Now {
             Role::Sound
         } else if any(&self.awake) {
             Role::Awake
-        } else if g.cpu >= WORKING || gpu.is_some_and(|g| g >= DRAWS) {
+        } else if works {
             Role::Busy
-        } else {
+        } else if ago.is_some() || self.recorded() {
             Role::Idle(ago)
+        } else {
+            Role::Open
         }
     }
 }
@@ -712,9 +789,11 @@ pub fn glance(s: &monitor::Snap, cpu: &[(i64, f32)], heat: Heat) -> Glance {
 
 pub fn judge(f: &Facts) -> Verdict {
     let mut v = Verdict {
+        partial: f.partial,
         unchecked: f.unchecked.clone(),
         ..Default::default()
     };
+    processor(f, &mut v);
     memory(f, &mut v);
     heat(f, &mut v);
     storage(f, &mut v);
@@ -759,6 +838,64 @@ fn unknown(title: &'static str, symbol: &'static str) -> Tile {
         state: State::Unknown,
         word: "Not checked",
         reading: String::new(),
+    }
+}
+
+/// What works the hardest, and what draws the most, macOS included.
+fn hardest(f: &Facts) -> Vec<String> {
+    let most = |by: &dyn Fn(&Program) -> f64, least: f64| {
+        f.programs
+            .iter()
+            // The kernel takes time on purpose to let a hot chip rest.
+            .filter(|p| p.group.name != "kernel_task")
+            .map(|p| (&p.group.name, by(p)))
+            .filter(|p| p.1 >= least)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    };
+    let mut v = Vec::new();
+    if let Some((n, c)) = most(&|p| p.group.cpu, WORKING) {
+        v.push(format!("{n} works the hardest: {c:.0}% of one core"));
+    }
+    if let Some((n, g)) = most(&|p| p.gpu.unwrap_or(0.0), DRAWS) {
+        v.push(format!("{n} uses the graphics the most: {g:.0}%"));
+    }
+    v
+}
+
+/// The same limit as in the menu bar, so that both say the same.
+fn processor(f: &Facts, v: &mut Verdict) {
+    const LOOK: (&str, &str) = ("Processor", "cpu");
+    let reading = f.cpu.map(|c| format!("{c:.0}% in use"));
+    if f.partial || f.cpu.is_none() {
+        let t = unknown(LOOK.0, LOOK.1);
+        v.tiles.push(Tile {
+            word: if f.partial { "Checking…" } else { t.word },
+            reading: reading.unwrap_or_default(),
+            ..t
+        });
+        return;
+    }
+    let reading = reading.unwrap_or_default();
+    let busy = f.cpu.is_some_and(|c| c >= CROWDED);
+    v.tiles.push(tile(
+        LOOK.0,
+        LOOK.1,
+        busy.then_some("Busy"),
+        reading.clone(),
+    ));
+    if busy {
+        let mut proof = vec![reading];
+        proof.extend(hardest(f));
+        v.findings.push(Finding {
+            key: "processor",
+            level: Level::Look,
+            symbol: LOOK.1,
+            title: "The processor has a lot to do right now".into(),
+            proof: proof.join("  ·  "),
+            advice: "Fine while it works for you, but other apps have to wait. What is running stands below.".into(),
+            remove: vec![],
+            go: None,
+        });
     }
 }
 
@@ -847,12 +984,7 @@ fn heat(f: &Facts, v: &mut Verdict) {
         }
         .to_owned(),
     ];
-    if let Some(p) = most(f, |p| p.group.cpu).filter(|p| p.group.cpu >= WORKING) {
-        proof.push(format!(
-            "{} works the hardest: {:.0}% of one core",
-            p.group.name, p.group.cpu
-        ));
-    }
+    proof.extend(hardest(f));
     v.findings.push(Finding {
         key: "heat",
         level: Level::Act,
@@ -975,20 +1107,29 @@ fn broken(f: &Facts, v: &mut Verdict) {
         return;
     }
     let mut names: Vec<String> = broken.iter().map(|e| e.name.clone()).collect();
+    names.sort();
     names.dedup();
+    // An app that opens at login may only be on a disk that is not connected.
+    let remove: Vec<Entry> = broken
+        .iter()
+        .filter(|e| e.kind != startup::Kind::LoginItem)
+        .map(|e| (*e).clone())
+        .collect();
     v.findings.push(Finding {
         key: "broken",
         level: Level::Look,
         symbol: "bolt.slash",
         title: format!("{} without a program", count(broken.len(), "startup item")),
         proof: names.join(", "),
-        advice: "macOS still tries to start them, although their app is gone. If you remove them, you can undo it in History.".into(),
-        remove: broken
-            .iter()
-            // An app that opens at login may only be on a disk that is not connected.
-            .filter(|e| e.kind != startup::Kind::LoginItem)
-            .map(|e| (*e).clone())
-            .collect(),
+        advice: if remove.is_empty() {
+            "The app was deleted, or is on a disk that is not connected. If you no longer need it, remove the item under Startup."
+        } else if remove.len() < broken.len() {
+            "macOS still tries to start them, although their app is gone. If you remove them, you can undo it in History. Apps that open at login stay, as they may be on a disk that is not connected."
+        } else {
+            "macOS still tries to start them, although their app is gone. If you remove them, you can undo it in History."
+        }
+        .into(),
+        remove,
         go: Some(Go::Page("Show Startup", "startup")),
     });
 }
@@ -1055,10 +1196,16 @@ pub fn running(f: &Facts) -> (Vec<Row>, usize) {
     let mut v: Vec<(u8, Row)> = Vec::new();
     for p in &f.programs {
         let g = &p.group;
-        let (rank, note) = match (p.role, &g.app) {
+        let hard = hard(g, p.gpu);
+        // Python and the like are apps only by the look of their files.
+        let app = g
+            .app
+            .as_ref()
+            .filter(|a| !a.starts_with("/Library/Developer"));
+        let (rank, note) = match (p.role, app) {
             _ if p.system => continue,
             // Tools come and go by the dozen; only one that works is worth a row.
-            (_, None) if g.cpu < WORKING => continue,
+            (_, None) if !hard => continue,
             (_, None) => (1, "A tool or a service at work".to_owned()),
             (Role::Used, _) => (0, "You are using it".to_owned()),
             (Role::Sound, _) => (1, "Playing sound".to_owned()),
@@ -1066,7 +1213,10 @@ pub fn running(f: &Facts) -> (Vec<Row>, usize) {
                 1,
                 "Keeps the Mac awake, so it may be working for you".into(),
             ),
-            (Role::Busy, _) => (1, "Hard at work behind other windows, maybe for you".into()),
+            (Role::Busy, _) if hard => {
+                (1, "Hard at work behind other windows, maybe for you".into())
+            }
+            (Role::Busy, _) => (1, "Loading or saving something, maybe for you".into()),
             (Role::Idle(ago), _) => (
                 2,
                 match ago {
@@ -1074,7 +1224,10 @@ pub fn running(f: &Facts) -> (Vec<Row>, usize) {
                     None => "Open behind other windows".to_owned(),
                 },
             ),
+            (Role::Open, _) => (2, "Open behind other windows".to_owned()),
             (Role::Closed, _) => (3, "The app is closed, but a part of it still runs".into()),
+            // Never further down, where the list may end before it.
+            (Role::Quiet, _) if hard => (1, "Hard at work without a window".to_owned()),
             // What macOS brings along runs for macOS.
             (Role::Quiet, Some(a)) if a.starts_with("/System") => continue,
             (Role::Quiet, _) => (4, "Works without a window".to_owned()),
@@ -1085,7 +1238,7 @@ pub fn running(f: &Facts) -> (Vec<Row>, usize) {
         }
         let open = matches!(
             p.role,
-            Role::Sound | Role::Awake | Role::Busy | Role::Idle(_)
+            Role::Sound | Role::Awake | Role::Busy | Role::Idle(_) | Role::Open
         );
         v.push((
             rank,
@@ -1110,20 +1263,26 @@ pub fn running(f: &Facts) -> (Vec<Row>, usize) {
     let mut v: Vec<Row> = v.into_iter().map(|r| r.1).collect();
     let more = v.len().saturating_sub(ROWS);
     v.truncate(ROWS);
-    let own: f64 = f
-        .programs
-        .iter()
-        .filter(|p| p.system && p.group.name != "kernel_task")
-        .map(|p| p.group.cpu)
-        .sum();
-    if own >= BUSY {
+    let own = || {
+        (f.programs.iter())
+            .filter(|p| p.system && p.group.name != "kernel_task")
+            .map(|p| &p.group)
+    };
+    let all: f64 = own().map(|g| g.cpu).sum();
+    if let Some(top) = own()
+        .max_by(|a, b| a.cpu.total_cmp(&b.cpu))
+        .filter(|_| all >= BUSY)
+    {
+        let why = if top.name == "WindowServer" {
+            "It draws what all apps show"
+        } else {
+            "Normal after an update or with many new files. If it goes on for hours, a restart can help"
+        };
         v.push(Row {
             name: "macOS".into(),
             app: None,
-            note:
-                "Background work, normal after an update or with many new files. It ends by itself"
-                    .into(),
-            cpu: own,
+            note: format!("{} uses the most: {:.0}%  ·  {why}", top.name, top.cpu),
+            cpu: all,
             gpu: None,
             hide: false,
             hidden: false,
@@ -1268,6 +1427,7 @@ pub mod sample {
         const MB: u64 = 1 << 20;
         Facts {
             at: fsutil::now(),
+            cpu: Some(46.0),
             memory: Some(Memory {
                 total: 16 << 30,
                 used: 11 << 30,
@@ -1331,6 +1491,7 @@ pub mod sample {
     pub fn ill() -> Facts {
         let mut f = well();
         f.swapping = 20_000_000;
+        f.cpu = Some(97.0);
         f.uptime = 9 * 86_400;
         f.heat = Heat::Critical;
         f.worn = Some(true);
@@ -1404,6 +1565,7 @@ pub(crate) mod tests {
         assert_eq!(
             t,
             [
+                ("Processor", "Normal"),
                 ("Memory", "Normal"),
                 ("Heat", "Normal"),
                 ("Disk", "Normal"),
@@ -1416,11 +1578,12 @@ pub(crate) mod tests {
     fn what_was_not_read_is_not_called_normal() {
         let mut f = well();
         (f.memory, f.disk, f.worn, f.heat) = (None, None, None, Heat::Unknown);
+        f.cpu = None;
         let v = judge(&f);
         assert!(v.tiles.iter().all(|t| t.state == State::Unknown));
         assert!(v.title().contains("not everything could be checked"));
         f.battery = None;
-        assert_eq!(judge(&f).tiles.len(), 3, "a Mac without a battery");
+        assert_eq!(judge(&f).tiles.len(), 4, "a Mac without a battery");
     }
 
     #[test]
@@ -1429,7 +1592,7 @@ pub(crate) mod tests {
         f.disk.as_mut().unwrap().available = 8_000_000_000;
         let v = judge(&f);
         assert_eq!(v.title(), "The startup disk is almost full");
-        assert_eq!(v.tiles[2].word, "Almost full");
+        assert_eq!(v.tiles[3].word, "Almost full");
         let v = judge(&ill());
         assert_eq!(v.findings[0].key, "memory", "what is felt most");
         assert!(v.findings[0].proof.contains("Pixel Forge uses the most"));
@@ -1440,7 +1603,15 @@ pub(crate) mod tests {
         assert_eq!(
             k,
             [
-                "battery", "broken", "crashes", "hangs", "heat", "memory", "panic", "storage"
+                "battery",
+                "broken",
+                "crashes",
+                "hangs",
+                "heat",
+                "memory",
+                "panic",
+                "processor",
+                "storage"
             ]
         );
     }
@@ -1544,10 +1715,18 @@ pub(crate) mod tests {
             ..Default::default()
         };
         assert_eq!(n.main(&g).map(|o| o.pid), Some(7), "not its helper");
-        assert_eq!(n.role(&g, None), Role::Idle(None), "nothing was recorded");
+        assert_eq!(n.role(&g, None), Role::Open, "nothing was recorded");
+        let other = PathBuf::from("/Applications/Bar.app");
+        n.fronts.insert(other, 99_990);
+        assert_eq!(n.role(&g, None), Role::Idle(None), "only others were used");
         n.fronts.insert(app.clone(), 100_000 - 7200);
         assert_eq!(n.role(&g, None), Role::Idle(Some(7200)));
         assert_eq!(n.role(&g, Some(50.0)), Role::Busy);
+        let mut loads = g.clone();
+        loads.net.down = 3_000_000;
+        assert_eq!(n.role(&loads, None), Role::Busy, "a download");
+        loads.net.down = 500;
+        assert_eq!(n.role(&loads, None), Role::Idle(Some(7200)));
         n.awake.insert(7);
         assert_eq!(n.role(&g, None), Role::Awake);
         n.sound.insert(8);
@@ -1559,6 +1738,8 @@ pub(crate) mod tests {
         assert_eq!(n.role(&g, None), Role::Used, "a moment ago");
         // The app is gone, a helper stayed.
         n.open.clear();
+        loads.disk = 9_000_000;
+        assert_eq!(n.role(&loads, None), Role::Quiet, "it still saves");
         assert_eq!(n.role(&g, None), Role::Closed);
         n.starts.insert(app.clone());
         assert_eq!(n.role(&g, None), Role::Quiet, "it is meant to run");
@@ -1641,7 +1822,115 @@ pub(crate) mod tests {
             broken: Some("gone".into()),
             ..entry("Stick", Kind::LoginItem)
         }];
-        assert!(judge(&f).findings[0].remove.is_empty());
+        let v = judge(&f).findings.remove(0);
+        assert!(v.remove.is_empty() && !v.advice.contains("undo"));
+        let lost = |kind| Entry {
+            broken: Some("gone".into()),
+            ..entry("Lost", kind)
+        };
+        f.startup.push(lost(Kind::Agent));
+        let v = judge(&f).findings.remove(0);
+        assert!(v.remove.len() == 1 && v.advice.contains("Apps that open at login stay"));
+    }
+
+    #[test]
+    fn what_works_hard_is_listed_however_long_the_list_is() {
+        let mut f = well();
+        for n in 0..ROWS {
+            let open = program(&format!("Open{n}"), Role::Idle(Some(9000)), 0.0, 0.0, 1);
+            f.programs.push(open);
+        }
+        f.programs
+            .push(program("Runaway", Role::Quiet, 390.0, 0.0, 1 << 30));
+        let (rows, more) = running(&f);
+        assert!(more > 0);
+        let r = rows.iter().find(|r| r.name == "Runaway").unwrap();
+        assert!(r.note.starts_with("Hard at work without a window") && !r.quit);
+        assert!(summary(&rows, more).contains("Runaway works the hardest"));
+    }
+
+    #[test]
+    fn an_app_nobody_knows_about_is_not_called_unused() {
+        let mut f = well();
+        f.programs = vec![program("Editor", Role::Open, 0.0, 0.0, 1 << 30)];
+        let (rows, more) = running(&f);
+        assert!(rows[0].hide && !rows[0].quit);
+        assert!(!summary(&rows, more).contains("not in use"));
+    }
+
+    #[test]
+    fn a_tool_someone_called_is_not_the_work_of_macos() {
+        let g = |path: &str, uid| Group {
+            procs: vec![monitor::Proc {
+                path: Some(path.into()),
+                uid,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(called(&g("/usr/bin/yes", 501)));
+        assert!(called(&g(
+            "/Library/Developer/CommandLineTools/usr/bin/clang",
+            501
+        )));
+        assert!(!called(&g("/usr/bin/top", 0)));
+        assert!(!called(&g("/usr/sbin/cfprefsd", 501)));
+        assert!(!called(&g("/usr/libexec/trustd", 501)));
+        // Python looks like an app. It is listed like any other tool: only while it works.
+        let mut f = well();
+        let mut p = program("Python", Role::Quiet, 0.0, 0.0, 1 << 20);
+        p.group.app = Some("/Library/Developer/CommandLineTools/Python.app".into());
+        f.programs = vec![p];
+        assert!(running(&f).0.is_empty());
+        f.programs[0].group.cpu = 99.0;
+        assert!(row(&f, "Python").note.starts_with("A tool or a service"));
+    }
+
+    #[test]
+    fn work_of_macos_is_called_by_its_name() {
+        let mut f = well();
+        let part = |name: &str, cpu| Program {
+            system: true,
+            ..program(name, Role::Quiet, cpu, 0.0, 1 << 20)
+        };
+        f.programs = vec![part("mds_stores", 97.0), part("kernel_task", 300.0)];
+        f.heat = Heat::Serious;
+        let r = row(&f, "macOS");
+        assert!(r.note.starts_with("mds_stores uses the most: 97%") && r.cpu < 98.0);
+        assert!(!r.note.contains("by itself"));
+        let v = judge(&f).findings.remove(0);
+        assert!(v.proof.contains("mds_stores works the hardest"), "{v:?}");
+        f.programs[0].group.name = "WindowServer".into();
+        assert!(row(&f, "macOS").note.contains("what all apps show"));
+    }
+
+    #[test]
+    fn the_page_and_the_menu_bar_agree_about_the_processor() {
+        let (mut s, cpu) = calm();
+        let long: Vec<_> = cpu.iter().map(|c| (c.0, 95.0)).collect();
+        let mut f = well();
+        for busy in [CROWDED - 1.0, CROWDED] {
+            s.cpu = busy;
+            f.cpu = Some(busy);
+            let told = glance(&s, &long, Heat::Nominal).trouble;
+            assert_eq!(keys(&f).contains(&"processor"), told, "{busy}");
+        }
+        assert!(judge(&f).findings[0].proof.contains("Render Barn"));
+    }
+
+    #[test]
+    fn nothing_is_promised_before_the_measurement_is_over() {
+        let mut f = well();
+        (f.partial, f.cpu) = (true, None);
+        f.programs.clear();
+        let v = judge(&f);
+        assert_eq!(v.title(), "No trouble found so far");
+        assert_eq!(v.tiles[0].word, "Checking…");
+        f.cpu = Some(99.0);
+        assert!(judge(&f).findings.is_empty(), "a moment says little");
+        // Trouble that is certain does not have to wait.
+        f.disk.as_mut().unwrap().available = 1_000_000;
+        assert_eq!(judge(&f).title(), "The startup disk is almost full");
     }
 
     #[test]
@@ -1770,7 +2059,26 @@ pub(crate) mod tests {
         let mut blind = well();
         (blind.memory, blind.settings) =
             (None, settings("AC Power:\n displaysleep 5\n", "0", false));
-        for f in [&bad, &tight, &later, &blind, &well()] {
+        let mut soon = well();
+        (soon.partial, soon.cpu) = (true, None);
+        let mut other = well();
+        for (name, cpu, role) in [
+            ("WindowServer", 95.0, Role::Quiet),
+            ("Hidden Miner", 95.0, Role::Quiet),
+            ("Fetcher", 1.0, Role::Busy),
+        ] {
+            other.programs.push(Program {
+                system: name == "WindowServer",
+                ..program(name, role, cpu, 0.0, 1 << 20)
+            });
+        }
+        let lost = |kind| Entry {
+            broken: Some("gone".into()),
+            ..entry("Lost", kind)
+        };
+        other.startup = vec![lost(Kind::LoginItem)];
+        tight.startup = vec![lost(Kind::LoginItem), lost(Kind::Agent)];
+        for f in [&bad, &tight, &later, &blind, &soon, &other, &well()] {
             let v = judge(f);
             all.push(v.title());
             for t in &v.tiles {

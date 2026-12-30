@@ -44,7 +44,7 @@
 | **Tổng quan** | CPU, GPU, bộ nhớ, ổ đĩa, mạng, nhiệt độ, điện năng và pin. Bấm vào một thẻ để xem chi tiết, tới từng nhân và từng cảm biến. Cảnh báo là tùy chọn. |
 | **Thanh menu** | Những con số bạn chọn, dạng nhỏ hoặc kèm biểu tượng, một màu hoặc nhiều màu. Mỗi số mở ra một bảng có biểu đồ năm phút gần nhất, từng nhân, từng cảm biến nhiệt, quạt và thứ dùng nhiều nhất. Nút **Giữ thức** nằm ở cuối mọi bảng. |
 | **Quá trình** | Mỗi ứng dụng dùng bao nhiêu lúc này, hôm nay và trong 7 ngày: trung bình, cao nhất, khi chạy nền, khi tắt màn hình hay khi dùng pin. |
-| **Tối ưu** | Cho biết bộ nhớ, nhiệt độ, ổ đĩa và pin có bình thường không, hoặc cái gì không ổn và nên làm gì. Liệt kê những gì đang chạy và gợi ý cài đặt tiết kiệm điện. Không tự thay đổi gì. |
+| **Tối ưu** | Cho biết bộ xử lý, bộ nhớ, nhiệt độ, ổ đĩa và pin có bình thường không, hoặc cái gì không ổn và nên làm gì. Liệt kê những gì đang chạy và gợi ý cài đặt tiết kiệm điện. Không tự thay đổi gì. |
 | **Touch Bar** | Dành cho MacBook Pro có Touch Bar: giữ thanh ở độ sáng bạn chọn thay vì mờ dần, và giúp xử lý khi thanh bị đen hoặc bị treo. |
 | **Khởi động, Bảo trì, Lịch sử** | Mục đăng nhập và mục chạy nền, các tác vụ bảo trì còn tác dụng, và mọi việc Owl đã làm, có thể hoàn tác. |
 
@@ -90,7 +90,7 @@ $ alias owl="/Applications/Owl.app/Contents/MacOS/owl"
 $ owl uninstall "Pixel Forge"          # xem những gì sẽ bị xóa
 $ owl uninstall "Pixel Forge" --yes    # xóa thật
 $ owl undo                             # đưa trở lại
-$ owl optimize                         # vì sao máy chậm, và cách khắc phục
+$ owl optimize                         # máy có ổn không, và đang chạy những gì
 ```
 
 Không có `--yes` thì không xóa gì, không có `--erase` thì không xóa vĩnh viễn. Thêm `--json` khi dùng trong script. Xem [hướng dẫn dòng lệnh](docs/cli.md) (tiếng Anh).

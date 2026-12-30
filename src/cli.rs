@@ -2906,7 +2906,9 @@ fn optimize(env: &Env, a: &Args, ctl: &Ctl) -> u8 {
         return if o.failed.is_empty() { 0 } else { FAILED };
     }
     if a.json {
-        print_json(&json!({"facts": facts, "verdict": v, "running": rows, "preview": true}));
+        print_json(
+            &json!({"facts": facts, "verdict": v, "running": rows, "more": more, "preview": true}),
+        );
         return 0;
     }
     out!("{}\n", v.title());

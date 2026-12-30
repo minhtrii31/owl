@@ -13,7 +13,7 @@ use super::store;
 use crate::env::Env;
 use crate::sys::usage::{Clocks, Rusage};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// Seconds after its start during which an app counts as starting up.
@@ -327,6 +327,14 @@ fn joined(a: Option<InputState>, b: InputState) -> Option<InputState> {
 }
 
 impl Engine {
+    /// The app that was in front at the last reading, and when that was.
+    pub fn in_front(&self) -> impl Iterator<Item = (&Path, i64)> {
+        self.apps
+            .iter()
+            .filter(|a| a.day.last_front == self.now)
+            .filter_map(|a| Some((Path::new(a.day.app_path.as_ref()?), a.day.last_front)))
+    }
+
     pub fn new(own_pid: i32, own_app: Option<PathBuf>, hot_c: f64) -> Self {
         Self {
             classifier: Classifier::new(own_pid, own_app),
@@ -1415,6 +1423,8 @@ mod tests {
         let a = p.app("Paint.app");
         let b = p.app("Notebook.app");
         assert_eq!(b.last_front, b.last_seen, "in front to the end");
+        let front: Vec<_> = p.eng.in_front().map(|a| a.0.to_owned()).collect();
+        assert_eq!(front, [Path::new("/Applications/Notebook.app")]);
         assert_eq!(b.last_front - a.last_front, 20, "until the switch");
         close(a.states.get("app:front").unwrap().cpu_avg(), 40.0);
         close(Some(a.states.get("app:front").unwrap().secs), 20.4);

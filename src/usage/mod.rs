@@ -14,6 +14,36 @@ pub use model::{
 };
 pub use recorder::Recorder;
 
+/// When apps were in front since Owl started, for what cannot wait until it is saved.
+pub mod latest {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    static SEEN: Mutex<Option<HashMap<PathBuf, i64>>> = Mutex::new(None);
+
+    pub(super) fn note(app: &Path, at: i64) {
+        if let Ok(mut s) = SEEN.lock() {
+            let s = s.get_or_insert_default();
+            match s.get_mut(app) {
+                Some(t) => *t = at,
+                None => drop(s.insert(app.into(), at)),
+            }
+        }
+    }
+
+    /// Recorded usage was deleted, or is no longer recorded.
+    pub(super) fn forget() {
+        if let Ok(mut s) = SEEN.lock() {
+            *s = None;
+        }
+    }
+
+    pub fn all() -> HashMap<PathBuf, i64> {
+        SEEN.lock().ok().and_then(|s| s.clone()).unwrap_or_default()
+    }
+}
+
 /// Tracks Owl's own finer UI and background-task states for self-profiling.
 pub mod self_state {
     use std::collections::BTreeSet;

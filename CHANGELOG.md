@@ -11,9 +11,15 @@ All notable changes to Owl. The format follows [Keep a Changelog](https://keepac
 - Duplicates reads files that share their storage only once, reads fewer files at the same time, and shows how much it has compared.
 - Leaving Duplicates, Large Files, Projects, Clean or Leftovers, or closing the window, ends a scan that is still running. It starts again when you come back.
 - After duplicates were removed, the list shows what is left at once instead of comparing everything again.
-- Optimize takes a few seconds, and longer only while something is busy. Its last result stays there to read when you come back; an old one is renewed while you read it.
+- Optimize shows the state of the Mac and its settings at once, and what is running a few seconds later. It goes on measuring while you look at another page. Its last result is there when you come back or open the window again, and is renewed while you read it.
+- Optimize shows how busy the processor is, and says the same about it as the menu bar.
+- Optimize names the part of macOS that works the hardest, also when the Mac is hot.
 
 ### Fixed
+- Optimize could leave out an app without a window that kept the processor busy, and say that nothing works hard.
+- Optimize counted tools you run yourself, such as Python or a compiler, as work of macOS.
+- Optimize called an app unused that you had used a moment ago, that was loading or saving something, or about which nothing was recorded.
+- Optimize spoke of undoing the removal of a login item that it does not remove, and did not try again when the state of the battery could not be read.
 - The check after an uninstall took very long for an app that contains many others.
 - A duplicate is only removed when it and the copy that stays were both compared in the scan you see.
 

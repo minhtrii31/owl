@@ -44,7 +44,7 @@
 | **Overview** | CPU, GPU, memory, disk, network, temperatures, power and battery. A click on a card opens the details, down to every core and sensor. Alerts are optional. |
 | **Menu bar** | The figures you choose, small or with symbols, in one color or several. Each opens a panel with graphs of the last five minutes, every core, every temperature sensor, the fan, and what uses the most. **Keep Awake** is at the bottom of every panel. |
 | **Processes** | What each app uses now, today and over 7 days: on average, at its peak, in the background, with the display off or on battery. |
-| **Optimize** | Says whether memory, heat, disk and battery are normal, or what is wrong and what helps. Lists what is running, and suggests settings that save energy. It changes nothing by itself. |
+| **Optimize** | Says whether processor, memory, heat, disk and battery are normal, or what is wrong and what helps. Lists what is running, and suggests settings that save energy. It changes nothing by itself. |
 | **Touch Bar** | For MacBook Pro with Touch Bar: keeps the bar at a brightness you choose instead of dimming it, and helps when it is black or stuck. |
 | **Startup, Maintenance, History** | Login and background items, maintenance that still has an effect, and everything Owl did, with undo. |
 

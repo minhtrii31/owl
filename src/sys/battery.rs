@@ -2,7 +2,8 @@
 use super::{cf, iokit};
 use objc2_core_foundation::CFDictionary;
 use serde::Serialize;
-use std::sync::OnceLock;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Default, Debug, Serialize, PartialEq)]
 pub struct Battery {
@@ -23,18 +24,31 @@ pub struct Battery {
     pub adapter_now: Option<f64>,
 }
 
-/// Changes over weeks, so it is read once. `system_profiler` is the only source of the figures
-/// System Settings shows.
-fn profile() -> &'static (Option<i64>, Option<bool>) {
-    static P: OnceLock<(Option<i64>, Option<bool>)> = OnceLock::new();
-    P.get_or_init(|| {
-        parse(&crate::run::tool("/usr/sbin/system_profiler", &["SPPowerDataType", "-json"]).out)
-    })
+type Profile = (Option<i64>, Option<bool>);
+
+/// Changes over weeks, so it is read a few times a day; what could not be read is tried again
+/// soon. `system_profiler` is the only source of the figures System Settings shows.
+fn profile() -> Profile {
+    static P: Mutex<Option<(Instant, Profile)>> = Mutex::new(None);
+    let mut p = P.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, v)) = &*p
+        && at.elapsed() < keeps(v)
+    {
+        return *v;
+    }
+    let v =
+        parse(&crate::run::tool("/usr/sbin/system_profiler", &["SPPowerDataType", "-json"]).out);
+    *p = Some((Instant::now(), v));
+    v
+}
+
+fn keeps(v: &Profile) -> Duration {
+    Duration::from_secs(if *v == (None, None) { 60 } else { 6 * 3600 })
 }
 
 /// The maximum capacity, and whether macOS says that the battery needs service. A word that is
 /// not known says nothing.
-fn parse(s: &str) -> (Option<i64>, Option<bool>) {
+fn parse(s: &str) -> Profile {
     let word = |k: &str| s.split(&format!("\"{k}\"")).nth(1)?.split('"').nth(1);
     (
         word("sppower_battery_health_maximum_capacity")
@@ -132,5 +146,6 @@ mod tests {
         assert_eq!(t("Poor"), (Some(71), Some(true)));
         assert_eq!(t("Something new"), (Some(71), None));
         assert_eq!(parse(""), (None, None));
+        assert!(keeps(&parse("")) < keeps(&t("Good")), "tried again soon");
     }
 }

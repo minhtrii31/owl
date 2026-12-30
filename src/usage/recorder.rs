@@ -358,6 +358,9 @@ fn record(env: &Env, sh: &Shared, hot_c: f64) {
             dark = s.mac.display_asleep;
             let still = s.input == InputState::Still;
             let busy = eng.ingest(&s, &mut describe);
+            for (app, at) in eng.in_front() {
+                super::latest::note(app, at);
+            }
             if busy || !still || switched {
                 acted = Instant::now();
             }
@@ -384,6 +387,7 @@ fn record(env: &Env, sh: &Shared, hot_c: f64) {
             if now_deleted != deleted {
                 deleted = now_deleted;
                 eng = engine();
+                super::latest::forget();
             }
             eng.save(env, what);
             if what == Save::Ended {
@@ -397,6 +401,7 @@ fn record(env: &Env, sh: &Shared, hot_c: f64) {
             }
         }
     }
+    super::latest::forget();
     eng.finish();
     if store::deleted_at(env) == deleted {
         eng.save(env, Save::All);

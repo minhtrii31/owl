@@ -1352,6 +1352,9 @@ The check was stopped → Đã dừng kiểm tra
 Checking takes a few seconds and changes nothing. → Kiểm tra mất vài giây và không thay đổi gì.
 Measured for a few seconds. Nothing leaves this Mac. → Đo trong vài giây. Không dữ liệu nào rời khỏi máy Mac này.
 Checking again → Đang kiểm tra lại
+Still measuring what is running → Đang đo những gì đang chạy
+Measuring for a few seconds → Đang đo trong vài giây
+Still measuring what is running. You can read the rest already. → Đang đo những gì đang chạy. Bạn có thể xem trước phần còn lại.
 Something is busy. Watching it a little longer → Có thứ đang chạy nặng. Đang theo dõi thêm một chút
 {c} done → Đã thực hiện {}
 Quit {} → Thoát {}
@@ -1400,18 +1403,24 @@ Too hot → Quá nóng
 Almost full → Sắp đầy
 Filling up → Đang đầy dần
 Needs service → Cần bảo dưỡng
+Busy → Đang bận
+The processor has a lot to do right now → Bộ xử lý đang có nhiều việc
+Fine while it works for you, but other apps have to wait. What is running stands below. → Bình thường nếu nó đang làm việc cho bạn, nhưng ứng dụng khác phải chờ. Những gì đang chạy có ở bên dưới.
 {s} of {s} in use → Dùng {} trên {}
 Slowed down by heat → Đang chậm lại vì nóng
 {s} of its capacity when new → Còn {} so với lúc mới
 {s} moved to the disk → {} đã chuyển ra ổ đĩa
 {} uses the most: {s} → {} đang dùng nhiều nhất: {}
 {} works the hardest: {s} of one core → {} đang chạy nặng nhất: {} của một nhân
+{} uses the graphics the most: {s} → {} đang dùng đồ họa nhiều nhất: {}
 Closing tabs, or apps you do not need right now, gives memory back. What is open stands below. → Đóng bớt thẻ hoặc ứng dụng bạn chưa cần sẽ trả lại bộ nhớ. Những gì đang mở có ở bên dưới.
 Closing tabs, or apps you do not need right now, gives memory back. This Mac has also been on for more than a week; a restart empties what has piled up. → Đóng bớt thẻ hoặc ứng dụng bạn chưa cần sẽ trả lại bộ nhớ. Máy cũng đã chạy liên tục hơn một tuần; khởi động lại sẽ dọn những gì tích tụ.
 Put it on a hard surface, keep the vents free and out of the sun. It runs at full speed again once it has cooled down. → Hãy đặt máy trên mặt phẳng cứng, để thoáng khe tản nhiệt và tránh nắng. Khi nguội bớt, máy sẽ tự chạy lại hết tốc độ.
 macOS says the battery needs service → macOS báo pin cần bảo dưỡng
 You can go on using the Mac, but it runs for a shorter time on battery. Apple or an authorized service provider can check it. → Bạn vẫn dùng máy bình thường, nhưng pin sẽ hết nhanh hơn trước. Apple hoặc nơi bảo hành ủy quyền có thể kiểm tra giúp bạn.
 macOS still tries to start them, although their app is gone. If you remove them, you can undo it in History. → macOS vẫn cố khởi động chúng dù ứng dụng không còn. Nếu xóa, bạn có thể hoàn tác trong Lịch sử.
+Apps that open at login stay, as they may be on a disk that is not connected. → Những ứng dụng mở lúc đăng nhập được giữ lại, vì có thể chúng nằm trên ổ đĩa chưa kết nối.
+The app was deleted, or is on a disk that is not connected. If you no longer need it, remove the item under Startup. → Ứng dụng đã bị xóa hoặc nằm trên ổ đĩa chưa kết nối. Nếu không cần nữa, bạn hãy xóa mục này trong trang Khởi động.
 An update of the app may already fix it. → Có thể bản cập nhật của ứng dụng đã sửa lỗi này.
 {c} removed → Đã xóa {}
 Running now → Đang chạy
@@ -1419,13 +1428,16 @@ A tool or a service at work → Công cụ hoặc dịch vụ đang làm việc
 You are using it → Bạn đang dùng
 Keeps the Mac awake, so it may be working for you → Đang giữ cho máy thức, có thể đang làm việc cho bạn
 Hard at work behind other windows, maybe for you → Đang chạy nặng phía sau, có thể là việc của bạn
+Hard at work without a window → Đang chạy nặng, không có cửa sổ
+Loading or saving something, maybe for you → Đang tải hoặc lưu dữ liệu, có thể là việc của bạn
 Open, last used {c} ago → Đang mở, dùng lần cuối {} trước
 Open behind other windows → Đang mở ở phía sau
 The app is closed, but a part of it still runs → Ứng dụng đã đóng nhưng còn một phần vẫn chạy
 Works without a window → Chạy ngầm, không có cửa sổ
 {s} of memory → {} bộ nhớ
 Made for Intel Macs, so macOS has to translate it → Bản dành cho máy Mac Intel, macOS phải dịch khi chạy
-Background work, normal after an update or with many new files. It ends by itself → Đang làm việc ngầm, bình thường sau khi cập nhật hoặc có nhiều tệp mới. Việc này sẽ tự xong
+Normal after an update or with many new files. If it goes on for hours, a restart can help → Bình thường sau khi cập nhật hoặc có nhiều tệp mới. Nếu kéo dài nhiều giờ, hãy thử khởi động lại máy
+It draws what all apps show → Đang vẽ những gì các ứng dụng hiển thị
 @more app → ứng dụng khác
 {c} running → {} đang chạy
 None works hard → Không có ứng dụng nào chạy nặng

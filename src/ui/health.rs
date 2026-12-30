@@ -9,7 +9,7 @@ use crate::fsutil::{self, Ctl, count, human};
 use crate::health::{self, Facts, Finding, Go, Level, Outcome, Row, Section, Setting, State, Tile};
 use crate::i18n::tr;
 use crate::monitor;
-use crate::startup::Entry;
+use crate::startup::{self, Entry};
 use crate::sys::apps;
 use objc2::rc::Retained;
 use objc2_app_kit::*;
@@ -17,9 +17,12 @@ use objc2_foundation::*;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::{Rc, Weak};
+use std::sync::{Arc, Mutex};
 
-/// Readings older than this say little about now.
-const FRESH: i64 = 600;
+/// Older readings are renewed when the user comes back to the page. They stay to read meanwhile.
+const FRESH: i64 = 120;
+/// Readings older than this are not shown again, as after the window was closed for long.
+const KEPT: i64 = 1800;
 const MARGIN: f64 = 20.0;
 const MEASURED: &str = "Measured for a few seconds. Nothing leaves this Mac.";
 /// What every row shares, so that all rows line up.
@@ -40,9 +43,24 @@ pub struct Health {
     at: Cell<i64>,
     /// The line at the bottom.
     text: Retained<NSTextField>,
-    /// A check that runs while its last result stays on the page.
-    quiet: RefCell<Option<Ctl>>,
+    again: Retained<NSButton>,
+    /// What the page shows, and what was removed just before.
+    facts: RefCell<Option<Facts>>,
+    outcome: RefCell<Option<Outcome>>,
+    /// The check that runs now. It goes on when the user looks at another page.
+    check: RefCell<Option<Ctl>>,
+    /// Counts the checks. What an ended one found is not shown any more.
+    turn: Cell<u64>,
+    /// Something was changed while the check ran, so it may have read what was there before.
+    outdated: Cell<bool>,
+    /// Waits for what is known before a check is complete.
+    peek: RefCell<Option<Retained<NSTimer>>>,
     me: RefCell<Weak<Self>>,
+}
+
+thread_local! {
+    /// The last complete result. It outlives the window.
+    static LAST: RefCell<Option<Facts>> = const { RefCell::new(None) };
 }
 
 impl Health {
@@ -59,7 +77,7 @@ impl Health {
             let m = me.clone();
             let again = button("Check Again", move || {
                 if let Some(p) = m.upgrade() {
-                    p.check();
+                    p.refresh();
                 }
             });
             let bar = screen::bar(&text, &[&again]);
@@ -72,64 +90,86 @@ impl Health {
                 away: Cell::new(false),
                 at: Cell::new(0),
                 text,
-                quiet: RefCell::default(),
+                again,
+                facts: RefCell::default(),
+                outcome: RefCell::default(),
+                check: RefCell::default(),
+                turn: Cell::new(0),
+                outdated: Cell::new(false),
+                peek: RefCell::default(),
                 me: RefCell::new(me.clone()),
             }
         })
     }
 
+    /// Measures. A result on the page stays there to read until the new one is complete. Without
+    /// one, the page shows every part as soon as it is known.
     fn check(&self) {
         let Some(me) = self.me.borrow().upgrade() else {
             return;
         };
-        if self.screen.is_busy() {
-            return;
-        }
-        self.end_quiet();
-        let ctl = Ctl::default();
-        self.screen.work("Checking this Mac", &ctl);
-        let e = env();
-        spawn_named(
-            "optimize",
-            move || measure(&e, &ctl),
-            move |f| me.show(f, None),
-        );
-    }
-
-    /// Looks again while the last result stays there to read.
-    fn check_quietly(&self) {
-        let Some(me) = self.me.borrow().upgrade() else {
-            return;
-        };
-        if self.quiet.borrow().is_some() {
+        if self.check.borrow().is_some() || self.screen.is_busy() {
             return;
         }
         let ctl = Ctl::default();
-        *self.quiet.borrow_mut() = Some(ctl.clone());
-        set(&self.text, "Checking again");
-        let e = env();
-        let c = ctl.clone();
-        spawn_named(
-            "optimize",
-            move || measure(&e, &c),
-            move |f| {
-                // Something else was started on the page meanwhile, or the user left it.
-                if ctl.stopped() {
-                    return;
+        let turn = self.turn.get() + 1;
+        self.turn.set(turn);
+        self.outdated.set(false);
+        *self.check.borrow_mut() = Some(ctl.clone());
+        self.again.setEnabled(false);
+        let known: Arc<Mutex<Option<Facts>>> = Arc::default();
+        if self.shown.get() && self.screen.is_ready() {
+            set(&self.text, "Checking again");
+        } else {
+            self.screen.work("Checking this Mac", &ctl);
+            let (p, known) = (self.me.borrow().clone(), known.clone());
+            let t = timer(0.05, true, move || {
+                let f = known.lock().ok().and_then(|mut f| f.take());
+                if let (Some(p), Some(f)) = (p.upgrade(), f) {
+                    p.show(Some(f));
                 }
-                me.end_quiet();
-                if f.is_some() && me.screen.is_ready() {
-                    me.show(f, None);
+            });
+            *self.peek.borrow_mut() = Some(t);
+        }
+        let e = env();
+        let started = spawn_named(
+            "optimize",
+            move || {
+                measure(&e, &ctl, &|f| {
+                    if let Ok(mut k) = known.lock() {
+                        *k = Some(f);
+                    }
+                })
+            },
+            move |f| {
+                if me.turn.get() == turn {
+                    me.end();
+                    me.show(f);
+                    if me.outdated.take() {
+                        me.stale();
+                    }
                 }
             },
         );
+        if !started {
+            self.end();
+            if !self.shown.get() {
+                self.show(None);
+            }
+        }
     }
 
-    fn end_quiet(&self) {
-        if let Some(c) = self.quiet.borrow_mut().take() {
-            c.stop();
-            set(&self.text, MEASURED);
+    /// Ends the check that runs, if there is one.
+    fn end(&self) {
+        self.turn.set(self.turn.get() + 1);
+        if let Some(t) = self.peek.take() {
+            t.invalidate();
         }
+        if let Some(c) = self.check.take() {
+            c.stop();
+        }
+        self.again.setEnabled(true);
+        set(&self.text, MEASURED);
     }
 
     /// Removes startup items whose program is gone.
@@ -140,23 +180,35 @@ impl Health {
         if self.screen.is_busy() {
             return;
         }
-        self.end_quiet();
+        self.end();
         let ctl = Ctl::default();
         self.screen.change("Removing", Some(&ctl));
         let e = env();
         flow::change(
             move || {
                 let o = health::apply(&e, &items, &ctl);
-                (o, measure(&e, &ctl))
+                (o, startup::list_checked(&e).0)
             },
-            move |(o, f)| {
+            move |(o, all)| {
                 flow::changed();
-                me.show(f, Some(&o));
+                *me.outcome.borrow_mut() = Some(o);
+                me.restart(all);
             },
         );
     }
 
-    fn show(&self, f: Option<Facts>, o: Option<&Outcome>) {
+    /// Only what starts by itself has changed, so nothing else has to be measured for it.
+    fn restart(&self, all: Vec<Entry>) {
+        let f = self.facts.borrow().clone();
+        let Some(f) = f else { return self.check() };
+        let more = f.partial;
+        self.show(Some(Facts { startup: all, ..f }));
+        if more {
+            self.check();
+        }
+    }
+
+    fn show(&self, f: Option<Facts>) {
         let Some(f) = f else {
             let me = self.me.borrow().clone();
             self.screen.note(Note {
@@ -177,7 +229,7 @@ impl Health {
         for s in self.col.arrangedSubviews().iter() {
             s.removeFromSuperview();
         }
-        if let Some(o) = o {
+        if let Some(o) = &*self.outcome.borrow() {
             self.add(&cards::grouped(&[self.result(o)]), 18.0);
         }
         self.head(&v);
@@ -201,6 +253,16 @@ impl Health {
                 ));
             }
             self.fold("square.stack.3d.up", "Running now", &sum, &rows);
+        } else if f.partial {
+            // Keeps the place, so that nothing below it moves when the list is there.
+            let r = line_up(
+                Some(&mark("square.stack.3d.up", 18.0)),
+                "Running now",
+                "Measuring for a few seconds",
+                None,
+                &[],
+            );
+            self.add(&cards::boxed(&r), 10.0);
         }
 
         let laptop = f.battery.is_some();
@@ -271,7 +333,15 @@ impl Health {
         self.at.set(f.at);
         self.shown.set(true);
         self.screen.ready();
-        announce(&v.title());
+        if f.partial {
+            set(&self.text, "Still measuring what is running");
+        } else {
+            LAST.set(Some(f.clone()));
+            if self.screen.view.window().is_some() {
+                announce(&v.title());
+            }
+        }
+        *self.facts.borrow_mut() = Some(f);
     }
 
     /// Adds something as wide as the page, with room below it.
@@ -357,13 +427,17 @@ impl Health {
         let bad = v.findings.iter().any(|f| f.level == Level::Act);
         let icon = if !v.findings.is_empty() && !bad {
             mark("lightbulb", 28.0)
+        } else if v.partial && !bad {
+            mark("bolt.heart", 28.0)
         } else {
             let (name, tint) = flow::sign(!bad);
             let i = image_view(symbol_sized(name, 28.0).as_deref());
             i.setContentTintColor(Some(&tint));
             i
         };
-        let sub = if v.findings.is_empty() {
+        let sub = if v.partial {
+            "Still measuring what is running. You can read the rest already."
+        } else if v.findings.is_empty() {
             "Press a line to see more. Change only what suits you."
         } else {
             "What helps stands right below. The rest is only a suggestion."
@@ -482,10 +556,14 @@ impl Health {
                         &p.screen,
                         ids.clone(),
                         Rc::new(move || {
-                            if let Some(p) = me.upgrade() {
-                                p.screen.ready();
-                                p.check();
-                            }
+                            let Some(p) = me.upgrade() else { return };
+                            p.end();
+                            p.outcome.take();
+                            let e = env();
+                            spawn(
+                                move || startup::list_checked(&e).0,
+                                move |all| p.restart(all),
+                            );
                         }),
                     );
                 }
@@ -496,17 +574,31 @@ impl Health {
     }
 }
 
-fn measure(e: &crate::env::Env, ctl: &Ctl) -> Option<Facts> {
+fn measure(e: &crate::env::Env, ctl: &Ctl, early: &dyn Fn(Facts)) -> Option<Facts> {
     // Made-up readings, for looking at the page without this Mac's own.
     #[cfg(debug_assertions)]
     if !e.live {
-        match std::env::var("OWL_SAMPLE").as_deref() {
-            Ok("well") => return Some(health::sample::well()),
-            Ok("ill") => return Some(health::sample::ill()),
-            _ => {}
+        let f = match std::env::var("OWL_SAMPLE").as_deref() {
+            Ok("well") => Some(health::sample::well()),
+            Ok("ill") => Some(health::sample::ill()),
+            _ => None,
+        };
+        if let Some(f) = f {
+            // Seconds a check takes, to look at the page meanwhile.
+            let slow = std::env::var("OWL_SLOW").ok().and_then(|s| s.parse().ok());
+            if let Some(s) = slow {
+                early(Facts {
+                    partial: true,
+                    cpu: None,
+                    programs: vec![],
+                    ..f.clone()
+                });
+                std::thread::sleep(std::time::Duration::from_secs_f64(s));
+            }
+            return (!ctl.stopped()).then_some(f);
         }
     }
-    health::gather(e, ctl)
+    health::gather_with(e, ctl, early)
 }
 
 /// Writes the readings of a row, one below the other.
@@ -621,10 +713,19 @@ fn tiles(v: &[Tile]) -> Retained<NSStackView> {
     let all = row(&[], 10.0);
     all.setDistribution(NSStackViewDistribution::FillEqually);
     all.setAlignment(NSLayoutAttribute::Top);
+    // Five of them leave little room for their words in the smallest window.
+    let (points, side) = if v.len() > 4 {
+        (14.0, 12.0)
+    } else {
+        (17.0, 14.0)
+    };
     for t in v {
         let icon = image_view(symbol_sized(t.symbol, 12.0).as_deref());
         icon.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
         let word = label(t.word, Style::Title);
+        // SAFETY: an AppKit constant.
+        let bold = unsafe { NSFontWeightSemibold };
+        word.setFont(Some(&NSFont::systemFontOfSize_weight(points, bold)));
         let tint = match t.state {
             State::Normal => NSColor::labelColor(),
             State::Trouble => NSColor::systemOrangeColor(),
@@ -648,7 +749,7 @@ fn tiles(v: &[Tile]) -> Retained<NSStackView> {
             stretch(l, &words, 0.0);
         }
         let p = cards::plate(false);
-        fill(&words, &p, [12.0, 14.0, 12.0, 14.0]);
+        fill(&words, &p, [12.0, side, 12.0, side]);
         all.addArrangedSubview(&p);
         if let Some(first) = all.arrangedSubviews().firstObject() {
             activate(&[
@@ -811,18 +912,23 @@ impl Page for Health {
         self.screen.view.clone()
     }
     fn shown(&self) {
-        if !self.screen.is_ready() {
+        if self.check.borrow().is_some() || !self.screen.is_ready() {
             return;
         }
-        // The last result can be read at once. An old one is replaced when the new one is there.
         if !self.shown.get() {
-            self.check();
-        } else if fsutil::now() - self.at.get() > FRESH {
-            self.check_quietly();
+            let last = LAST.with_borrow(|l| {
+                (l.as_ref())
+                    .filter(|l| fsutil::now() - l.at < KEPT)
+                    .cloned()
+            });
+            if let Some(f) = last {
+                self.show(Some(f));
+            }
         }
-    }
-    fn hidden(&self) {
-        self.end_quiet();
+        if !self.shown.get() || fsutil::now() - self.at.get() > FRESH {
+            self.outcome.take();
+            self.check();
+        }
     }
     fn returned(&self) {
         if !self.away.replace(false) {
@@ -844,13 +950,16 @@ impl Page for Health {
         );
     }
     fn refresh(&self) {
+        self.outcome.take();
         self.check();
     }
     fn stale(&self) {
         self.at.set(0);
+        LAST.take();
+        self.outdated.set(self.check.borrow().is_some());
     }
     fn close(&self) {
-        self.end_quiet();
+        self.end();
         if !self.screen.is_changing() {
             self.screen.cancel();
         }
