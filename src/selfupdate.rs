@@ -73,6 +73,8 @@ pub struct After {
     pub login: bool,
     /// The copy before was signed with a certificate, so macOS still knows Owl.
     pub known: bool,
+    /// Until when the copy before kept the Mac awake. 0: until it is switched off.
+    pub awake: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -500,6 +502,7 @@ pub fn install(env: &Env, r: &Release, quiet: bool) -> Result<PathBuf, String> {
                 quiet,
                 login,
                 known: keeps_access(),
+                awake: None,
             });
         })?;
         swap(&new, &app)
@@ -546,6 +549,15 @@ pub fn arrived(env: &Env) -> Option<After> {
         let _ = sys::loginitem_self::set(env, true);
     }
     Some(a)
+}
+
+/// The new version, which opens next, goes on keeping the Mac awake.
+pub fn stay_awake(env: &Env, until: i64) {
+    let _ = State::change(env, |s| {
+        if let Some(a) = &mut s.after {
+            a.awake = Some(until);
+        }
+    });
 }
 
 /// Opens `app` as soon as this process has ended.
@@ -602,6 +614,27 @@ mod tests {
             (String::new(), &key),
         ] {
             assert!(read(&text, key).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_new_version_goes_on_keeping_the_mac_awake() {
+        let fx = Fx::new();
+        stay_awake(&fx.env, 50);
+        assert_eq!(arrived(&fx.env), None, "nothing was installed");
+        for until in [None, Some(0), Some(50)] {
+            State::change(&fx.env, |s| {
+                s.after = Some(After {
+                    version: VERSION.into(),
+                    ..Default::default()
+                });
+            })
+            .unwrap();
+            if let Some(u) = until {
+                stay_awake(&fx.env, u);
+            }
+            assert_eq!(arrived(&fx.env).unwrap().awake, until);
+            assert_eq!(arrived(&fx.env), None, "only once");
         }
     }
 

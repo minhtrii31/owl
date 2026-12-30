@@ -92,6 +92,19 @@ fn first() {
     );
 }
 
+/// As if a new version was found.
+#[cfg(debug_assertions)]
+pub fn pretend(version: &str) {
+    if let Some(a) = app() {
+        *a.update.found.borrow_mut() = Some(Release {
+            version: version.into(),
+            min_macos: "27.0".into(),
+            size: 9_000_000,
+            sha256: String::new(),
+        });
+    }
+}
+
 /// The version to offer, unless the user does not want that one.
 pub fn offered() -> Option<Release> {
     let r = app()?.update.found.borrow().clone()?;
@@ -270,7 +283,13 @@ fn install(r: Release, by_itself: bool) {
             a.update.ready.set(false);
             let failed = match done {
                 Ok(at) => match selfupdate::reopen(&at) {
-                    Ok(()) => return NSApplication::sharedApplication(mtm()).terminate(None),
+                    Ok(()) => {
+                        let until = a.awake.borrow().until();
+                        if let Some(until) = until {
+                            selfupdate::stay_awake(&env(), until.unwrap_or(0));
+                        }
+                        return NSApplication::sharedApplication(mtm()).terminate(None);
+                    }
                     Err(_) => "The new version is in place. Quit Owl and open it again.".to_owned(),
                 },
                 Err(e) => e,

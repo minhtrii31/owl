@@ -41,6 +41,8 @@ pub struct Prefs {
     win: Retained<NSWindow>,
     /// To open it at one page.
     pub tabs: Retained<NSTabViewController>,
+    awake_time: Retained<NSPopUpButton>,
+    awake_display: Retained<NSSwitch>,
 }
 
 const WIDTH: f64 = 520.0;
@@ -347,7 +349,7 @@ pub(super) fn unseen(wide: f64) -> Retained<NSStackView> {
 }
 
 /// What the button in the panels does with one press.
-fn awake_pane() -> View {
+fn awake_pane() -> (View, Retained<NSPopUpButton>, Retained<NSSwitch>) {
     use crate::awake::{LIMITS, TIMES};
     let s = app()
         .map(|a| a.settings.borrow().clone())
@@ -377,17 +379,17 @@ fn awake_pane() -> View {
         WIDTH - 52.0,
     );
     let (a, b) = (line(), line());
-    let time = field(
+    let how_long = field(
         "Keep awake for",
         "The last choice counts for the next time.",
         &time,
     );
-    let display = field(
+    let screen = field(
         "Keep the display on too",
         "Otherwise only the display sleeps.",
         &display,
     );
-    let mut all: Vec<&NSView> = vec![&intro, &time, &a, &display];
+    let mut all: Vec<&NSView> = vec![&intro, &how_long, &a, &screen];
     let low = field(
         "Stop when the battery is low",
         "Owl tells you when this happens.",
@@ -397,7 +399,7 @@ fn awake_pane() -> View {
     if crate::sys::battery::read().is_some() {
         all.extend([&*b as &NSView, &low]);
     }
-    pane(&all)
+    (pane(&all), time, display)
 }
 
 fn alerts() -> View {
@@ -784,7 +786,8 @@ impl Prefs {
         add("General", "gearshape", general());
         add("Menu Bar", "menubar.rectangle", bar());
         add("Alerts", "bell", alerts());
-        add("Keep Awake", "cup.and.saucer", awake_pane());
+        let (awake, awake_time, awake_display) = awake_pane();
+        add("Keep Awake", "cup.and.saucer", awake);
         add("Exclusions", "lock", exclusions());
         add("Usage", "chart.bar", usage_pane());
         add("Owl", "info.circle", owl());
@@ -800,7 +803,23 @@ impl Prefs {
         win.setDelegate(Some(ProtocolObject::from_ref(&*d)));
         keep(&win, &d);
         win.center();
-        Rc::new(Self { win, tabs })
+        Rc::new(Self {
+            win,
+            tabs,
+            awake_time,
+            awake_display,
+        })
+    }
+
+    /// Shows what was chosen elsewhere.
+    pub fn show_awake(&self, s: &crate::settings::Settings) {
+        if let Some(i) = crate::awake::TIMES
+            .iter()
+            .position(|t| t.0 == s.awake_minutes)
+        {
+            self.awake_time.selectItemAtIndex(i as isize);
+        }
+        self.awake_display.setState(isize::from(s.awake_display));
     }
 
     pub fn select(&self, pane: &str) {

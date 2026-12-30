@@ -1250,6 +1250,7 @@ Install new versions automatically → Tự động cài phiên bản mới
 Owl does this while none of its windows is open, or when you quit it. → Owl cài khi không có cửa sổ nào của Owl đang mở, hoặc khi bạn thoát Owl.
 Update… → Cập nhật…
 Update to Owl {} → Cập nhật lên Owl {}
+Update Owl → Cập nhật Owl
 Owl {} is available → Đã có Owl {}
 It needs macOS {} or later. → Phiên bản này cần macOS {} trở lên.
 Owl is up to date → Owl đang ở phiên bản mới nhất
@@ -1506,12 +1507,12 @@ Quit apps you do not need now. → Hãy thoát các ứng dụng bạn chưa c�
 {} uses the most: {s}. → {} đang dùng nhiều nhất: {}.
 The disk is almost full → Ổ đĩa sắp đầy
 Only {s} left. macOS and apps need room to work. → Chỉ còn {}. macOS và ứng dụng cần chỗ trống để hoạt động.
-This Mac is hot and slows itself down → Máy đang nóng và tự chạy chậm lại
-Give it air, and quit what works hard. → Hãy để máy thoáng khí và thoát những gì đang chạy nặng.
-The processor has been busy for a while → Bộ xử lý đã bận một lúc rồi
+This Mac is hot → Máy đang nóng
+It runs slower to cool down. Give it air, and quit what works hard. → Máy chạy chậm lại để hạ nhiệt. Hãy để máy thoáng khí và thoát những gì đang chạy nặng.
+The processor stays busy → Bộ xử lý bận liên tục
 Fine while something works for you. → Bình thường nếu có việc đang chạy cho bạn.
 {} uses the most. Fine while it works for you. → {} đang dùng nhiều nhất. Bình thường nếu nó đang làm việc cho bạn.
-Show What Helps → Xem cách xử lý
+See What Is Busy → Xem gì đang bận
 Little to do → Đang rảnh
 At work → Đang làm việc
 Very busy → Rất bận

@@ -358,13 +358,36 @@ impl App {
         }
         if self.settings.borrow().awake_minutes != minutes {
             self.change(|s| s.awake_minutes = minutes);
+            self.show_awake_wishes();
         }
         self.redraw();
+    }
+
+    /// Settings may be open while a panel changes what it shows.
+    fn show_awake_wishes(&self) {
+        if let Some(p) = self.prefs.borrow().as_ref() {
+            p.show_awake(&self.settings.borrow());
+        }
+    }
+
+    pub fn toggle_awake_display(&self) {
+        // Read first: the settings must be free again when they are changed.
+        let on = self.settings.borrow().awake_display;
+        self.awake_with_display(!on);
+    }
+
+    /// Goes on after an update of Owl. 0: until it is switched off.
+    fn resume_awake(&self, until: i64) {
+        if until == 0 || until > crate::fsutil::now() {
+            self.hold_awake((until > 0).then_some(until));
+            self.redraw();
+        }
     }
 
     /// Whether the display stays on too. Counts at once.
     pub fn awake_with_display(&self, on: bool) {
         self.change(|s| s.awake_display = on);
+        self.show_awake_wishes();
         let until = self.awake.borrow().until();
         if let Some(until) = until {
             self.hold_awake(until);
@@ -860,6 +883,9 @@ fn start() {
             welcome::first();
         }
     }
+    if let Some(until) = after.as_ref().and_then(|a| a.awake) {
+        a.resume_awake(until);
+    }
     update::start(after, !quiet && s.welcomed);
     regular::start();
     spawn(
@@ -1188,7 +1214,11 @@ fn install_workspace_triggers() {
             // At once: the Mac may sleep before anything that waits its turn.
             match name.trim_start_matches("NSWorkspace") {
                 "WillSleepNotification" => a.note(What::Sleep),
-                "DidWakeNotification" => a.note(What::Wake),
+                "DidWakeNotification" => {
+                    a.note(What::Wake);
+                    // Its time may have run out while the Mac slept.
+                    a.watch_awake();
+                }
                 "SessionDidResignActiveNotification" => a.guard.set_here(false),
                 "SessionDidBecomeActiveNotification" => a.guard.set_here(true),
                 _ => (),

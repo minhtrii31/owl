@@ -669,7 +669,7 @@ pub struct Glance {
     pub calm: bool,
     pub title: String,
     pub text: String,
-    /// The page that helps.
+    /// The page that helps, when no other button of the panel leads there.
     pub page: Option<&'static str>,
     /// The app behind it, when quitting it would help.
     pub app: Option<String>,
@@ -684,7 +684,7 @@ pub fn glance(s: &monitor::Snap, cpu: &[(i64, f32)], heat: Heat) -> Glance {
         calm: false,
         title: title.into(),
         text,
-        page: Some(page),
+        page,
         app: None,
     };
     let apps = || {
@@ -708,7 +708,7 @@ pub fn glance(s: &monitor::Snap, cpu: &[(i64, f32)], heat: Heat) -> Glance {
                 || "Quit apps you do not need now.".into(),
                 |(n, m)| format!("{n} uses the most: {}.", human_mem(*m)),
             ),
-            "optimize",
+            None,
         );
         v.app = most.map(|m| m.0);
         return v;
@@ -720,14 +720,14 @@ pub fn glance(s: &monitor::Snap, cpu: &[(i64, f32)], heat: Heat) -> Glance {
                 "Only {} left. macOS and apps need room to work.",
                 human(d.available)
             ),
-            "clean",
+            None,
         );
     }
     if matches!(heat, Heat::Serious | Heat::Critical) {
         return trouble(
-            "This Mac is hot and slows itself down",
-            "Give it air, and quit what works hard.".into(),
-            "optimize",
+            "This Mac is hot",
+            "It runs slower to cool down. Give it air, and quit what works hard.".into(),
+            Some("processes"),
         );
     }
     let recent: Vec<f64> = cpu
@@ -746,12 +746,12 @@ pub fn glance(s: &monitor::Snap, cpu: &[(i64, f32)], heat: Heat) -> Glance {
             .max_by(|a, b| a.cpu.total_cmp(&b.cpu))
             .map(|g| g.name.clone());
         let mut v = trouble(
-            "The processor has been busy for a while",
+            "The processor stays busy",
             most.as_ref().map_or_else(
                 || "Fine while something works for you.".into(),
                 |n| format!("{n} uses the most. Fine while it works for you."),
             ),
-            "optimize",
+            Some("processes"),
         );
         v.app = most;
         return v;
@@ -2018,8 +2018,10 @@ pub(crate) mod tests {
 
         let mut d = s.clone();
         d.volumes[0].available = 5_000_000_000;
-        assert_eq!(glance(&d, &cpu, Heat::Nominal).page, Some("clean"));
-        assert!(glance(&s, &cpu, Heat::Serious).trouble);
+        let g = glance(&d, &cpu, Heat::Nominal);
+        assert!(g.trouble && g.page.is_none(), "Clean is there already");
+        let g = glance(&s, &cpu, Heat::Serious);
+        assert_eq!((g.trouble, g.page), (true, Some("processes")));
         assert!(!glance(&s, &cpu, Heat::Fair).trouble);
 
         // A moment of work is no news, a minute of it is.

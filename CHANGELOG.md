@@ -2,6 +2,22 @@
 
 All notable changes to Owl. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+- Keep Awake goes on when Owl updates itself, for the time that was left.
+
+### Changed
+- Open Owl is in the bottom row of every panel in the menu bar. Settings moved into the menu at the top right.
+- A warning in the panel says where its button leads: See What Is Busy opens Processes. Where Clean or Optimize below it is the answer, there is no second button for it.
+- What the menu of Keep Awake says about the lid and other apps now looks like text, not like buttons that do not work.
+
+### Fixed
+- Owl quit unexpectedly when you chose Keep the Display On Too in the menu of Keep Awake.
+- The title of a warning in the panel was cut off, and its symbol could shrink to a dot.
+- Settings kept showing the old choice while it was open and you changed Keep Awake in a panel.
+- Keep Awake that ran out while the Mac slept ends as soon as the Mac wakes.
+
 ## [1.4.2] - 2026-12-30
 
 ### Fixed

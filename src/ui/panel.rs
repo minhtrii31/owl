@@ -1,5 +1,5 @@
 //! What opens below a menu bar item: the readings, and below them what is the same everywhere: Keep
-//! Awake, Settings and Quit. Every panel leads to all others.
+//! Awake, Open Owl and Quit. Every panel leads to all others.
 use super::arrange::Arrange;
 use super::board::Board;
 use super::cards::Kind;
@@ -25,10 +25,14 @@ const EDGE: f64 = 16.0;
 const GAP: f64 = 8.0;
 /// What is said above the readings stands in line with their names.
 const SIDE: f64 = 8.0;
+/// Between the sign of trouble and the title.
+const SIGN: f64 = 6.0;
 /// Clear room around the glass for its shadow, which the window would cut off at its edges. Above
 /// it is only the gap to the menu bar, so that nothing lies over the item.
 pub const ROOM: f64 = 32.0;
 pub const ABOVE: f64 = 6.0;
+/// Between the parts of the top row.
+const TOP: f64 = 6.0;
 /// At least this much of the readings is always seen, however small the screen.
 const LEAST: f64 = 120.0;
 
@@ -372,6 +376,12 @@ pub fn glyph(name: &str, points: f64) -> Retained<NSImageView> {
 
 /// The first thing to see: is anything wrong?
 struct Head {
+    /// The sign and the title, for the top row.
+    line: Retained<NSStackView>,
+    /// What stands below that row: a sentence, and what can be done about it.
+    below: Retained<NSStackView>,
+    /// How wide the sign and the title may be together.
+    room: Cell<f64>,
     icon: Retained<NSImageView>,
     title: Retained<NSTextField>,
     text: Retained<NSTextField>,
@@ -425,18 +435,27 @@ fn place_for(k: Kind) -> &'static str {
 }
 
 impl Head {
-    fn new() -> (Self, Retained<NSStackView>) {
-        let icon = image_view(None);
+    fn new() -> Self {
+        let wide = WIDTH - 2.0 * EDGE - 2.0 * SIDE;
+        let icon = mark("exclamationmark.triangle.fill", 15.0);
+        icon.setContentTintColor(Some(&super::board::warning()));
+        // A title that is too long takes a second line, and never the room of the sign.
+        icon.setContentCompressionResistancePriority_forOrientation(
+            1000.0,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
         icon.setHidden(true);
-        let title = label("Checking…", Style::Title);
+        let title = para("Checking…", Style::Body, wide);
         title.setFont(Some(&title_font()));
-        let text = para(" ", Style::Small, WIDTH - 2.0 * EDGE - 2.0 * SIDE);
+        title.setMaximumNumberOfLines(2);
+        yields(&title);
+        let text = para(" ", Style::Small, wide);
         faint(&text);
         let now = Rc::new(RefCell::new(Glance::default()));
         let who: Rc<RefCell<Option<Group>>> = Rc::default();
         let quitting = Rc::new(Cell::new(false));
         let n = now.clone();
-        let help = button("Show What Helps", move || {
+        let help = button("See What Is Busy", move || {
             if let Some(p) = n.borrow().page {
                 page(p)();
             }
@@ -459,34 +478,57 @@ impl Head {
                 },
             );
         });
-        let acts = row(&[&quit, &help], 8.0);
-        let top = row(&[&icon, &title], 6.0);
-        let all = column(&[&top, &text, &acts], 2.0);
-        all.setCustomSpacing_afterView(8.0, &text);
-        (
-            Self {
-                icon,
-                title,
-                text,
-                help,
-                quit,
-                acts,
-                now,
-                app: who,
-                quitting,
-                ordering: Cell::new(false),
-            },
-            all,
-        )
+        // The name of an app can be long; the other button stays whole.
+        if let Some(c) = quit.cell() {
+            c.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        }
+        yields(&quit);
+        let acts = row(&[&help, &quit], 8.0);
+        activate(&[acts.widthAnchor().constraintLessThanOrEqualToConstant(wide)]);
+        let line = row(&[&icon, &title], SIGN);
+        line.setAlignment(NSLayoutAttribute::FirstBaseline);
+        let below = column(&[&text, &acts], 8.0);
+        below.setEdgeInsets(NSEdgeInsets {
+            top: 0.0,
+            left: SIDE,
+            bottom: 0.0,
+            right: SIDE,
+        });
+        Self {
+            line,
+            below,
+            room: Cell::new(wide),
+            icon,
+            title,
+            text,
+            help,
+            quit,
+            acts,
+            now,
+            app: who,
+            quitting,
+            ordering: Cell::new(false),
+        }
+    }
+
+    /// The title breaks where its room ends.
+    fn say(&self, title: &str, sign: bool) {
+        self.icon.setHidden(!sign);
+        let sign = if sign {
+            self.icon.fittingSize().width + SIGN
+        } else {
+            0.0
+        };
+        self.title
+            .setPreferredMaxLayoutWidth((self.room.get() - sign).floor());
+        set(&self.title, title);
     }
 
     fn show(&self, d: &Shared) {
         let ordering = self.ordering.get();
-        self.text.setHidden(ordering);
+        self.below.setHidden(ordering);
         if ordering {
-            self.icon.setHidden(true);
-            self.acts.setHidden(true);
-            set(&self.title, "Choose and Order");
+            self.say("Choose and Order", false);
             return;
         }
         // Disk and temperature are read only while someone looks; the first answer takes a moment.
@@ -500,12 +542,7 @@ impl Head {
             health::glance(&d.now, &d.series("cpu"), host::heat())
         };
         // The sentence says that all is well. Only trouble needs a sign.
-        self.icon.setHidden(!g.trouble);
-        self.icon
-            .setImage(symbol_sized("exclamationmark.triangle.fill", 15.0).as_deref());
-        self.icon
-            .setContentTintColor(Some(&super::board::warning()));
-        set(&self.title, &g.title);
+        self.say(&g.title, g.trouble);
         // Nothing to report leaves room for how long the Mac is on.
         if g.calm && d.now.uptime > 0 {
             set(
@@ -515,7 +552,6 @@ impl Head {
         } else {
             set(&self.text, &g.text);
         }
-        self.acts.setHidden(!g.trouble);
         self.help.setHidden(g.page.is_none());
         let who = g
             .app
@@ -523,6 +559,7 @@ impl Head {
             .and_then(|n| d.now.groups.iter().find(|x| x.name == *n))
             .cloned();
         self.quit.setHidden(who.is_none());
+        self.acts.setHidden(g.page.is_none() && who.is_none());
         if let Some(w) = &who {
             let going = self.quitting.get();
             self.quit.setEnabled(!going);
@@ -665,21 +702,12 @@ pub fn heading(
 }
 
 /// What is needed now and then.
-fn more(kind: Option<Kind>) -> Retained<NSButton> {
+fn more() -> Retained<NSButton> {
     let items = [
         menu_item("Choose and Order", "", || {
             later(0.0, super::menubar::arrange);
         }),
-        menu_item("Open Owl", "", move || {
-            then(move || match (kind, app()) {
-                // Where the same reading goes on.
-                (Some(k), Some(a)) => a.go(place_for(k)),
-                (None, Some(a)) => {
-                    a.show();
-                }
-                _ => {}
-            });
-        }),
+        menu_item("Settings", "", || then(settings)),
     ];
     let b = icon_button("ellipsis.circle", "More", || {});
     b.setBordered(false);
@@ -690,7 +718,7 @@ fn more(kind: Option<Kind>) -> Retained<NSButton> {
 
 // ---- the row of buttons that is always there ----
 
-/// Keep Awake, Settings and Quit, in the same place in every panel.
+/// Keep Awake, Open Owl and Quit, in the same place in every panel.
 struct Foot {
     view: Retained<NSStackView>,
     main: Retained<NSButton>,
@@ -705,7 +733,7 @@ struct Foot {
 const REST: &str = "\u{a0}\u{a0}\u{a0}\u{a0}\u{a0}";
 
 impl Foot {
-    fn new() -> Self {
+    fn new(kind: Option<Kind>) -> Self {
         let main = act("Keep Awake", "cup.and.saucer", || {
             later(0.0, || {
                 if let Some(a) = app() {
@@ -729,15 +757,21 @@ impl Foot {
                 .constraintEqualToAnchor(&main.bottomAnchor()),
             how.widthAnchor().constraintEqualToConstant(24.0),
         ]);
-        let (set, quit) = (
-            act("Settings", "gearshape", || then(settings)),
+        let (open, quit) = (
+            act("Open Owl", "macwindow", move || {
+                then(move || match (kind, app()) {
+                    // Where the same reading goes on.
+                    (Some(k), Some(a)) => a.go(place_for(k)),
+                    (None, Some(a)) => {
+                        a.show();
+                    }
+                    _ => {}
+                });
+            }),
             act("Quit", "power", || then(quit_owl)),
         );
-        let buttons = row(&[&main, &set, &quit], GAP);
-        activate(&[set
-            .widthAnchor()
-            .constraintEqualToAnchor(&quit.widthAnchor())]);
-        for (b, p) in [(&*set as &NSView, 1.0), (&quit, 1.0), (&main, 200.0)] {
+        let buttons = row(&[&main, &open, &quit], GAP);
+        for (b, p) in [(&*open as &NSView, 1.0), (&quit, 1.0), (&main, 200.0)] {
             b.setContentHuggingPriority_forOrientation(
                 p,
                 NSLayoutConstraintOrientation::Horizontal,
@@ -821,24 +855,46 @@ pub fn options() -> Retained<NSMenu> {
     check(
         menu_item("Keep the Display On Too", "", || {
             if let Some(a) = app() {
-                a.awake_with_display(!a.settings.borrow().awake_display);
+                a.toggle_awake_display();
             }
         }),
         s.awake_display,
     );
     m.addItem(&separator_item());
-    let others = if env().live { awake::others() } else { vec![] };
+    let others = if env().live {
+        awake::others()
+    } else if cfg!(debug_assertions) {
+        let play = std::env::var("OWL_ALSO").unwrap_or_default();
+        play.split_terminator(',').map(str::to_owned).collect()
+    } else {
+        vec![]
+    };
     let mut facts = vec!["Closing the lid still puts the Mac to sleep.".to_owned()];
     if !others.is_empty() {
         facts.push(format!("Also kept awake by {}.", others.join(", ")));
     }
-    for f in facts {
-        let i = NSMenuItem::new(mtm());
-        i.setTitle(&ns(&tr(&f)));
-        i.setEnabled(false);
-        m.addItem(&i);
-    }
+    m.addItem(&notes(&facts));
     m
+}
+
+/// Text to read at the end of a menu. An entry that is only switched off would look like a button
+/// that does not work.
+fn notes(facts: &[String]) -> Retained<NSMenuItem> {
+    const WIDE: f64 = 220.0;
+    const MARGIN: f64 = 14.0;
+    let texts: Vec<_> = facts.iter().map(|f| para(f, Style::Small, WIDE)).collect();
+    let all: Vec<&NSView> = texts.iter().map(|t| &***t as &NSView).collect();
+    let v = NSView::new(mtm());
+    fill(&column(&all, 4.0), &v, [3.0, MARGIN, 6.0, MARGIN]);
+    v.setFrameSize(v.fittingSize());
+    v.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+    let i = NSMenuItem::new(mtm());
+    i.setView(Some(&v));
+    // Not seen, but read aloud.
+    let read: Vec<_> = facts.iter().map(|f| tr(f)).collect();
+    i.setTitle(&ns(&read.join(" ")));
+    i.setEnabled(false);
+    i
 }
 
 // ---- all of it ----
@@ -865,7 +921,7 @@ pub fn build(key: &str, kind: Option<Kind>, from: Option<&Pane>) -> Panel {
         1000.0,
         NSLayoutConstraintOrientation::Horizontal,
     );
-    let top = row(&[], 6.0);
+    let top = row(&[], TOP);
     top.setEdgeInsets(NSEdgeInsets {
         top: 0.0,
         left: SIDE,
@@ -875,9 +931,9 @@ pub fn build(key: &str, kind: Option<Kind>, from: Option<&Pane>) -> Panel {
     let mut head = None;
     match kind {
         None => {
-            let (h, v) = Head::new();
+            let h = Head::new();
             top.setAlignment(NSLayoutAttribute::Top);
-            top.addArrangedSubview(&v);
+            top.addArrangedSubview(&h.line);
             head = Some(h);
         }
         Some(k) => {
@@ -892,15 +948,27 @@ pub fn build(key: &str, kind: Option<Kind>, from: Option<&Pane>) -> Panel {
         }
     }
     top.addArrangedSubview(&spacer());
+    let mut taken = 0.0;
     if let Some(r) = super::update::offered() {
         // With its window closed, Owl has no other place to say so.
-        top.addArrangedSubview(&button(&format!("Update to Owl {}", r.version), || {
-            then(super::update::offer_known);
-        }));
+        let b = button("Update Owl", || then(super::update::offer_known));
+        b.setControlSize(NSControlSize::Small);
+        hint(&b, &format!("Update to Owl {}", r.version));
+        taken += b.fittingSize().width + TOP;
+        top.addArrangedSubview(&b);
     }
     top.addArrangedSubview(&done);
-    top.addArrangedSubview(&more(kind));
+    let dots = more();
+    taken += dots.fittingSize().width + TOP;
+    top.addArrangedSubview(&dots);
     add(&top);
+    if let Some(h) = &head {
+        // One more gap lies before the space between the title and the buttons.
+        h.room
+            .set(WIDTH - 2.0 * EDGE - 2.0 * SIDE + 4.0 - taken - TOP);
+        add(&h.below);
+        col.setCustomSpacing_afterView(2.0, &top);
+    }
 
     let board = Board::new(kind, true);
     if let Some(l) = app().and_then(|a| {
@@ -926,7 +994,7 @@ pub fn build(key: &str, kind: Option<Kind>, from: Option<&Pane>) -> Panel {
     if kind.is_none() {
         add(&deeds());
     }
-    let foot = Foot::new();
+    let foot = Foot::new(kind);
     add(&foot.view);
 
     let win = from.map_or_else(|| window(key), retain);

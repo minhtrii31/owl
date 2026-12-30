@@ -165,6 +165,9 @@ pub enum Heat {
 
 pub fn heat() -> Heat {
     use objc2_foundation::{NSProcessInfo, NSProcessInfoThermalState as T};
+    if cfg!(debug_assertions) && std::env::var("OWL_PLAY").is_ok_and(|p| p == "hot") {
+        return Heat::Serious;
+    }
     match NSProcessInfo::processInfo().thermalState() {
         T::Nominal => Heat::Nominal,
         T::Fair => Heat::Fair,

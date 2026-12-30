@@ -5,6 +5,7 @@ use super::outline::Outline;
 use super::{app, env};
 use objc2::msg_send;
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2_app_kit::*;
 use objc2_foundation::*;
 use std::cell::RefCell;
@@ -137,7 +138,7 @@ fn row_of(o: &Outline, text: &str) -> Option<isize> {
 }
 
 /// The window as macOS shows it, with glass and shadows. An app may always picture its own windows.
-fn from_server(w: &NSWindow) -> Option<Vec<u8>> {
+fn from_server(w: u32) -> Option<Vec<u8>> {
     type Make = unsafe extern "C" fn(NSRect, u32, u32, u32) -> *mut objc2_core_graphics::CGImage;
     // SAFETY: the function has had this signature since 10.5; it is looked up because the SDK hides it.
     unsafe {
@@ -147,7 +148,7 @@ fn from_server(w: &NSWindow) -> Option<Vec<u8>> {
         }
         let f: Make = std::mem::transmute(f);
         let null = rect(f64::INFINITY, f64::INFINITY, 0.0, 0.0);
-        let i = f(null, 1 << 3, w.windowNumber() as u32, 1);
+        let i = f(null, 1 << 3, w, 1);
         let i = objc2_core_foundation::CFRetained::from_raw(std::ptr::NonNull::new(i)?);
         let b =
             NSBitmapImageRep::initWithCGImage(<NSBitmapImageRep as objc2::AnyThread>::alloc(), &i);
@@ -155,6 +156,28 @@ fn from_server(w: &NSWindow) -> Option<Vec<u8>> {
         b.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
             .map(|d| d.to_vec())
     }
+}
+
+/// The window of Owl in front of all its others. AppKit does not list the one of an open menu.
+fn newest() -> Option<u32> {
+    type Copy = unsafe extern "C" fn(u32, u32) -> *mut NSArray<NSDictionary<NSString, AnyObject>>;
+    // SAFETY: a function of CoreGraphics with this signature, whose result belongs to the caller.
+    let all = unsafe {
+        let f = libc::dlsym(libc::RTLD_DEFAULT, c"CGWindowListCopyWindowInfo".as_ptr());
+        (!f.is_null()).then_some(())?;
+        let f: Copy = std::mem::transmute(f);
+        Retained::from_raw(f(1, 0))?
+    };
+    let number = |d: &NSDictionary<NSString, AnyObject>, key: &str| {
+        d.objectForKey(&ns(key))
+            .and_then(|n| n.downcast::<NSNumber>().ok())
+            .map(|n| n.as_i64())
+    };
+    let me = i64::from(std::process::id());
+    all.iter()
+        .find(|d| number(d, "kCGWindowOwnerPID") == Some(me))
+        .and_then(|d| number(&d, "kCGWindowNumber"))
+        .map(|n| n as u32)
 }
 
 /// A picture of a window, made by the window server from Owl's own windows.
@@ -174,7 +197,7 @@ fn shot(name: &str) -> Result<(), String> {
     let v = w.contentView().ok_or("no content")?;
     // SAFETY: the frame view contains the toolbar too.
     let v = unsafe { v.superview() }.unwrap_or(v);
-    if let Some(d) = from_server(&w.clone()) {
+    if let Some(d) = from_server(w.windowNumber() as u32) {
         return std::fs::write(dir.join(format!("{name}.png")), d).map_err(|e| e.to_string());
     }
     v.displayIfNeeded();
@@ -406,7 +429,7 @@ fn act(line: &str) -> Result<(), String> {
         // awake <minutes>|stop|display|menu: Keep Awake without its menu, which would hold up this script
         "awake" => match rest {
             "stop" => a.toggle_awake(),
-            "display" => a.awake_with_display(!a.settings.borrow().awake_display),
+            "display" => a.toggle_awake_display(),
             "menu" => {
                 for i in &super::panel::options().itemArray() {
                     println!("MENU {} {}", i.state(), i.title());
@@ -414,6 +437,24 @@ fn act(line: &str) -> Result<(), String> {
             }
             m => a.keep_awake(m.parse().map_err(|_| "needs a number")?),
         },
+        // popup <control> | <picture>: its menu opens, is pictured and closes again
+        "popup" => {
+            let (n, to) = two("popup")?;
+            let c = control(n).ok_or(format!("no control {n}"))?;
+            let (m, to) = (c.menu().ok_or("no menu")?, to.to_owned());
+            // SAFETY: no sender is needed.
+            later(0.0, move || unsafe { c.performClick(None) });
+            later(0.8, move || {
+                let dir = std::env::var("OWL_SHOTS").unwrap_or_default();
+                match newest().and_then(from_server) {
+                    Some(d) => drop(std::fs::write(format!("{dir}/{to}.png"), d)),
+                    None => println!("DRIVE FAIL  no picture of the menu"),
+                }
+                m.cancelTracking();
+            });
+        }
+        // newer <version>: as if it was found
+        "newer" => super::update::pretend(rest),
         // tap <control>: a click below the control, on whatever is there
         "tap" => {
             let c = control(rest).ok_or(format!("no control {rest}"))?;

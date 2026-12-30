@@ -1,5 +1,6 @@
 //! Debug builds only: the readings of a made-up Mac, for looking at every state without having it.
-//! `OWL_PLAY=laptop`, `desktop`, `short` (of memory), `low` (on battery), `disks` or
+//! `OWL_PLAY=laptop`, `desktop`, `short` (of memory), `low` (on battery), `disks`, `full` (disk),
+//! `hot`, `busy` (because of an app), `busy-long` (one with a long name), `busy-none` (no app) or
 //! `studio` (as many cores, sensors, fans, disks and devices as there may be).
 use super::*;
 use crate::disk::Volume;
@@ -67,6 +68,13 @@ pub fn snap(env: &Env, which: &str, at: i64) -> Snap {
     let laptop = which != "desktop" && !studio;
     let short = which == "short";
     let low = which == "low";
+    let busy = which.starts_with("busy");
+    let mut groups = groups(env, at);
+    match which {
+        "busy-long" => groups[0].name = "Pixel Forge Professional Photo Studio".into(),
+        "busy-none" => groups.iter_mut().for_each(|g| g.cpu = g.cpu.min(60.0)),
+        _ => {}
+    }
     let core = |n: i64| Core {
         kind: match n {
             0..4 => "Efficiency",
@@ -74,11 +82,21 @@ pub fn snap(env: &Env, which: &str, at: i64) -> Snap {
             _ => "Super",
         }
         .into(),
-        percent: wave(at + n * 31, if n < 4 { 38.0 } else { 27.0 }, 26.0, 11.0).clamp(0.0, 100.0),
+        percent: if busy {
+            wave(at + n * 31, 96.0, 4.0, 11.0).min(100.0)
+        } else {
+            wave(at + n * 31, if n < 4 { 38.0 } else { 27.0 }, 26.0, 11.0).clamp(0.0, 100.0)
+        },
     };
     let cores: Vec<Core> = (0..if studio { 32 } else { 8 }).map(core).collect();
     let heat = |mid: f64, by: f64| Some(wave(at, mid, by, 40.0));
-    let mut volumes = vec![volume("Macintosh HD", "/", 494, 212, false)];
+    let mut volumes = vec![volume(
+        "Macintosh HD",
+        "/",
+        494,
+        if which == "full" { 4 } else { 212 },
+        false,
+    )];
     if which == "disks" {
         volumes.push(volume("Field Recorder", "/Volumes/Field", 128, 6, true));
     }
@@ -252,7 +270,7 @@ pub fn snap(env: &Env, which: &str, at: i64) -> Snap {
             })
             .collect(),
         uptime: 2 * 86_400 + 5 * 3600,
-        groups: groups(env, at),
+        groups,
         cpu_ok: true,
         memory_ok: true,
         disk_io_ok: true,
